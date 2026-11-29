@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "kwikpaste-ext-protocol"
-version = "2.0.12"
+version = "2.0.13"
 dependencies = [
  "serde",
  "serde_json",

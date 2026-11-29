@@ -2,6 +2,12 @@
 
 All notable changes to KwikPaste are documented here.
 
+## 2.0.13 - 2026-11-29
+
+- New Smooth Scrolling option (Preferences → Window): choose how the list glides when you turn the mouse wheel (off, fast, default, slow). The default is smoother than before.
+- Auto-update no longer gets stuck on old versions: if you skip an update you are reminded again every 3 days, and a background update that still hasn't installed after 3 days switches to a prompt. No prompts while a full-screen app is in front.
+- On Windows, with the official WeType app and WeType sync both on, a renamed computer recorded every copied image twice with two different sources. Fixed.
+
 ## 2.0.12 - 2026-11-27
 
 - On Windows, fixed images bouncing endlessly between two computers that both run remote sync and the official WeType app. What WeType writes to the clipboard was sent from another device, so it is still recorded but no longer sent out again.
