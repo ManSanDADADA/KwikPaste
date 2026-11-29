@@ -185,7 +185,7 @@ impl WeTypeService {
                 content,
             } => {
                 // 本机官方客户端上传的是这台电脑自己的复制，监听已经记过，不再记一遍。
-                let own_client = from_name == crate::sync::default_device_name();
+                let own_client = official_client_name().is_some_and(|name| name == from_name);
                 if self.names.update(&[WeTypeDevice {
                     uin: from_uin,
                     name: from_name,
@@ -553,6 +553,35 @@ const OFFICIAL_CLIENT_PROCESS: &str = "wetype_server.exe";
 /// 同一台电脑上的官方微信输入法在运行：剪贴板互传交给它，本扩展只把手机发来的内容记进历史。
 pub(crate) fn official_client_running(core: &CoreInner) -> bool {
     core.platform().process_running(OFFICIAL_CLIENT_PROCESS)
+}
+
+/// 本机官方客户端在设备组里的名字。Windows 版取的是 DNS 主机名（大小写和长度原样），
+/// 改过电脑名的机器上它和全大写、截到 15 字符的 `COMPUTERNAME` 不一样。
+#[cfg(target_os = "windows")]
+fn official_client_name() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+    };
+
+    let mut buffer = [0u16; 64];
+    let mut len = buffer.len() as u32;
+    // SAFETY: 缓冲区有 len 个 u16；成功时 len 改写为写入的字符数，不含结尾的 0。
+    let ok = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            buffer.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    buffer.get(..len as usize).map(String::from_utf16_lossy)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn official_client_name() -> Option<String> {
+    Some(crate::sync::default_device_name())
 }
 
 pub(crate) fn is_official_client_exe(path: &Path) -> bool {

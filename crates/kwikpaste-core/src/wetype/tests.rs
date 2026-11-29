@@ -449,7 +449,7 @@ fn messages_from_this_computers_official_client_are_not_recorded() -> anyhow::Re
         &core,
         Event::Received {
             from_uin: 9,
-            from_name: crate::sync::default_device_name(),
+            from_name: official_client_name().expect("computer name"),
             content: Content::Text {
                 text: "copied on this computer".into(),
             },

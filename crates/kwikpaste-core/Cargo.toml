@@ -61,7 +61,7 @@ clipboard-win.workspace = true
 # 局域网同步身份绑定这台电脑：读 MachineGuid。
 windows-registry.workspace = true
 # exe 图标直接从资源里取（PrivateExtractIconsW），不经 Shell 命名空间，省下常驻的几 MB。
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_ProcessStatus"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
