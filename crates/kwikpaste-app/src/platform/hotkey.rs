@@ -495,6 +495,19 @@ fn parse(accelerator: &str) -> Result<Option<HotKey>, global_hotkey::hotkey::Hot
     HotKey::try_from(accelerator).map(Some)
 }
 
+/// 修饰键只有 ⌥（可带 ⇧）：macOS 在密码框等安全输入状态下不派发这类热键，按键会作为字符输入。
+pub fn option_only(accelerator: &str) -> bool {
+    use global_hotkey::hotkey::Modifiers;
+
+    let Ok(Some(hotkey)) = parse(accelerator) else {
+        return false;
+    };
+    hotkey.mods.contains(Modifiers::ALT)
+        && !hotkey
+            .mods
+            .intersects(Modifiers::CONTROL | Modifiers::SUPER)
+}
+
 /// 实际注册的快捷键：正式版就是设置值；开发版在设置仍是出厂默认值时换成开发用的组合
 /// （出厂默认值属于本机已安装的应用，开发版抢先注册会让它注册失败）。
 fn effective(configured: &str, default: &str, development: &str) -> String {
@@ -554,6 +567,16 @@ mod tests {
         );
         assert_eq!(parse("  ").expect("empty is allowed"), None);
         assert!(parse("Alt+").is_err());
+    }
+
+    #[test]
+    fn only_option_and_shift_modifiers_count_as_option_only() {
+        assert!(option_only("Alt+C"));
+        assert!(option_only("Shift+Alt+C"));
+        assert!(!option_only("Control+Alt+C"));
+        assert!(!option_only("Super+Alt+C"));
+        assert!(!option_only("Control+C"));
+        assert!(!option_only(""));
     }
 
     #[cfg(not(feature = "production-identity"))]

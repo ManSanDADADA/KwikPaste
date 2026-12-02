@@ -666,7 +666,12 @@ mod tests {
         assert!(parsed.general.auto_start);
         assert!(!parsed.general.run_as_admin);
         assert!(parsed.general.tray_icon, "default kept");
-        assert_eq!(parsed.shortcuts.open_clipboard, "Alt+C");
+        let open_clipboard = if cfg!(target_os = "macos") {
+            "Control+Alt+C"
+        } else {
+            "Alt+C"
+        };
+        assert_eq!(parsed.shortcuts.open_clipboard, open_clipboard);
         assert_eq!(parsed.appearance.theme, crate::settings::Theme::Dark);
         assert_eq!(
             parsed.appearance.material,

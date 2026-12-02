@@ -798,6 +798,15 @@ impl Preferences {
                             .into_any_element(),
                     );
                 }
+                if cfg!(target_os = "macos") && hotkey::option_only(value) {
+                    notes.push(
+                        div()
+                            .kp_text(TextSize::Xs)
+                            .text_color(tokens.text.muted)
+                            .child(words("secureInputHint"))
+                            .into_any_element(),
+                    );
+                }
             }
             Trigger::DoubleTap => {
                 controls.push(self.choice_dropdown(

@@ -1637,6 +1637,7 @@
     "recordingHelp": "Other shortcuts are paused while recording · Esc to cancel · Backspace to clear",
     "remove": "Remove",
     "rerecord": "Record again",
+    "secureInputHint": "In password fields and other secure input, macOS ignores shortcuts that use only ⌥ or ⌥⇧ and types the character instead. Add ⌃ or ⌘ to use it there.",
     "takeOver": "Use it here",
     "triggers": "Triggers"
   },

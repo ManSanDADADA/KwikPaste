@@ -90,7 +90,10 @@ fn incoming_settings_apply_without_echo() {
         assert!(!settings::apply_incoming(&core.0, &auto_start_id, &hlc(3), auto_start).await?);
         let settings_now = core.settings();
         assert_eq!(settings_now.appearance.theme, Theme::Dark);
-        assert_eq!(settings_now.shortcuts.open_clipboard, "Alt+C");
+        assert_eq!(
+            settings_now.shortcuts.open_clipboard,
+            crate::settings::Shortcuts::default().open_clipboard
+        );
         assert!(!settings_now.general.auto_start);
 
         // 新版本才有的设置项什么都不记，升级后启动时的设置补齐再应用。

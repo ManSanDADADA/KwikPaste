@@ -6341,6 +6341,7 @@ mod tests {
     #[test]
     fn shortcut_conflicts_name_the_other_setting_including_quick_paste() {
         let mut settings = Settings::default();
+        settings.shortcuts.open_clipboard = "Alt+C".to_owned();
         settings.shortcuts.paste_plain = "Alt+P".to_owned();
         for (id, candidate, expected) in [
             (

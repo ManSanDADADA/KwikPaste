@@ -185,7 +185,14 @@ impl Default for Shortcuts {
     fn default() -> Self {
         Self {
             panel: BTreeMap::new(),
-            open_clipboard: "Alt+C".into(),
+            // macOS 在密码框等安全输入状态下不派发只带 ⌥ 的热键；完整设置首次启动即落盘，
+            // 这里只影响新装与恢复默认。
+            open_clipboard: if cfg!(target_os = "macos") {
+                "Control+Alt+C"
+            } else {
+                "Alt+C"
+            }
+            .into(),
             open_preference: "Alt+X".into(),
             paste_plain: String::new(),
             win_v: false,

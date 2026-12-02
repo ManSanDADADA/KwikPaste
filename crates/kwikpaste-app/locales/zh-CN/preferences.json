@@ -1626,6 +1626,7 @@
     "recordingHelp": "录制时其他快捷键暂停 · Esc 取消 · Backspace 清除",
     "remove": "移除",
     "rerecord": "重新录制",
+    "secureInputHint": "在密码框等安全输入场景中，macOS 不响应只用 ⌥ 或 ⌥⇧ 的快捷键，按键会直接输入字符。要在这些场景使用，请加上 ⌃ 或 ⌘。",
     "takeOver": "改用到这里",
     "triggers": "触发方式"
   },
