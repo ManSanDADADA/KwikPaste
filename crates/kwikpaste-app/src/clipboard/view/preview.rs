@@ -21,7 +21,7 @@ use gpui::{
 use kwikpaste_core::{
     clipboard::{SnippetKind, WordSpan},
     db::models::{ClipboardKind, ClipboardSubKind},
-    presenter::{PreviewBlock, PreviewDocument, PreviewInline},
+    presenter::{PreviewBlock, PreviewDocument, PreviewInline, is_armored_block},
     translate::{TranslateFailure, TranslationState, TranslationView},
 };
 use kwikpaste_ui::{
@@ -811,29 +811,31 @@ impl PreviewPanel {
     fn plain_text(&self, preview: &Preview, cx: &mut Context<Self>) -> AnyElement {
         let text: Arc<str> = Arc::from(preview.payload.text.as_deref().unwrap_or_default());
         let rows = self.rows.clone();
+        let armored = is_armored_block(text.as_ref());
         let colors = theme::components(cx).snippet;
-        let marks: Rc<Vec<(Range<usize>, HighlightStyle)>> = Rc::new(if self.snippet_colors {
-            preview
-                .payload
-                .snippets
-                .iter()
-                .map(|snippet| {
-                    let color = card::snippet_color(&colors, snippet.kind);
-                    let style = HighlightStyle {
-                        background_color: Some(color.background),
-                        underline: Some(UnderlineStyle {
-                            thickness: px(1.),
-                            color: Some(color.foreground),
-                            wavy: false,
-                        }),
-                        ..HighlightStyle::default()
-                    };
-                    (snippet.range.clone(), style)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        });
+        let marks: Rc<Vec<(Range<usize>, HighlightStyle)>> =
+            Rc::new(if self.snippet_colors && !armored {
+                preview
+                    .payload
+                    .snippets
+                    .iter()
+                    .map(|snippet| {
+                        let color = card::snippet_color(&colors, snippet.kind);
+                        let style = HighlightStyle {
+                            background_color: Some(color.background),
+                            underline: Some(UnderlineStyle {
+                                thickness: px(1.),
+                                color: Some(color.foreground),
+                                wavy: false,
+                            }),
+                            ..HighlightStyle::default()
+                        };
+                        (snippet.range.clone(), style)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            });
 
         let list = uniform_list(
             "preview-text",
@@ -856,10 +858,16 @@ impl PreviewPanel {
                                     .then(|| (start - row.start..end - row.start, *style))
                             })
                             .collect();
+                        // armored 块用等宽小字，让定长 base64 行整行放得下；普通文本仍用正文样式。
                         div()
                             .h(space((TEXT_ROW_HEIGHT as f32) / 4.))
-                            .px(space((TEXT_PADDING_X as f32) / 4.))
-                            .kp_text(TextSize::Sm)
+                            .px(if armored {
+                                space(2.)
+                            } else {
+                                space((TEXT_PADDING_X as f32) / 4.)
+                            })
+                            .when(armored, |row| row.kp_mono().kp_text(TextSize::Xs))
+                            .when(!armored, |row| row.kp_text(TextSize::Sm))
                             .line_height(space((TEXT_ROW_HEIGHT as f32) / 4.))
                             .whitespace_nowrap()
                             .child(
@@ -876,7 +884,7 @@ impl PreviewPanel {
         .py(space((16.) / 4.));
 
         let link = match preview.payload.sub_kind {
-            _ if self.image_text.is_some() => None,
+            _ if self.image_text.is_some() || armored => None,
             Some(ClipboardSubKind::Url) => Some(OpenTarget::Link),
             Some(ClipboardSubKind::Email) => Some(OpenTarget::Email),
             _ => None,

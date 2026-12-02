@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, ops::Range};
 use gpui::{App, FontWeight, ScrollDelta, TextRun, Window, font, px};
 use kwikpaste_core::{
     clipboard::WordSpan,
-    presenter::{PreviewContentMetrics, PreviewWordChip},
+    presenter::{PreviewContentMetrics, PreviewWordChip, is_armored_block},
     translate::{TranslationState, TranslationView},
 };
 use kwikpaste_ui::theme::{TextSize, fonts};
@@ -590,10 +590,27 @@ pub fn text_wrap_width(monitor: &RectF, scale: f64) -> f64 {
 }
 
 /// 纯文本视图的行：按换行拆开，每行再按正文字体（`text-sm`）在 `width` 内折开，不把句末标点放到行首。
-/// 返回每行的字节区间。
+/// 返回每行的字节区间。armored 块（PEM 等）的行边界是内容格式，只按原文换行切，不按宽度重排。
 pub fn text_rows(text: &str, width: f64, scale: f64, cx: &App) -> Vec<Range<usize>> {
+    if is_armored_block(text) {
+        return original_line_rows(text);
+    }
+
     let font_size = px(TextSize::Sm.font_size().0 * 16. * scale as f32);
     kwikpaste_ui::wrap_rows(text, px(width as f32), font_size, cx)
+}
+
+/// 按原文换行切出每行区间，换行符本身不落在任何一行里（与 `wrap_rows` 一致）。
+fn original_line_rows(text: &str) -> Vec<Range<usize>> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+
+    for line in text.split('\n') {
+        rows.push(start..start + line.len());
+        start += line.len() + 1;
+    }
+
+    rows
 }
 
 /// UTF-16 区间（core 的词区间）换成字节区间；越界时截到文本末尾。
@@ -703,6 +720,21 @@ mod tests {
     use super::*;
 
     const GAP: f64 = 28.;
+
+    #[test]
+    fn armored_block_rows_follow_the_original_newlines() {
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n{}\n-----END CERTIFICATE-----\n",
+            "A".repeat(64),
+            "B".repeat(64)
+        );
+        let rows = original_line_rows(&pem);
+
+        assert_eq!(rows.len(), 5);
+        assert_eq!(&pem[rows[1].clone()], "A".repeat(64));
+        assert_eq!(&pem[rows[2].clone()], "B".repeat(64));
+        assert_eq!(&pem[rows[4].clone()], "");
+    }
 
     const MONITOR: RectF = RectF {
         left: 0.,

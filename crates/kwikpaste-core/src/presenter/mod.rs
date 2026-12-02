@@ -19,7 +19,7 @@ pub use preview::{
     ClipboardPreviewFileEntry, ClipboardPreviewPayload, PreviewContentMetrics, PreviewWordChip,
     PREVIEW_FILE_ENTRY_LIMIT,
 };
-pub use text::{mask_sensitive_line, mask_sensitive_text};
+pub use text::{is_armored_block, mask_sensitive_line, mask_sensitive_text};
 pub use view::{
     ClipboardAction, ClipboardItemPage, ClipboardItemView, FileEntry, FilesPreviewKind,
 };
