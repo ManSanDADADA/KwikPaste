@@ -42,7 +42,7 @@ pub fn set_dock_icon_visible(visible: bool) -> io::Result<()> {
 /// GPUI 创建的 NSView 对应的非激活 NSPanel。
 pub struct Panel {
     view: NonNull<c_void>,
-    outside_monitor: RefCell<Option<Retained<AnyObject>>>,
+    outside_monitors: RefCell<Vec<Retained<AnyObject>>>,
     previous_foreground: RefCell<Option<Retained<NSRunningApplication>>>,
 }
 
@@ -54,7 +54,7 @@ impl Panel {
     pub unsafe fn from_raw(ns_view: NonNull<c_void>) -> Self {
         Self {
             view: ns_view,
-            outside_monitor: RefCell::new(None),
+            outside_monitors: RefCell::new(Vec::new()),
             previous_foreground: RefCell::new(None),
         }
     }
@@ -434,11 +434,15 @@ impl Panel {
         }
     }
 
-    pub fn start_global_mouse_monitor(&self, callback: impl Fn() + 'static) -> io::Result<()> {
+    pub fn start_global_mouse_monitor(
+        &self,
+        callback: impl Fn() + Clone + 'static,
+    ) -> io::Result<()> {
         self.stop_global_mouse_monitor();
         let Some(window) = self.window() else {
             return Err(io::Error::other("the panel view has no window"));
         };
+        let outside = callback.clone();
         // global monitor 本该只收到发给别的应用的按下，但按住面板顶部（系统标题栏区域）拖动时面板会被隐藏，
         // 说明这类按下也会进来；`locationInWindow` 对别的窗口的事件也不是屏幕坐标。
         // 所以按窗口号认出自己的窗口，位置改用屏幕坐标。
@@ -447,19 +451,40 @@ impl Panel {
                 return;
             }
             if !contains(window.frame(), NSEvent::mouseLocation()) {
-                callback();
+                outside();
             }
         });
         let mask =
             NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
         let token = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &monitor)
             .ok_or_else(|| io::Error::other("global mouse monitor could not be installed"))?;
-        *self.outside_monitor.borrow_mut() = Some(token);
+        self.outside_monitors.borrow_mut().push(token);
+
+        // 发给本应用的按下 global monitor 收不到。偏好设置、编辑器、看图、文件对话框这类会激活的窗口
+        // 同样算面板外部：面板置顶，不收起会一直压在它们上面；固定面板和文件对话框打开期间由宿主忽略。
+        // 面板、预览、贴到屏幕都是非激活 NSPanel。
+        let own = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            let activating = MainThreadMarker::new()
+                .and_then(|marker| unsafe { event.as_ref() }.window(marker))
+                .is_some_and(|window| {
+                    !window
+                        .styleMask()
+                        .contains(NSWindowStyleMask::NonactivatingPanel)
+                });
+            if activating {
+                callback();
+            }
+            event.as_ptr()
+        });
+        // SAFETY: 处理函数原样返回收到的事件，不吞也不替换。
+        let token = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &own) }
+            .ok_or_else(|| io::Error::other("local mouse monitor could not be installed"))?;
+        self.outside_monitors.borrow_mut().push(token);
         Ok(())
     }
 
     pub fn stop_global_mouse_monitor(&self) {
-        if let Some(token) = self.outside_monitor.borrow_mut().take() {
+        for token in self.outside_monitors.borrow_mut().drain(..) {
             unsafe { NSEvent::removeMonitor(&token) };
         }
     }

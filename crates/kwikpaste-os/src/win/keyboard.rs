@@ -145,6 +145,11 @@ pub fn target() -> isize {
     TARGET_HWND.load(Ordering::SeqCst)
 }
 
+/// 最近一次显示时记下的面板窗口。
+pub fn panel() -> isize {
+    PANEL_HWND.load(Ordering::SeqCst)
+}
+
 /// 当前是否仍捕获输入；读取时顺便检查前台，供热键切换在没有键盘事件时懒释放。
 pub fn is_captured() -> bool {
     if NAVIGATION.load(Ordering::SeqCst) {

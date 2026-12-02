@@ -2,8 +2,8 @@
 //!
 //! - 窗外点击隐藏：面板可见期间，在本进程窗口以外按下鼠标就通知宿主隐藏面板。面板从不激活，
 //!   系统不会给它失焦通知，只能在全局监听按下。点击本身不吞，照常落到目标窗口。光标下的顶层窗口
-//!   属于本进程（面板、以后的预览和菜单、托盘菜单）时不算窗外；非激活的本进程窗口按下会通知宿主
-//!   重新捕获导航键。
+//!   是面板本身或本进程的不激活窗口（预览、贴到屏幕）时不算窗外，后者按下会通知宿主重新捕获导航键；
+//!   偏好设置这类会激活的本进程窗口算窗外（见 [`belongs_to_panel`]）。
 //! - 鼠标按键唤起（设置 `shortcuts.mouseTrigger`，开启期间钩子常驻）：选定按键（中键、后退、前进）
 //!   的单击整个交给快贴，按下和松开都吞掉，松开时通知宿主开合面板；按键原有的单击功能随之停用。
 //!   侧键按住时鼠标移动多远都算单击；中键按住拖出阈值（系统拖动阈值的两倍）就把吞掉的按下补发
@@ -15,7 +15,7 @@
 //! 系统悄悄摘掉时也能借此找回。两项都关掉时钩子线程退出。
 //!
 //! 同一线程还挂着 `EVENT_SYSTEM_FOREGROUND`：Alt+Tab、Win 键、任务栏等没有鼠标按下的切换路径
-//! 同样让面板不再盖着原来的应用，前台换到本进程和面板目标以外的窗口时与窗外点击一样通知宿主。
+//! 同样让面板不再盖着原来的应用，前台换到面板目标以外、不属于面板的窗口时与窗外点击一样通知宿主。
 
 use std::cell::Cell;
 use std::io;
@@ -238,7 +238,9 @@ unsafe extern "system" fn foreground_changed(
     }
 
     let window = unsafe { GetForegroundWindow() };
-    if window.is_invalid() || window.0 as isize == keyboard::target() || own_root(window).is_some()
+    if window.is_invalid()
+        || window.0 as isize == keyboard::target()
+        || own_root(window).is_some_and(belongs_to_panel)
     {
         return;
     }
@@ -276,14 +278,15 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             x: event.pt.x,
             y: event.pt.y,
         };
-        if let Some(window) = own_window_at(event.pt) {
-            // 只有不激活的窗口（面板、预览）算面板内按下：按下不改前台，目标仍是原应用。偏好设置这类
-            // 会被激活的窗口、已在前台的系统文件对话框不算，下一次按键按前台变化释放。
-            if is_non_activating(window) && !is_own_foreground() {
-                emit(MouseEvent::InsideClick(point));
+        match own_window_at(event.pt).filter(|window| belongs_to_panel(*window)) {
+            // 不激活的窗口上按下不改前台，目标仍是原应用，重新捕获导航键；编辑态的面板本来就是前台。
+            Some(window) => {
+                if is_non_activating(window) && !is_own_foreground() {
+                    emit(MouseEvent::InsideClick(point));
+                }
             }
-        } else if !crate::drag_out::is_active() {
-            emit(MouseEvent::OutsideClick(point));
+            None if !crate::drag_out::is_active() => emit(MouseEvent::OutsideClick(point)),
+            None => {}
         }
     }
 
@@ -418,6 +421,13 @@ fn own_root(window: HWND) -> Option<HWND> {
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(root, Some(&mut process)) };
     (process == unsafe { GetCurrentProcessId() }).then_some(root)
+}
+
+/// 本进程的顶层窗口里，只有面板本身（编辑态会去掉 `WS_EX_NOACTIVATE`）和不激活的窗口（预览、贴到
+/// 屏幕）算面板内。偏好设置、编辑器、看图、系统文件对话框这类会激活的窗口按窗外处理：面板置顶，
+/// 不收起会一直压在它们上面；固定面板和文件对话框打开期间由宿主忽略这次隐藏。
+fn belongs_to_panel(window: HWND) -> bool {
+    window.0 as isize == keyboard::panel() || is_non_activating(window)
 }
 
 fn is_non_activating(window: HWND) -> bool {

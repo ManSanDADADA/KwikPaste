@@ -6,7 +6,7 @@
 //! 按下），以及鼠标按键唤起（设置 `shortcuts.mouseTrigger`，与 1.x 相同，见
 //! `kwikpaste_os::win::mouse`）。
 //!
-//! macOS：失焦隐藏继续由面板自己的 global monitor 处理；鼠标按键唤起用 `NSEvent` 的 global
+//! macOS：失焦隐藏继续由面板自己的 global / local monitor 处理；鼠标按键唤起用 `NSEvent` 的 global
 //! monitor 观察 `OtherMouseDown`，不吞事件，也不需要 CGEventTap 的辅助功能权限。
 
 use async_channel::Sender;
