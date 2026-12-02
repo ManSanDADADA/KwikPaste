@@ -8,9 +8,36 @@ use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind};
 /// 与 1.x 前端 `PREVIEW_TEXT_SOFT_WRAP_CHARS` 保持一致：超长单行按这个字符数软切。
 const PREVIEW_TEXT_SOFT_WRAP_CHARS: usize = 32;
 
+/// armored 块（PEM 等）一行放得下的字符数：预览按等宽 `text-xs` 排版，面板里每行至少放得下 64 个字符。
+const ARMORED_ROW_CHARS: usize = 64;
+
 /// 行数统计的上限。面板最高 480、减去 header 与上下内边距后约能放 18 行，
 /// 超过上限的行数对尺寸没有任何影响，数到这里就可以收手。
 pub(crate) const PREVIEW_TEXT_ROW_COUNT_CAP: u32 = 64;
+
+/// PEM 证书、PGP 消息、OpenSSH 私钥等 armored 块：首行 `-----BEGIN XXX-----`，后接 `-----END XXX-----`
+/// 或定长 base64 正文。这类文本的换行本身就是内容格式（base64 每行固定长度），预览按原文行显示，
+/// 不进词块视图，也不能把每行 base64 当快捷信息画成一片链接样式。
+pub fn is_armored_block(text: &str) -> bool {
+    let value = text.trim();
+    let mut lines = value.lines();
+    let Some(first) = lines.next().map(str::trim) else {
+        return false;
+    };
+
+    if !(first.starts_with("-----BEGIN ") && first.ends_with("-----") && value.contains('\n')) {
+        return false;
+    }
+
+    lines.any(|line| {
+        let line = line.trim();
+        (line.starts_with("-----END ") && line.ends_with("-----"))
+            || (line.len() >= 32
+                && line
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')))
+    })
+}
 
 /// 生成敏感文本遮罩：每行保留头尾少量字符，中间以星号替换。
 pub fn mask_sensitive_text(text: &str) -> String {
@@ -157,6 +184,19 @@ pub(crate) fn count_preview_text_rows(source: &str, masked: bool) -> u32 {
         return 0;
     }
 
+    // armored 块按等宽字排：定长 base64 行不软切成 32 字符一截，只有超出一行放得下的才折行。
+    if is_armored_block(text) {
+        let mut rows: u32 = 0;
+        for line in text.split('\n') {
+            rows += line.chars().count().div_ceil(ARMORED_ROW_CHARS).max(1) as u32;
+            if rows >= PREVIEW_TEXT_ROW_COUNT_CAP {
+                return PREVIEW_TEXT_ROW_COUNT_CAP;
+            }
+        }
+
+        return rows;
+    }
+
     let mut rows: u32 = 0;
     for line in text.split('\n') {
         rows += 1;
@@ -223,6 +263,32 @@ mod tests {
         second.id = "second".into();
         let rules = CompiledRules::new(&[rule("123456", RuleAction::Sensitive), second]);
         assert_eq!(mask_with_rules("a123456789b", &rules), "a123**6789b");
+    }
+
+    #[test]
+    fn armored_block_keeps_its_original_line_breaks() {
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n{}\n-----END CERTIFICATE-----\n",
+            "A".repeat(64),
+            "B".repeat(64)
+        );
+
+        assert!(is_armored_block(&pem));
+        // 4 行正文 + 结尾换行形成的空行；64 字符的 base64 行不再被软切成两行。
+        assert_eq!(count_preview_text_rows(&pem, false), 5);
+        // 比一行放得下的更长的行折行，不被截掉。
+        let long = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----",
+            "A".repeat(130)
+        );
+        assert_eq!(count_preview_text_rows(&long, false), 5);
+        assert!(!is_armored_block("hello\nworld"));
+        assert!(!is_armored_block("-----BEGIN CERTIFICATE-----"));
+        // 只复制到 BEGIN + 一段正文（没有 END 行）也按块文本处理。
+        assert!(is_armored_block(&format!(
+            "-----BEGIN CERTIFICATE-----\n{}",
+            "A".repeat(64)
+        )));
     }
 
     // #51：浏览器复制的 curl 只遮令牌和 cookie，URL 与普通请求头保持可辨认。

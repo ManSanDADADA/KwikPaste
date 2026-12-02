@@ -10,7 +10,9 @@ use super::files::{
     count_file_paths, is_image_path, path_to_string, resolve_file_icon_path,
     resolve_preview_file_is_dir, resolve_preview_file_size, single_image_file,
 };
-use super::text::{count_preview_text_rows, preview_sub_kind, preview_text, preview_text_source};
+use super::text::{
+    count_preview_text_rows, is_armored_block, preview_sub_kind, preview_text, preview_text_source,
+};
 use super::{parse_preview_html, PreviewDocument};
 use crate::clipboard::{
     preview_quick_snippets, split_words, validate_image_file_name, word_spans, FileIconStore,
@@ -199,6 +201,13 @@ fn preview_text_metrics(
 
 /// 普通文本与图片识别文本共用的度量：有词可拆时按词块，否则按软切后的文本行。
 fn preview_plain_text_metrics(text: &str, text_view: PreviewTextView) -> PreviewContentMetrics {
+    // armored 块不进词块视图，行数按等宽字排版估算，不按 32 字符软切。
+    if is_armored_block(text) {
+        return PreviewContentMetrics::Text {
+            rows: count_preview_text_rows(text, false),
+        };
+    }
+
     if text_view == PreviewTextView::Words {
         let split = split_words(text);
         if !split.tokens.is_empty() {
@@ -277,13 +286,17 @@ pub(crate) async fn build_preview_payload(
             } else {
                 preview_text(&item, false)
             });
+            let armored = is_armored_block(preview_text_source(&item));
             if !(redact_sensitive && item.is_sensitive) {
-                if item.sub_kind == Some(ClipboardSubKind::Html) {
+                if item.sub_kind == Some(ClipboardSubKind::Html) && !armored {
                     document = Some(parse_preview_html(&item.content));
                 }
-                (words, words_truncated) = word_spans(preview_text_source(&item));
-                if clipboard.display.quick_snippets {
-                    snippets = preview_quick_snippets(&item, clipboard.compiled_rules());
+                // armored 块不给词块 / 快捷信息：逐行 base64 会被当成一堆编号片段画满高亮。
+                if !armored {
+                    (words, words_truncated) = word_spans(preview_text_source(&item));
+                    if clipboard.display.quick_snippets {
+                        snippets = preview_quick_snippets(&item, clipboard.compiled_rules());
+                    }
                 }
             }
         }
@@ -383,6 +396,34 @@ mod tests {
     use crate::clipboard::SnippetKind;
     use crate::db::test_support::memory_pool;
     use crate::presenter::tests::text_item;
+
+    // PEM 类 armored 块：预览只给原文，不投影 HTML、不拆词、不把每行 base64 画成快捷信息。
+    #[tokio::test]
+    async fn armored_block_preview_keeps_the_original_text() {
+        let pool = memory_pool().await;
+        let temp = tempfile::tempdir().unwrap();
+        let images = ImageStore::for_test(temp.path().join("images"));
+        let icons = FileIconStore::for_test(temp.path().join("icons"));
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n{}\n-----END CERTIFICATE-----\n",
+            "A".repeat(64),
+            "B".repeat(64)
+        );
+        let mut item = text_item(Some(ClipboardSubKind::Html), false);
+        item.content = format!("<pre>{pem}</pre>");
+        item.search_text = Some(pem.clone());
+        let clipboard = Clipboard::default();
+
+        let payload = build_preview_payload(&pool, &images, &icons, item, &clipboard)
+            .await
+            .unwrap();
+
+        assert_eq!(payload.text.as_deref(), Some(pem.as_str()));
+        assert!(payload.document.is_none());
+        assert!(payload.snippets.is_empty());
+        assert!(payload.words.is_empty());
+        assert!(!payload.words_truncated);
+    }
 
     #[tokio::test]
     async fn issue_preview_snippets_index_the_rendered_text_and_respect_settings() {

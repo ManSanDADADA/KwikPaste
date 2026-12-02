@@ -91,9 +91,25 @@ fn body_wrapper(font_size: Pixels, cx: &App) -> LineWrapperHandle {
     cx.text_system().line_wrapper(ui_font, font_size)
 }
 
+/// 等宽字体（`font_size`、常规字重）的折行器。
+fn mono_wrapper(font_size: Pixels, cx: &App) -> LineWrapperHandle {
+    let mut mono_font = font(fonts::MONO_FAMILY);
+    mono_font.fallbacks = Some(fonts::mono_fallbacks());
+    mono_font.weight = FontWeight::NORMAL;
+    cx.text_system().line_wrapper(mono_font, font_size)
+}
+
 /// 按正文字体在 `width` 内把 `text` 折成行（避开行首标点，已有换行保留），返回每行的字节区间。
 pub fn wrap_rows(text: &str, width: Pixels, font_size: Pixels, cx: &App) -> Vec<Range<usize>> {
-    let mut wrapper = body_wrapper(font_size, cx);
+    rows_in(body_wrapper(font_size, cx), text, width)
+}
+
+/// 同 [`wrap_rows`]，按等宽字体量宽。
+pub fn wrap_mono_rows(text: &str, width: Pixels, font_size: Pixels, cx: &App) -> Vec<Range<usize>> {
+    rows_in(mono_wrapper(font_size, cx), text, width)
+}
+
+fn rows_in(mut wrapper: LineWrapperHandle, text: &str, width: Pixels) -> Vec<Range<usize>> {
     // 留 1 px 余量：预排的行比 GPUI 实排时略宽的话，行尾会被裁掉或再折一次。
     let width = (width - px(1.)).max(px(1.));
 

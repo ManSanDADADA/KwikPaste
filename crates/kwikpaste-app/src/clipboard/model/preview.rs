@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, ops::Range};
 use gpui::{App, FontWeight, ScrollDelta, TextRun, Window, font, px};
 use kwikpaste_core::{
     clipboard::WordSpan,
-    presenter::{PreviewContentMetrics, PreviewWordChip},
+    presenter::{PreviewContentMetrics, PreviewWordChip, is_armored_block},
     translate::{TranslationState, TranslationView},
 };
 use kwikpaste_ui::theme::{TextSize, fonts};
@@ -28,6 +28,8 @@ pub const TEXT_ROW_HEIGHT: f64 = 22.;
 const TEXT_VERTICAL_PADDING: f64 = 32.;
 /// 纯文本视图左右各自的内边距。
 pub const TEXT_PADDING_X: f64 = 16.;
+/// armored 块（PEM 等）每行左右各自的内边距：比正文窄，Menlo 12px 下 64 字符的 PEM 行（约 462 px）才放得下。
+pub const ARMORED_PADDING_X: f64 = 4.;
 /// 文件视图一行的高度。
 pub const FILE_ROW_HEIGHT: f64 = 40.;
 const FILE_VERTICAL_PADDING: f64 = 16.;
@@ -590,8 +592,15 @@ pub fn text_wrap_width(monitor: &RectF, scale: f64) -> f64 {
 }
 
 /// 纯文本视图的行：按换行拆开，每行再按正文字体（`text-sm`）在 `width` 内折开，不把句末标点放到行首。
-/// 返回每行的字节区间。
+/// 返回每行的字节区间。armored 块（PEM 等）改按等宽 `text-xs`、更窄的内边距量：定长 base64 行仍是一行，
+/// 更长的行折行而不是被截掉。
 pub fn text_rows(text: &str, width: f64, scale: f64, cx: &App) -> Vec<Range<usize>> {
+    if is_armored_block(text) {
+        let font_size = px(TextSize::Xs.font_size().0 * 16. * scale as f32);
+        let width = width + (TEXT_PADDING_X - ARMORED_PADDING_X) * 2. * scale;
+        return kwikpaste_ui::wrap_mono_rows(text, px(width as f32), font_size, cx);
+    }
+
     let font_size = px(TextSize::Sm.font_size().0 * 16. * scale as f32);
     kwikpaste_ui::wrap_rows(text, px(width as f32), font_size, cx)
 }

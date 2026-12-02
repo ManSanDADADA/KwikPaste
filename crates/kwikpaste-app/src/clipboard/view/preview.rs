@@ -21,7 +21,7 @@ use gpui::{
 use kwikpaste_core::{
     clipboard::{SnippetKind, WordSpan},
     db::models::{ClipboardKind, ClipboardSubKind},
-    presenter::{PreviewBlock, PreviewDocument, PreviewInline},
+    presenter::{PreviewBlock, PreviewDocument, PreviewInline, is_armored_block},
     translate::{TranslateFailure, TranslationState, TranslationView},
 };
 use kwikpaste_ui::{
@@ -38,11 +38,11 @@ use crate::{
         model::{
             actions::OpenTarget,
             preview::{
-                FILE_ROW_HEIGHT, HEADER_HEIGHT, RectF, SNIPPET_CHIP_HEIGHT, SNIPPET_CHIP_PADDING_X,
-                SNIPPET_PART_GAP, SNIPPETS_MAX_HEIGHT, SNIPPETS_PADDING_Y, TEXT_PADDING_X,
-                TEXT_ROW_HEIGHT, TRANSLATION_BAR_HEIGHT, TRANSLATION_BODY_MAX_HEIGHT,
-                TRANSLATION_PADDING_BOTTOM, WORDS_BAR_HEIGHT, WordSelection, format_bytes,
-                utf16_range, wheel_zoom,
+                ARMORED_PADDING_X, FILE_ROW_HEIGHT, HEADER_HEIGHT, RectF, SNIPPET_CHIP_HEIGHT,
+                SNIPPET_CHIP_PADDING_X, SNIPPET_PART_GAP, SNIPPETS_MAX_HEIGHT, SNIPPETS_PADDING_Y,
+                TEXT_PADDING_X, TEXT_ROW_HEIGHT, TRANSLATION_BAR_HEIGHT,
+                TRANSLATION_BODY_MAX_HEIGHT, TRANSLATION_PADDING_BOTTOM, WORDS_BAR_HEIGHT,
+                WordSelection, format_bytes, utf16_range, wheel_zoom,
             },
             translation::{language_name, provider_name},
         },
@@ -811,6 +811,12 @@ impl PreviewPanel {
     fn plain_text(&self, preview: &Preview, cx: &mut Context<Self>) -> AnyElement {
         let text: Arc<str> = Arc::from(preview.payload.text.as_deref().unwrap_or_default());
         let rows = self.rows.clone();
+        let armored = is_armored_block(text.as_ref());
+        let padding_x = if armored {
+            ARMORED_PADDING_X
+        } else {
+            TEXT_PADDING_X
+        };
         let colors = theme::components(cx).snippet;
         let marks: Rc<Vec<(Range<usize>, HighlightStyle)>> = Rc::new(if self.snippet_colors {
             preview
@@ -856,10 +862,12 @@ impl PreviewPanel {
                                     .then(|| (start - row.start..end - row.start, *style))
                             })
                             .collect();
+                        // armored 块用等宽小字、窄内边距，让定长 base64 行整行放得下。
                         div()
                             .h(space((TEXT_ROW_HEIGHT as f32) / 4.))
-                            .px(space((TEXT_PADDING_X as f32) / 4.))
+                            .px(space((padding_x as f32) / 4.))
                             .kp_text(TextSize::Sm)
+                            .when(armored, |row| row.kp_mono().kp_text(TextSize::Xs))
                             .line_height(space((TEXT_ROW_HEIGHT as f32) / 4.))
                             .whitespace_nowrap()
                             .child(
