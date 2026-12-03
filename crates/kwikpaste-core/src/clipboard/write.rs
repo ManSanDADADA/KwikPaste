@@ -294,7 +294,7 @@ mod tests {
             };
             assert_eq!(clipboard.snapshot().text.as_deref(), Some(expected));
             let read_item = read_back(&clipboard, &store);
-            assert_eq!(read_item.content, "edited phrase");
+            assert_eq!(read_item.content, expected);
             assert!(guard.should_skip(&read_item.content_hash));
         }
     }
@@ -323,7 +323,7 @@ mod tests {
                 assert_eq!(
                     read_item.content,
                     if read_plain {
-                        "Hello"
+                        "  Hello \r\n"
                     } else {
                         "  rich source  "
                     }

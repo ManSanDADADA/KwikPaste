@@ -10,6 +10,7 @@ use gpui::{
     KeyDownEvent, ParentElement as _, Render, Styled as _, Task, WeakEntity, Window, WindowBounds,
     WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
+use kwikpaste_core::clipboard::TextTool;
 use kwikpaste_ui::{
     Button, KpStyled as _, TextArea, TextAreaInput, TitleBar,
     theme::{self, TextSize, space},
@@ -23,6 +24,20 @@ const WINDOW: (f32, f32) = (760., 560.);
 const MIN_WINDOW: (f32, f32) = (480., 320.);
 /// 失败提示里的动作名。
 const LABEL: &str = "clipboard:menu.editContent";
+/// 文本框上方的快捷操作：操作、按钮文案、悬停说明。
+const TOOLS: [(TextTool, &str, Option<&str>); 3] = [
+    (TextTool::Trim, "clipboard:content.tools.trim", None),
+    (
+        TextTool::RemoveBlankLines,
+        "clipboard:content.tools.removeBlankLines",
+        None,
+    ),
+    (
+        TextTool::MergeLines,
+        "clipboard:content.tools.mergeLines",
+        Some("clipboard:content.tools.mergeLinesTip"),
+    ),
+];
 
 /// 要编辑的记录。
 pub struct EditItem {
@@ -162,6 +177,16 @@ impl ContentEditor {
         cx.notify();
     }
 
+    /// 快捷操作改写整段文本并记入撤销历史，焦点交回文本框。
+    fn apply_tool(&mut self, tool: TextTool, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.input.value(cx);
+        let next = tool.apply(&value);
+        if next != value.as_str() {
+            self.input.replace_all(next, window, cx);
+        }
+        self.input.focus(window, cx);
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
@@ -200,6 +225,26 @@ impl Render for ContentEditor {
                     .px(space(4.))
                     .pt(space(2.))
                     .pb(space(4.))
+                    .child(
+                        div().flex().items_center().gap(space(2.)).children(
+                            TOOLS
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, (tool, label, tip))| {
+                                    let editor = editor.clone();
+                                    Button::new(("editor-tool", index), t(label))
+                                        .small()
+                                        .when_some(tip, |button, tip| button.tooltip(t(tip)))
+                                        .on_click(move |_, window, cx| {
+                                            editor
+                                                .update(cx, |editor, cx| {
+                                                    editor.apply_tool(tool, window, cx)
+                                                })
+                                                .ok();
+                                        })
+                                }),
+                        ),
+                    )
                     .child(
                         div()
                             .flex_1()

@@ -1246,7 +1246,7 @@ fn text_edit_rebuilds_content_and_search_without_changing_metadata() {
     assert_eq!(after.content, content);
     assert_eq!(
         after.content_hash,
-        crate::db::items::content_hash(ClipboardKind::Text, content)
+        crate::db::items::content_hash(ClipboardKind::Text, content.trim())
     );
     assert_eq!(after.search_text.as_deref(), Some(content));
     assert_eq!(after.summary.as_deref(), Some(content.trim()));

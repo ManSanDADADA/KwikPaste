@@ -78,13 +78,14 @@ fn files_to_content(files: &[String]) -> String {
 ///
 /// 一律以 trim 后的纯文本作为「是否有可展示内容」的判据：纯文本为空就直接 `None`，
 /// 不管 HTML/RTF 源是否存在（只有样式/空白节点的源对用户没意义，列表也渲染不出来）。
+/// 纯文本本身原样入库，前后空行也保留。
 fn draft_from_text(text: &TextPayload, capture: &Capture, plain_only: bool) -> Option<Draft> {
     if !capture.text && !capture.html && !capture.rtf {
         return None;
     }
 
-    let plain = text.text.trim();
-    if plain.is_empty() {
+    let plain = text.text.as_str();
+    if plain.trim().is_empty() {
         return None;
     }
 
@@ -170,6 +171,20 @@ fn draft_plain_text(plain: &str, plain_search: Option<String>, summary: Option<S
         width: None,
         height: None,
         size: Some(count_text_bytes(plain)),
+    }
+}
+
+/// 去重指纹。纯文本按 trim 后的文本算：前后空白不同的同一段文字仍是一条，也与旧版入库前就
+/// trim 过的记录、写回时登记的回环抑制哈希、同步的 itemKey 保持一致。HTML / RTF 源原样算。
+fn draft_hash(draft: &Draft) -> String {
+    let rich = matches!(
+        draft.sub_kind,
+        Some(ClipboardSubKind::Html | ClipboardSubKind::Rtf)
+    );
+    if draft.kind == ClipboardKind::Text && !rich {
+        content_hash(draft.kind, draft.content.trim())
+    } else {
+        content_hash(draft.kind, &draft.content)
     }
 }
 
@@ -324,7 +339,7 @@ pub fn build_item_with_settings(
     let now = Utc::now();
     Ok(Some(ClipboardItem {
         id: uuid::Uuid::new_v4().to_string(),
-        content_hash: content_hash(draft.kind, &draft.content),
+        content_hash: draft_hash(&draft),
         kind: draft.kind,
         sub_kind: draft.sub_kind,
         group_id: None,
@@ -355,7 +370,7 @@ pub fn build_item_with_settings(
 /// 用采集的纯文本草稿重建内容字段；编辑保留用户输入及所有记录元数据。
 pub(crate) fn rewrite_text_content(item: &mut ClipboardItem, content: &str) {
     let draft = draft_plain_text(content, Some(content.to_owned()), make_summary(content));
-    item.content_hash = content_hash(draft.kind, &draft.content);
+    item.content_hash = draft_hash(&draft);
     item.content = draft.content;
     item.sub_kind = draft.sub_kind;
     item.search_text = draft.search_text;
@@ -966,6 +981,22 @@ mod tests {
         assert!(build_item(&s, &text_payload("  \n\t", None, None))
             .unwrap()
             .is_none());
+    }
+
+    // 前后空行原样入库，去重仍把它和 trim 后的同一段文字当成一条。
+    #[test]
+    fn plain_text_keeps_surrounding_blank_lines() {
+        let (_d, s) = store();
+        let item = build_item(&s, &text_payload("\n\n  hello\n\n", None, None))
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.content, "\n\n  hello\n\n");
+        assert_eq!(item.search_text.as_deref(), Some("\n\n  hello\n\n"));
+        assert_eq!(item.summary.as_deref(), Some("hello"));
+        assert_eq!(
+            item.content_hash,
+            content_hash(ClipboardKind::Text, "hello")
+        );
     }
 
     // ---- 测试辅助 ----

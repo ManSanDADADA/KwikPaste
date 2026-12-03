@@ -5,7 +5,13 @@
   },
   "content": {
     "empty": "内容不能为空",
-    "richWarning": "保存后将变为纯文本，原有的 HTML/RTF 格式会被去掉。"
+    "richWarning": "保存后将变为纯文本，原有的 HTML/RTF 格式会被去掉。",
+    "tools": {
+      "mergeLines": "合并换行",
+      "mergeLinesTip": "段落内的换行合并成一行，空行分隔的段落会保留。",
+      "removeBlankLines": "删除空行",
+      "trim": "去除首尾空白"
+    }
   },
   "empty": {
     "categories": {

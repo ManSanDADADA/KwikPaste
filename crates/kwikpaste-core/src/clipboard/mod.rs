@@ -20,6 +20,7 @@ mod read;
 pub mod rules;
 mod secrets;
 mod storage;
+mod text_tools;
 pub(crate) mod watcher;
 mod write;
 
@@ -55,5 +56,6 @@ pub(crate) use storage::FILE_THUMBNAILS_DIR;
 pub use storage::{
     image_file_dimensions, validate_image_file_name, ImageStore, StoredImage, THUMBNAIL_MAX,
 };
+pub use text_tools::TextTool;
 pub use watcher::WatcherPause;
 pub use write::{write_text_fragment, write_to_clipboard};

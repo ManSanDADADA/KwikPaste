@@ -5,7 +5,13 @@
   },
   "content": {
     "empty": "Content cannot be empty",
-    "richWarning": "Saving turns it into plain text and drops its HTML/RTF formatting."
+    "richWarning": "Saving turns it into plain text and drops its HTML/RTF formatting.",
+    "tools": {
+      "mergeLines": "Join line breaks",
+      "mergeLinesTip": "Joins line breaks inside paragraphs. Paragraphs separated by blank lines are kept.",
+      "removeBlankLines": "Remove blank lines",
+      "trim": "Trim whitespace"
+    }
   },
   "empty": {
     "categories": {

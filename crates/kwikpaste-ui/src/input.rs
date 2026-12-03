@@ -394,6 +394,13 @@ impl TextAreaInput {
         });
     }
 
+    /// 整段替换内容并记入撤销历史，用户能用撤销找回原文。
+    pub fn replace_all(&self, value: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        let value: SharedString = value.into();
+        self.state
+            .update(cx, |state, cx| state.replace_all(value, window, cx));
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.state.update(cx, |state, cx| state.focus(window, cx));
     }
