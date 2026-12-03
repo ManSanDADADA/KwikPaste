@@ -92,7 +92,10 @@ impl WeTypeService {
     /// 安装操作串行调用；未配对也运行，才能接收 UI 的配对请求。
     pub async fn apply(&self, core: &Arc<CoreInner>) {
         let _lifecycle = self.lifecycle.lock().await;
-        if self.closed.load(Ordering::Acquire) || !core.extensions.enabled("wetype") {
+        if self.closed.load(Ordering::Acquire)
+            || !core.extensions.enabled("wetype")
+            || core.offline()
+        {
             return;
         }
         if lock(&self.task).is_some() {

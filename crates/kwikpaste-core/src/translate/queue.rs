@@ -153,7 +153,7 @@ impl TranslateService {
         let Some(core) = self.core() else {
             return;
         };
-        if core.extensions.resolve("translate").is_none() {
+        if core.extensions.resolve("translate").is_none() || core.offline() {
             return;
         }
         let settings = core.settings.snapshot().extensions.translate;

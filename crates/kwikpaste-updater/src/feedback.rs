@@ -60,6 +60,8 @@ pub enum FeedbackError {
     Timeout,
     #[error("feedback service is unreachable")]
     Offline,
+    #[error("offline mode is on")]
+    OfflineMode,
     #[error("feedback was rejected")]
     Rejected,
     #[error("too many feedback reports today")]

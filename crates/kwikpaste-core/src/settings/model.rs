@@ -38,6 +38,8 @@ pub struct General {
     pub tray_click: TrayClick,
     /// macOS Dock / Windows 任务栏图标。
     pub dock_icon: bool,
+    /// 离线模式：不连任何外网（更新、统计、公告、扩展目录、反馈、远程同步、翻译、微信输入法）；局域网同步照常。
+    pub offline_mode: bool,
 }
 
 impl Default for General {
@@ -48,6 +50,7 @@ impl Default for General {
             tray_icon: true,
             tray_click: TrayClick::Clipboard,
             dock_icon: false,
+            offline_mode: false,
         }
     }
 }

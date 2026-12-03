@@ -3,6 +3,9 @@
 //! 宿主收到 [`crate::CoreEvent::SettingsUpdated`] 后用 [`super::SettingsDelta::touches`] 判断要不要重排列表、
 //! 重注册快捷键等；路径写成常量，界面各处共用，不在调用处手拼字符串。
 
+/// 离线模式（`General::offline_mode`）。
+pub const OFFLINE_MODE: &str = "general.offlineMode";
+
 /// 用户定义的文本正则规则。
 pub const CUSTOM_RULES: &str = "clipboard.customRules";
 

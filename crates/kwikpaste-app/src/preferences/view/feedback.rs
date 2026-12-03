@@ -38,6 +38,7 @@ fn error_message(error: FeedbackError) -> SharedString {
         FeedbackError::NoEndpoint => "noEndpoint",
         FeedbackError::Timeout => "timeout",
         FeedbackError::Offline => "offline",
+        FeedbackError::OfflineMode => "offlineMode",
         FeedbackError::Rejected => "rejected",
         FeedbackError::RateLimited => "rateLimited",
         FeedbackError::Unavailable => "unavailable",

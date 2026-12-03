@@ -288,7 +288,7 @@ impl RemoteService {
             (inner.file.is_some(), history_on || settings_on)
         };
 
-        if !configured || !remote.enabled {
+        if !configured || !remote.enabled || core.offline() {
             if let Some(runtime) = lifecycle.take() {
                 self.stop_runtime(runtime).await;
             }
@@ -426,7 +426,7 @@ impl RemoteService {
     }
 
     pub(super) fn snapshot(&self, core: &CoreInner) -> RemoteSyncState {
-        let enabled = core.settings.snapshot().sync.remote.enabled;
+        let enabled = core.settings.snapshot().sync.remote.enabled && !core.offline();
         let inner = self.lock();
         let view = &inner.view;
         let status = if view.revoked.is_some() {
@@ -708,7 +708,7 @@ impl RemoteService {
             self.stop_runtime(runtime).await;
         }
         let file = self.lock().file.clone();
-        if let Some(file) = file {
+        if let Some(file) = file.filter(|_| !core.offline()) {
             let removed =
                 match Client::new(&file.server, Some(file.device_token), &core.info.version) {
                     Ok(client) => client

@@ -71,6 +71,9 @@ pub fn submit(
     let Some(core) = crate::core_host::core(cx) else {
         return Task::ready(Err(FeedbackError::Collect));
     };
+    if core.settings().general.offline_mode {
+        return Task::ready(Err(FeedbackError::OfflineMode));
+    }
     let runtime = core.runtime().clone();
     cx.background_executor().spawn(async move {
         let result = kwikpaste_core::runtime::hop(&runtime, async move {

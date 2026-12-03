@@ -248,6 +248,7 @@
       "email": "邮箱格式不正确。",
       "noEndpoint": "开发构建没有配置反馈服务地址。",
       "offline": "无法连接反馈服务，请检查网络。",
+      "offlineMode": "已开启离线模式，不能发送反馈。",
       "rateLimited": "今天提交的反馈太多了，请明天再试。",
       "rejected": "反馈服务没有接受这份内容。",
       "save": "无法写入所选文件，请检查目录权限和磁盘空间。",
@@ -783,6 +784,9 @@
       "localData": {
         "title": "数据管理"
       },
+      "network": {
+        "title": "网络"
+      },
       "organizing": {
         "title": "收藏与分组"
       },
@@ -1039,6 +1043,10 @@
           "windows": {
             "title": "任务栏图标"
           }
+        },
+        "offlineMode": {
+          "description": "开启后不连接任何外网：不检查更新、不拉取公告和扩展目录，远程同步、翻译和微信输入法同步暂停。局域网同步不受影响。",
+          "title": "离线模式"
         },
         "reopenOnboarding": {
           "controlLabel": "打开",

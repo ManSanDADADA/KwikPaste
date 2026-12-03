@@ -263,6 +263,9 @@ impl Updater {
             loop {
                 tokio::select! {
                     _ = checks.tick() => {
+                        if updater.0.core.settings().general.offline_mode {
+                            continue;
+                        }
                         updater.0.extensions.schedule_daily();
                         if scheduler::check_due(last_success, Utc::now()) {
                             if updater.run_auto_check().await {
@@ -333,6 +336,7 @@ impl Updater {
 
     async fn check_inner(&self, automatic: bool) -> Result<UpdateStatus> {
         let inner = &self.0;
+        inner.core.ensure_online()?;
         usage::schedule(&inner.core, &inner.usage);
         announcement::schedule(&inner.core, &inner.announcements, &inner.ui);
 
@@ -376,6 +380,7 @@ impl Updater {
         on_progress: &(dyn Fn(DownloadProgress) + Send + Sync),
     ) -> Result<UpdateMetadata> {
         let inner = &self.0;
+        inner.core.ensure_online()?;
         let candidate = inner.candidate(version)?;
         let package = download::download(
             &inner.client,

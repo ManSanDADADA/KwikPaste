@@ -117,6 +117,12 @@ pub(crate) fn settings_changed(core: &CoreInner) {
     core.rt.clone().spawn(async move {
         core.sync.apply(&core).await;
         core.events.emit(CoreEvent::LanSyncChanged);
+        // 微信输入法桥也连外网：离线模式下停掉，关掉离线后按扩展状态重新启动。
+        if core.offline() {
+            core.wetype.stop().await;
+        } else {
+            core.wetype.apply(&core).await;
+        }
     });
 }
 

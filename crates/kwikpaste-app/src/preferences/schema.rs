@@ -6,6 +6,7 @@
 use std::sync::LazyLock;
 
 use super::icons::PrefIcon;
+use kwikpaste_core::settings::paths::OFFLINE_MODE;
 use kwikpaste_core::settings::{ListDensity, ListStyle, Settings};
 
 /// 侧栏分类。
@@ -469,6 +470,17 @@ fn general_sections(portable: bool) -> Vec<Section> {
             .keywords(&["language", "locale", "english"]),
         ],
     }];
+    sections.push(Section {
+        id: "network",
+        settings: vec![
+            Setting::new("control.offlineMode", Control::Switch)
+                .path(OFFLINE_MODE)
+                .keywords(&[
+                    "offline", "network", "internet", "privacy", "update", "离线", "断网", "联网",
+                    "外网", "隐私",
+                ]),
+        ],
+    });
     let mut permissions = vec![
         #[cfg(target_os = "macos")]
         Setting::new(

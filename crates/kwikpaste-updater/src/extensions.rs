@@ -225,6 +225,7 @@ impl ExtensionManager {
     }
 
     async fn catalog(&self) -> Result<Vec<CatalogEntry>> {
+        self.0.core.ensure_online()?;
         match &self.0.source {
             #[cfg(debug_assertions)]
             Source::Dev => dev_catalog(&std::env::current_exe().map_err(anyhow::Error::from)?),
@@ -293,6 +294,7 @@ impl ExtensionManager {
     }
 
     async fn install_inner(&self, id: &str) -> Result<()> {
+        self.0.core.ensure_online()?;
         let entry = lock(&self.0.cards)
             .iter()
             .find(|card| card.id == id)

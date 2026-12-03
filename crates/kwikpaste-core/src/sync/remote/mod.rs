@@ -185,6 +185,7 @@ impl Core {
     pub async fn check_remote_server(&self, server: RemoteServer) -> Result<RemotePolicy> {
         let core = self.clone();
         self.hop(async move {
+            core.ensure_online()?;
             let (_, _, policy) = core.0.remote.check_server(&core.0, server).await?;
             Ok(policy)
         })
@@ -194,35 +195,50 @@ impl Core {
     /// 在这台服务器上新建同步组（本机是第一台设备），并打开远程同步。
     pub async fn create_remote_group(&self, server: RemoteServer) -> Result<()> {
         let core = self.clone();
-        self.hop(async move { core.0.remote.create_group(&core.0, server).await })
-            .await
+        self.hop(async move {
+            core.ensure_online()?;
+            core.0.remote.create_group(&core.0, server).await
+        })
+        .await
     }
 
     /// 用组里另一台设备显示的配对码加入同步组，并打开远程同步。
     pub async fn join_remote_group(&self, server: RemoteServer, code: String) -> Result<()> {
         let core = self.clone();
-        self.hop(async move { core.0.remote.join_group(&core.0, server, &code).await })
-            .await
+        self.hop(async move {
+            core.ensure_online()?;
+            core.0.remote.join_group(&core.0, server, &code).await
+        })
+        .await
     }
 
     /// 申请一个配对码给新设备用（5 分钟有效）；本机在线时自动应答用它发起的加入。
     pub async fn request_remote_pairing_code(&self) -> Result<RemotePairingCode> {
         let core = self.clone();
-        self.hop(async move { core.0.remote.request_code(&core.0).await })
-            .await
+        self.hop(async move {
+            core.ensure_online()?;
+            core.0.remote.request_code(&core.0).await
+        })
+        .await
     }
 
     pub async fn cancel_remote_pairing(&self) -> Result<()> {
         let core = self.clone();
-        self.hop(async move { core.0.remote.cancel_code(&core.0).await })
-            .await
+        self.hop(async move {
+            core.ensure_online()?;
+            core.0.remote.cancel_code(&core.0).await
+        })
+        .await
     }
 
     /// 把一台设备移出同步组；移除本机就是退出。
     pub async fn remove_remote_device(&self, device_id: String) -> Result<()> {
         let core = self.clone();
-        self.hop(async move { core.0.remote.remove_device(&core.0, &device_id).await })
-            .await
+        self.hop(async move {
+            core.ensure_online()?;
+            core.0.remote.remove_device(&core.0, &device_id).await
+        })
+        .await
     }
 
     /// 退出同步组：清掉本机凭据与同步状态，已经收到的记录保留。

@@ -255,6 +255,7 @@ impl Core {
             if !core.translate_enabled() {
                 return Err(refuse(Key::TranslateUnavailable));
             }
+            core.ensure_online()?;
             let pool = core.0.db.pool().await;
             let item = find_item_by_id(&pool, &id).await?;
             if !item.as_ref().is_some_and(translatable) {

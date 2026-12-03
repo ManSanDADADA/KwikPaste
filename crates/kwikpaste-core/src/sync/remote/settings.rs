@@ -23,6 +23,7 @@ const SCOPE_ALL: &str = "all";
 const EXCLUDED: &[&str] = &[
     "/general/autoStart",
     "/general/runAsAdmin",
+    "/general/offlineMode",
     "/onboarding",
     "/update",
     "/sync",
@@ -264,6 +265,7 @@ mod tests {
         for excluded in [
             "/general/autoStart",
             "/general/runAsAdmin",
+            "/general/offlineMode",
             "/onboarding/completed",
             "/update/lastCheckedAt",
             "/sync/remote/enabled",

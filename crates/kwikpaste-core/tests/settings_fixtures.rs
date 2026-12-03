@@ -239,6 +239,7 @@ fn customized_settings_round_trip_exactly() {
     expected["clipboard"]["window"]["smoothScroll"] = Value::from("standard");
     expected["appearance"]["preferencesSidebarCollapsed"] = Value::from(false);
     expected["appearance"]["textSize"] = Value::from("standard");
+    expected["general"]["offlineMode"] = Value::from(false);
     expected["sync"]["remote"] = serde_json::json!({
         "enabled": false, "text": true, "image": true, "settings": true, "writeClipboard": true,
         "imageQuality": "high", "maxImageMb": 20, "fullHistory": false

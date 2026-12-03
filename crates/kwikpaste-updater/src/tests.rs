@@ -794,3 +794,25 @@ fn staging_failure_keeps_scheduler_alive_and_exposes_a_manual_retry() {
     assert_eq!(std::fs::read(&updater.0.exe).unwrap(), b"MZ new");
     remove_package(&updater);
 }
+
+#[test]
+fn offline_mode_sends_no_update_requests() {
+    let key = TestKey::generate();
+    let body = manifest("2.0.1", "https://dl.example.com/setup.exe", "c2ln");
+    let server = Server::start(vec![Reply::ok(body)]);
+    let Setup { test, updater, .. } = setup(
+        InstallKind::Nsis,
+        Url::parse(&server.url("/latest.json")).unwrap(),
+        &key,
+        false,
+    );
+    test.block_on(
+        test.core
+            .update_settings(json!({ "general": { "offlineMode": true } })),
+    )
+    .unwrap();
+
+    assert!(test.block_on(updater.check()).is_err());
+    assert!(!test.block_on(updater.run_auto_check()));
+    assert!(server.requests().is_empty());
+}

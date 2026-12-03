@@ -21,8 +21,9 @@ use crate::db::items::UpsertResult;
 use crate::db::models::{ClipboardApp, ClipboardItem, ClipboardItemQuery, ClipboardKind};
 use crate::db::{self, DatabaseState};
 use crate::env::{AppInfo, CoreOptions};
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::events::{CoreEvent, EventSink};
+use crate::i18n::commands::{label, Key};
 use crate::paths::CorePaths;
 use crate::platform::{NoPlatformServices, PlatformServices};
 use crate::presenter::{
@@ -30,6 +31,7 @@ use crate::presenter::{
     PreviewContentMetrics,
 };
 use crate::runtime::hop;
+use crate::settings::paths::OFFLINE_MODE;
 use crate::settings::{
     History, Language, Settings, SettingsDelta, SettingsLoadReport, SettingsStore,
 };
@@ -303,6 +305,11 @@ impl Core {
         crate::i18n::current_language(&self.0.settings)
     }
 
+    /// 离线模式开启时返回给用户看的错误；所有连外网的操作开头调用。
+    pub fn ensure_online(&self) -> Result<()> {
+        self.0.ensure_online()
+    }
+
     /// 启动时读设置文件哪些字段没有采用原值。
     pub fn settings_load_report(&self) -> SettingsLoadReport {
         self.0.settings.load_report()
@@ -318,7 +325,7 @@ impl Core {
             if delta.touches("clipboard.history") {
                 clipboard::cleanup::request(&core.0);
             }
-            if delta.touches("sync") {
+            if delta.touches("sync") || delta.touches(OFFLINE_MODE) {
                 crate::sync::settings_changed(&core.0);
             }
             core.emit_settings(&next, delta);
@@ -722,6 +729,18 @@ impl CoreInner {
     /// 当前界面语言。
     pub(crate) fn language(&self) -> Language {
         crate::i18n::current_language(&self.settings)
+    }
+
+    pub(crate) fn offline(&self) -> bool {
+        self.settings.snapshot().general.offline_mode
+    }
+
+    pub(crate) fn ensure_online(&self) -> Result<()> {
+        if !self.offline() {
+            return Ok(());
+        }
+        let message = label(self.language(), Key::OfflineMode);
+        Err(AppError::Other(anyhow::anyhow!(message)))
     }
 }
 

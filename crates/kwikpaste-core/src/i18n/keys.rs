@@ -50,6 +50,7 @@ pub enum CommandKey {
     StorageTargetHasData,
     StorageInsideInstallDir,
     StorageCustomUnavailable,
+    OfflineMode,
     SyncNotRunning,
     SyncInvalidCode,
     RemoteInvalidCode,

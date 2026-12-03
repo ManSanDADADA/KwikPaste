@@ -36,6 +36,7 @@ pub fn label(key: Key) -> &'static str {
             "数据目录不能放在快贴的安装目录里，卸载或重装时可能被一并删除"
         }
         Key::StorageCustomUnavailable => "自定义数据目录当前不可用，请重新连接后重启快贴再更改目录",
+        Key::OfflineMode => "已开启离线模式，可在「偏好设置 → 通用」里关闭",
         Key::SyncNotRunning => "请先开启局域网同步",
         Key::SyncInvalidCode => "配对码是 6 位数字",
         Key::RemoteInvalidCode => "配对码是 8 位数字",

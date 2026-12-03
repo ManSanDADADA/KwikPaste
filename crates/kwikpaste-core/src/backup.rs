@@ -2026,7 +2026,7 @@ fn apply_imported_settings(
     if delta.touches("clipboard.history") {
         clipboard::cleanup::request(core);
     }
-    if delta.touches("sync") {
+    if delta.touches("sync") || delta.touches(crate::settings::paths::OFFLINE_MODE) {
         crate::sync::settings_changed(core);
     }
     crate::sync::remote::settings_updated(core);

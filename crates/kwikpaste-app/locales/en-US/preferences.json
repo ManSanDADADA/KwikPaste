@@ -248,6 +248,7 @@
       "email": "That email address doesn't look right.",
       "noEndpoint": "This development build has no feedback service configured.",
       "offline": "Can't reach the feedback service. Check your network connection.",
+      "offlineMode": "Offline mode is on, so the report can't be sent.",
       "rateLimited": "Too many reports today. Try again tomorrow.",
       "rejected": "The feedback service didn't accept this report.",
       "save": "Couldn't write the selected file. Check folder permissions and free disk space.",
@@ -793,6 +794,9 @@
       "localData": {
         "title": "Data Management"
       },
+      "network": {
+        "title": "Network"
+      },
       "organizing": {
         "title": "Favorites & Groups"
       },
@@ -1049,6 +1053,10 @@
           "windows": {
             "title": "Taskbar Icon"
           }
+        },
+        "offlineMode": {
+          "description": "Never connect to the internet: no update checks, announcements or extension catalog, and remote sync, translation and WeType sync pause. LAN sync keeps working.",
+          "title": "Offline Mode"
         },
         "reopenOnboarding": {
           "controlLabel": "Open",
