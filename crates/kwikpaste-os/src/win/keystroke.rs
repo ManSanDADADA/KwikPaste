@@ -13,8 +13,8 @@ const VK_V: VIRTUAL_KEY = VIRTUAL_KEY(0x56);
 const VK_UNASSIGNED: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 
 /// 默认键位里 Ctrl+V 不是粘贴（当作 ^V 发给 shell）、Shift+Insert 才是粘贴的终端，按 exe 文件名
-/// （不含扩展名，不区分大小写）匹配。
-const SHIFT_INSERT_PASTE_APPS: [&str; 3] = ["WindTerm", "NyaTerm", "putty"];
+/// （不含扩展名，不区分大小写）的前缀匹配：MobaXterm 便携版叫 `MobaXterm_Personal_<版本>.exe`。
+const SHIFT_INSERT_PASTE_APPS: [&str; 4] = ["WindTerm", "NyaTerm", "putty", "MobaXterm"];
 
 pub fn ensure_accessibility_trusted() -> io::Result<()> {
     Ok(())
@@ -43,9 +43,11 @@ pub fn simulate_paste() -> io::Result<()> {
 }
 
 fn pastes_with_shift_insert(exe_stem: &str) -> bool {
-    SHIFT_INSERT_PASTE_APPS
-        .iter()
-        .any(|app| app.eq_ignore_ascii_case(exe_stem))
+    SHIFT_INSERT_PASTE_APPS.iter().any(|app| {
+        exe_stem
+            .get(..app.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(app))
+    })
 }
 
 pub fn mask_modifier_release() -> io::Result<()> {
@@ -109,6 +111,8 @@ mod tests {
     fn only_listed_terminals_paste_with_shift_insert() {
         assert!(pastes_with_shift_insert("WindTerm"));
         assert!(pastes_with_shift_insert("nyaterm"));
+        assert!(pastes_with_shift_insert("MobaXterm"));
+        assert!(pastes_with_shift_insert("MobaXterm_Personal_24.2"));
         assert!(!pastes_with_shift_insert("WindowsTerminal"));
         assert!(!pastes_with_shift_insert("Code"));
     }
