@@ -7,9 +7,12 @@ mod capture;
 mod geometry;
 mod host;
 mod keys;
+mod layout;
 mod overlay;
+mod paragraphs;
 mod selftest;
 mod strings;
+mod text_layer;
 
 use std::io::Write as _;
 use std::rc::Rc;
@@ -32,9 +35,9 @@ fn main() -> anyhow::Result<()> {
             overlay::forward_hook_keys(cx);
             #[cfg(target_os = "macos")]
             overlay::set_accessory();
-            match selftest {
-                Some(path) => selftest::run(&path, cx),
-                None => host::serve(cx),
+            host::serve(selftest.is_some(), cx);
+            if let Some(path) = selftest {
+                selftest::run(&path, cx);
             }
         });
     Ok(())

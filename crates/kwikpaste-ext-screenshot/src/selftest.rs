@@ -1,17 +1,28 @@
-//! 自测：`--selftest-screenshot <png>` 且 `KWIKPASTE_SELFTEST=1`。不接主程序，图片当作一块屏，
-//! 放进普通窗口（不置顶、不全屏、不装键盘钩子），自动框选一块，把各阶段耗时写到 stderr，几秒后自己退出。
+//! 自测：`--selftest-screenshot <png>` 且 `KWIKPASTE_SELFTEST=1`。图片当作一块屏，放进普通窗口
+//! （不置顶、不全屏、不装键盘钩子），自动框选一块，进译文模式，导出译图，各阶段耗时写到 stderr。
+//!
+//! 主程序接着 stdin / stdout 时（它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的
+//! 识别行和译文，只走段落合并、排版和导出。结果只写日志，不复制、不贴图。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::App;
+use gpui::{App, AsyncApp, Entity};
+use kwikpaste_ext_protocol::{ScreenshotReply, TextLine};
 
 use crate::capture::{self, Capture, Frame, Monitor};
 use crate::geometry::{Point, Rect};
-use crate::overlay;
+use crate::host;
+use crate::overlay::{self, Action, Mode, Session, Stage};
 
 const FLAG: &str = "--selftest-screenshot";
+/// 主程序启动扩展后立刻发 `Context`，等这么久没收到就当没有主程序。
+const HOST_WAIT: Duration = Duration::from_millis(500);
+/// 识别加翻译最多等这么久。
+const JOBS_TIMEOUT: Duration = Duration::from_secs(30);
+/// 结果在窗口里停留这么久再导出，方便看一眼。
 const SHOW_FOR: Duration = Duration::from_secs(3);
+const POLL: Duration = Duration::from_millis(100);
 
 /// 要自测的图片；没要求自测时为 `None`。
 pub fn requested() -> Option<PathBuf> {
@@ -74,8 +85,8 @@ pub fn run(path: &Path, cx: &mut App) {
         y: bounds.height() * 3 / 5,
     };
     let selected = session.update(cx, |session, cx| {
-        session.press(0, from, 8, cx);
-        session.moved(0, to, cx);
+        session.press(0, from, 1, 8, cx);
+        session.moved(0, to, false, cx);
         session.released(to, cx);
         session.selection
     });
@@ -97,14 +108,140 @@ pub fn run(path: &Path, cx: &mut App) {
     }
 
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(SHOW_FOR).await;
-        log::info!(
-            "selftest: closing after {} ms",
-            started.elapsed().as_millis()
-        );
-        cx.update(overlay::close);
+        drive(&session, cx).await;
+        // 导出后关闭覆盖层，编码和日志在关闭之后；等它写完再退出。
+        while cx.update(|cx| overlay::is_open(cx)) {
+            cx.background_executor().timer(POLL).await;
+        }
+        cx.background_executor().timer(Duration::from_secs(1)).await;
+        log::info!("selftest: done after {} ms", started.elapsed().as_millis());
+        cx.update(|cx| cx.quit());
     })
     .detach();
+}
+
+/// 进译文模式，等识别和翻译，停留一会儿再导出译图（没有译文时直接关闭）。
+async fn drive(session: &Entity<Session>, cx: &mut AsyncApp) {
+    cx.background_executor().timer(HOST_WAIT).await;
+    let attached = host::attached();
+    session.update(cx, |session, cx| {
+        if attached {
+            log::info!("selftest: the host is attached; recognizing and translating through it");
+            session.set_mode(Mode::Translate, cx);
+            if session.mode != Mode::Translate {
+                session.set_mode(Mode::Text, cx);
+            }
+            return;
+        }
+        log::info!("selftest: no host; using fake lines and translations");
+        let Some(selection) = session.selection else {
+            return;
+        };
+        session.mode = Mode::Translate;
+        let lines = fake_lines(selection.rect);
+        session.recognized(
+            ScreenshotReply::Recognized {
+                lines,
+                engine: "selftest".into(),
+            },
+            Duration::ZERO,
+            cx,
+        );
+        let texts = session
+            .recognition
+            .done()
+            .map_or(Vec::new(), |recognition| {
+                recognition
+                    .paragraphs
+                    .iter()
+                    .map(|paragraph| format!("自测译文：{}", paragraph.text))
+                    .collect()
+            });
+        session.translated(
+            ScreenshotReply::Translated {
+                texts,
+                source: Some("en".into()),
+                target: "zh-Hans".into(),
+                provider: "selftest".into(),
+            },
+            Duration::ZERO,
+            cx,
+        );
+    });
+
+    let waited = Instant::now();
+    let translated = loop {
+        let state = session.read_with(cx, |session, _| {
+            match (&session.recognition, &session.translation) {
+                (_, Stage::Done(_)) => Some(true),
+                (Stage::Failed(_), _) | (_, Stage::Failed(_)) => Some(false),
+                (Stage::Done(recognition), _)
+                    if recognition.paragraphs.is_empty() || session.mode != Mode::Translate =>
+                {
+                    Some(false)
+                }
+                _ => None,
+            }
+        });
+        if let Some(translated) = state {
+            break translated;
+        }
+        if waited.elapsed() > JOBS_TIMEOUT {
+            log::error!("selftest: recognition and translation timed out");
+            break false;
+        }
+        cx.background_executor().timer(POLL).await;
+    };
+    cx.background_executor().timer(SHOW_FOR).await;
+    session.update(cx, |session, cx| {
+        if translated {
+            session.run(Action::CopyTranslatedImage, cx);
+        } else {
+            log::warn!("selftest: nothing was translated; closing");
+            session.close(cx);
+        }
+    });
+}
+
+/// 选区里排几段假的识别行（坐标相对选区，归一化）：三行一段、一个标题、两行一段。
+fn fake_lines(rect: Rect) -> Vec<TextLine> {
+    let line = |text: &str, x: f32, y: f32, width: f32, height: f32| TextLine {
+        text: text.into(),
+        quad: [
+            [x, y],
+            [x + width, y],
+            [x + width, y + height],
+            [x, y + height],
+        ],
+    };
+    // 行高按选区高度算，保持在一般正文的大小。
+    let h = (24. / rect.height().max(1) as f32).min(0.08);
+    vec![
+        line("Northwind keeps your notes in sync on", 0.05, 0.08, 0.85, h),
+        line(
+            "every device you sign in to. Changes usu-",
+            0.05,
+            0.08 + 1.3 * h,
+            0.88,
+            h,
+        ),
+        line(
+            "ally appear within a few seconds.",
+            0.05,
+            0.08 + 2.6 * h,
+            0.6,
+            h,
+        ),
+        line("Turn on sync", 0.05, 0.12 + 4.6 * h, 0.4, 1.4 * h),
+        line(
+            "Open Settings, choose Account, and select",
+            0.05,
+            0.16 + 6.6 * h,
+            0.85,
+            h,
+        ),
+        line("Sync now.", 0.05, 0.16 + 7.9 * h, 0.2, h),
+    ]
 }
 
 fn load(path: &Path) -> anyhow::Result<Monitor> {

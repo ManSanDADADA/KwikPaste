@@ -14,7 +14,7 @@ use gpui::{
 };
 use kwikpaste_ext_protocol::{ScreenshotEvent, ScreenshotMode};
 
-pub use session::{Mode, Session};
+pub use session::{Action, Mode, Session, Stage};
 
 use crate::capture::{self, Capture};
 use crate::geometry::Rect;
@@ -55,6 +55,11 @@ pub fn forward_hook_keys(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 pub use native::set_accessory;
+
+/// 覆盖层开着（自测等它关闭）。
+pub fn is_open(cx: &App) -> bool {
+    open_session(cx).is_some()
+}
 
 fn open_session(cx: &App) -> Option<Entity<Session>> {
     match cx.try_global::<Overlay>().map(|overlay| &overlay.0) {
@@ -125,7 +130,7 @@ fn open(capture: Capture, mode: Mode, started: Instant, cx: &mut AsyncApp) {
             });
             match (opened, native) {
                 (Ok((handle, _)), Some(native)) => {
-                    session.update(cx, |session, _| session.add_window(handle));
+                    session.update(cx, |session, _| session.add_window(index, handle));
                     shown.push(native);
                 }
                 (Ok((handle, _)), None) => {
@@ -171,7 +176,7 @@ pub fn open_selftest(capture: Capture, cx: &mut App) -> Option<(AnyWindowHandle,
     });
     match opened {
         Ok((handle, _)) => {
-            session.update(cx, |session, _| session.add_window(handle));
+            session.update(cx, |session, _| session.add_window(0, handle));
             cx.default_global::<Overlay>().0 = State::Open(session.clone());
             Some((handle, session))
         }

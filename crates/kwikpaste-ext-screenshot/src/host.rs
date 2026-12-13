@@ -61,9 +61,13 @@ pub fn context(cx: &App) -> &ScreenshotContext {
 }
 
 /// 接上主程序：读 stdin 的线程、命令循环；stdin 关闭（主程序退出或要我们退出）时退出。
-pub fn serve(cx: &mut App) {
-    ATTACHED.store(true, Ordering::SeqCst);
-    clean_stale_temp();
+/// 自测时收到第一份 `Context` 才算接上了主程序，stdin 关闭也不退出。
+pub fn serve(selftest: bool, cx: &mut App) {
+    if !selftest {
+        ATTACHED.store(true, Ordering::SeqCst);
+        clean_stale_temp();
+        overlay::trim_when_idle(cx);
+    }
     let (sender, commands) = async_channel::unbounded();
     let reader = std::thread::Builder::new()
         .name("stdin".into())
@@ -91,10 +95,12 @@ pub fn serve(cx: &mut App) {
         return;
     }
 
-    overlay::trim_when_idle(cx);
     cx.spawn(async move |cx| {
         while let Ok(command) = commands.recv().await {
             cx.update(|cx| handle(command, cx));
+        }
+        if selftest {
+            return;
         }
         log::info!("the host closed stdin; exiting");
         cx.update(|cx| {
@@ -108,7 +114,10 @@ pub fn serve(cx: &mut App) {
 fn handle(command: ScreenshotCommand, cx: &mut App) {
     match command {
         ScreenshotCommand::Start { mode } => overlay::start(mode, cx),
-        ScreenshotCommand::Context(context) => apply_context(context, cx),
+        ScreenshotCommand::Context(context) => {
+            ATTACHED.store(true, Ordering::SeqCst);
+            apply_context(context, cx);
+        }
         ScreenshotCommand::Reply { job_id, result } => {
             match cx.default_global::<Host>().pending.remove(&job_id) {
                 Some(waiter) => {
@@ -131,6 +140,11 @@ fn apply_context(context: ScreenshotContext, cx: &mut App) {
     theme::set_text_scale(context.text_scale, cx);
     cx.default_global::<Host>().context = context;
     cx.refresh_windows();
+}
+
+/// 主程序在不在（自测时可能不在）。
+pub fn attached() -> bool {
+    ATTACHED.load(Ordering::SeqCst)
 }
 
 /// 写一帧事件到 stdout。
@@ -176,27 +190,48 @@ pub fn request(
     }
 }
 
-/// 把 PNG 写成临时文件，用 `event(job_id, path)` 交给主程序；失败只记日志。
-pub fn deliver_png(
-    png: &[u8],
-    what: &'static str,
-    event: impl FnOnce(String, String) -> ScreenshotEvent,
+/// 把 PNG 写成临时文件，用 `event(job_id, paths)` 发给主程序并等回复。
+pub fn request_png<const N: usize>(
+    pngs: [&[u8]; N],
+    event: impl FnOnce(String, [String; N]) -> ScreenshotEvent,
     cx: &mut App,
-) -> Task<()> {
-    let path = match write_temp_png(png) {
-        Ok(path) => path,
-        Err(err) => {
-            log::error!("the {what} image could not be written: {err}");
-            return Task::ready(());
+) -> Task<ScreenshotReply> {
+    let mut files = Vec::with_capacity(N);
+    for png in pngs {
+        match write_temp_png(png) {
+            Ok(file) => files.push(file),
+            Err(err) => {
+                return Task::ready(ScreenshotReply::Failed {
+                    message: format!("the image could not be written: {err}"),
+                });
+            }
         }
-    };
-    let text = path.to_string_lossy().into_owned();
-    let reply = request(vec![path], |job_id| event(job_id, text), cx);
-    cx.foreground_executor().spawn(async move {
-        if let ScreenshotReply::Failed { message } = reply.await {
-            log::warn!("the host could not {what} the image: {message}");
-        }
-    })
+    }
+    let paths = std::array::from_fn(|index| {
+        files
+            .get(index)
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let reply = request(files, |job_id| event(job_id, paths), cx);
+    cx.foreground_executor().spawn(reply)
+}
+
+/// 同 [`request_png`]，只记失败的日志。
+pub fn deliver_png<const N: usize>(
+    pngs: [&[u8]; N],
+    what: &'static str,
+    event: impl FnOnce(String, [String; N]) -> ScreenshotEvent,
+    cx: &mut App,
+) {
+    let reply = request_png(pngs, event, cx);
+    cx.foreground_executor()
+        .spawn(async move {
+            if let ScreenshotReply::Failed { message } = reply.await {
+                log::warn!("the host could not {what} the image: {message}");
+            }
+        })
+        .detach();
 }
 
 fn temp_dir() -> PathBuf {

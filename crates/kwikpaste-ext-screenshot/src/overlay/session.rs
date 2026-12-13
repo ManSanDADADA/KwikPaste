@@ -1,19 +1,30 @@
-//! 覆盖层会话：所有屏的截图、窗口列表、选区、拖动、模式和状态条。各屏的窗口都观察它。
+//! 覆盖层会话：所有屏的截图、窗口列表、选区、拖动、模式、识别和翻译结果、状态条。
+//! 各屏的窗口都观察它。
 //!
-//! 选区只在一块屏里（起点所在的屏），坐标是这块屏的截图像素。
+//! 选区只在一块屏里（起点所在的屏），坐标是这块屏的截图像素。识别、翻译结果属于当前选区，
+//! 选区一变就作废，按当前模式重新来。
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use gpui::{AnyWindowHandle, App, Context, SharedString};
+use image::{RgbImage, RgbaImage, buffer::ConvertBuffer as _, imageops};
 use kwikpaste_ext_protocol::{
-    ScreenshotContent, ScreenshotContext, ScreenshotEvent, ScreenshotMode, TranslateAvailability,
+    ScreenshotContent, ScreenshotContext, ScreenshotEvent, ScreenshotMode, ScreenshotReply,
+    TextLine, TranslateAvailability,
 };
 
+use super::view;
 use crate::capture::{self, Capture, Monitor};
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::host;
 use crate::keys::Key;
+use crate::paragraphs::{self, Area, Paragraph};
 use crate::strings::strings;
+use crate::text_layer::{self, TextLayer};
+
+/// 选区定下来之后等这么久再识别：连按方向键微调时只识别最后一次。
+const SETTLE: Duration = Duration::from_millis(150);
 
 /// 工具条的三段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,11 +98,52 @@ pub enum Action {
     CopyTranslatedImage,
 }
 
-/// 选区上方的状态条；第二段加上识别、翻译的进度和结果。
+/// 工具条操作失败的原因，显示在状态条上。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Empty,
     Failed(SharedString),
+}
+
+/// 识别或翻译的进度。
+#[derive(Debug, Default)]
+pub enum Stage<T> {
+    #[default]
+    Idle,
+    Running,
+    Done(T),
+    Failed(SharedString),
+}
+
+impl<T> Stage<T> {
+    pub fn done(&self) -> Option<&T> {
+        match self {
+            Stage::Done(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Recognition {
+    /// 主程序给的行，坐标相对选区图片（归一化），存入历史时原样带上。
+    pub lines: Vec<TextLine>,
+    pub engine: String,
+    pub elapsed: Duration,
+    pub layer: TextLayer,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug)]
+pub struct Translation {
+    /// 每次翻译不同，译文排版按它缓存。
+    pub id: u64,
+    /// 与段落一一对应。
+    pub texts: Vec<String>,
+    pub source: Option<String>,
+    pub target: String,
+    pub provider: String,
+    pub elapsed: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,10 +184,26 @@ pub struct Session {
     /// Shift 按着（译文模式按住看原图）。
     pub shift: bool,
     pub status: Status,
-    handles: Vec<AnyWindowHandle>,
+    pub recognition: Stage<Recognition>,
+    pub translation: Stage<Translation>,
+    /// 文字模式的选区：锚点和焦点（整段文字里的字符序号）。
+    pub text_selection: Option<(usize, usize)>,
+    /// 正在拖选文字。
+    selecting: bool,
+    /// 译文模式下光标所在的段落。
+    pub hovered_paragraph: Option<usize>,
+    /// 下拉里手动选的目标语言；`None` 时按翻译设置的方向。只影响这一次截图。
+    pub target: Option<String>,
+    /// 导出译图的那一帧：不画悬停框、选区边框、手柄、工具条这些。
+    pub exporting: bool,
+    /// 选区每变一次加一：旧选区的识别、翻译回复到了也不用。
+    generation: u64,
+    /// 每发一次翻译加一：换目标语言后旧的回复不用。
+    translations: u64,
+    handles: Vec<(usize, AnyWindowHandle)>,
     closed: bool,
-    /// 自测：关闭时退出进程，不和主程序通信。
-    selftest: bool,
+    /// 自测：结果只写日志，不交给主程序。
+    pub selftest: bool,
 }
 
 impl Session {
@@ -160,14 +228,30 @@ impl Session {
             cursor: None,
             shift: false,
             status: Status::Empty,
+            recognition: Stage::Idle,
+            translation: Stage::Idle,
+            text_selection: None,
+            selecting: false,
+            hovered_paragraph: None,
+            target: None,
+            exporting: false,
+            generation: 0,
+            translations: 0,
             handles: Vec::new(),
             closed: false,
             selftest,
         }
     }
 
-    pub fn add_window(&mut self, handle: AnyWindowHandle) {
-        self.handles.push(handle);
+    pub fn add_window(&mut self, monitor: usize, handle: AnyWindowHandle) {
+        self.handles.push((monitor, handle));
+    }
+
+    fn window(&self, monitor: usize) -> Option<AnyWindowHandle> {
+        self.handles
+            .iter()
+            .find(|(index, _)| *index == monitor)
+            .map(|(_, handle)| *handle)
     }
 
     fn bounds(&self, monitor: usize) -> Rect {
@@ -177,11 +261,19 @@ impl Session {
             .unwrap_or_default()
     }
 
-    /// 选区唯一的入口：改选区都经过这里（第二段在这里作废识别和翻译结果）。
+    /// 选区唯一的入口：选区变了就作废识别和翻译结果。
     pub fn select(&mut self, selection: Option<Selection>) {
         let selection = selection.filter(|selection| !selection.rect.is_empty());
         if selection.is_some() {
             self.last = selection;
+        }
+        if selection != self.selection {
+            self.generation += 1;
+            self.recognition = Stage::Idle;
+            self.translation = Stage::Idle;
+            self.text_selection = None;
+            self.selecting = false;
+            self.hovered_paragraph = None;
         }
         self.selection = selection;
         self.status = Status::Empty;
@@ -213,7 +305,23 @@ impl Session {
             .flatten()
     }
 
-    pub fn press(&mut self, monitor: usize, at: Point, handle_radius: i32, cx: &mut Context<Self>) {
+    /// 文字模式的识别结果（有选区、识别完成时）。
+    pub fn text_layer(&self) -> Option<&TextLayer> {
+        (self.mode == Mode::Text)
+            .then(|| self.recognition.done())
+            .flatten()
+            .map(|recognition| &recognition.layer)
+    }
+
+    /// 左键按下；`clicks` 是连击次数（双击选一行）。
+    pub fn press(
+        &mut self,
+        monitor: usize,
+        at: Point,
+        clicks: usize,
+        handle_radius: i32,
+        cx: &mut Context<Self>,
+    ) {
         self.cursor = Some(Cursor { monitor, at });
         if let Some(selection) = self
             .selection
@@ -228,8 +336,9 @@ impl Session {
                 cx.notify();
                 return;
             }
-            // 选区里的按下留给文字层（第二段）。
+            // 选区里的按下留给文字层。
             if selection.rect.contains(at) {
+                self.press_text(at, clicks, cx);
                 return;
             }
         }
@@ -238,8 +347,28 @@ impl Session {
         cx.notify();
     }
 
+    /// 文字层：单击定插入点开始拖选，双击选一行，按在文字外取消选择。
+    fn press_text(&mut self, at: Point, clicks: usize, cx: &mut Context<Self>) {
+        let Some(layer) = self.text_layer() else {
+            return;
+        };
+        let point = pixel_center(at);
+        let line = (clicks >= 2)
+            .then(|| layer.line_at(point))
+            .flatten()
+            .map(|line| layer.line_range(line));
+        let caret = layer.caret_at(point);
+        (self.text_selection, self.selecting) = match (line, caret) {
+            (Some(line), _) => (Some((line.start, line.end)), false),
+            (None, Some(caret)) => (Some((caret, caret)), true),
+            (None, None) => (None, false),
+        };
+        cx.notify();
+    }
+
     /// 光标移动。拖动中窗口捕获了鼠标，光标可能已在别的屏上，坐标仍按起点屏算，选区夹在屏内。
-    pub fn moved(&mut self, monitor: usize, at: Point, cx: &mut Context<Self>) {
+    /// `over_card` 是光标在原文卡片上（悬停的段落保持不变）。
+    pub fn moved(&mut self, monitor: usize, at: Point, over_card: bool, cx: &mut Context<Self>) {
         self.cursor = Some(Cursor { monitor, at });
         match self.drag {
             // 拖出过 4 像素后就一直是框选，哪怕又拖回起点附近。
@@ -267,10 +396,38 @@ impl Session {
             }
             _ => {}
         }
+        if self.selecting
+            && let Some(caret) = self
+                .text_layer()
+                .and_then(|layer| layer.nearest_caret(pixel_center(at)))
+            && let Some((_, focus)) = self.text_selection.as_mut()
+        {
+            *focus = caret;
+        }
+        if !over_card {
+            self.hovered_paragraph = self.paragraph_at(monitor, at);
+        }
         cx.notify();
     }
 
+    /// 译文模式下 `at` 所在的段落。
+    fn paragraph_at(&self, monitor: usize, at: Point) -> Option<usize> {
+        if self.mode != Mode::Translate
+            || self.drag.is_some()
+            || self.selection?.monitor != monitor
+            || self.translation.done().is_none()
+        {
+            return None;
+        }
+        self.recognition
+            .done()?
+            .paragraphs
+            .iter()
+            .position(|paragraph| paragraph.area.contains(pixel_center(at)))
+    }
+
     pub fn released(&mut self, at: Point, cx: &mut Context<Self>) {
+        self.selecting = false;
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -282,6 +439,7 @@ impl Session {
             };
             self.select(rect.map(|rect| Selection { monitor, rect }));
         }
+        self.schedule(cx);
         cx.notify();
     }
 
@@ -299,17 +457,13 @@ impl Session {
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
         match key {
             Key::Escape => self.close(cx),
-            Key::Enter => {
-                let action = self.mode.main_action();
-                if self.enabled(action) {
-                    self.run(action, cx);
-                }
-            }
+            Key::Enter => self.run(self.mode.main_action(), cx),
             Key::Arrow { dx, dy } => {
                 if let (Some(selection), None) = (self.selection, self.drag) {
                     let rect =
                         geometry::nudge(selection.rect, dx, dy, self.bounds(selection.monitor));
                     self.select(Some(Selection { rect, ..selection }));
+                    self.schedule(cx);
                     cx.notify();
                 }
             }
@@ -320,34 +474,351 @@ impl Session {
                 }
             }
             Key::C => self.copy_color(cx),
-            // 文字层的全选、复制（第二段）。
-            Key::SelectAll | Key::Copy => {}
+            Key::SelectAll => {
+                if let Some(all) = self.text_layer().map(TextLayer::all) {
+                    self.text_selection = Some((all.start, all.end));
+                    cx.notify();
+                }
+            }
+            // 文字模式复制所选文字，译文模式复制译文；覆盖层都不关。
+            Key::Copy => {
+                let text = match self.mode {
+                    Mode::Text => self.selected_text(),
+                    Mode::Translate => self.translated_text(),
+                    Mode::Image => None,
+                };
+                if let Some(text) = text {
+                    copy_text(text, cx);
+                }
+            }
         }
     }
 
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode != mode && mode.unavailable(cx).is_none() {
             self.mode = mode;
+            self.hovered_paragraph = None;
+            self.run_jobs(cx);
             cx.notify();
         }
     }
 
-    /// 按钮现在能不能点。文字、译文相关的操作由第二段接上。
+    /// 换目标语言：只重新翻译这一次截图。
+    pub fn set_target(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.target = Some(target.to_owned());
+        self.translation = Stage::Idle;
+        self.hovered_paragraph = None;
+        self.run_jobs(cx);
+        cx.notify();
+    }
+
+    /// 状态条上的「重试」：失败的那一步重来。
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.recognition, Stage::Failed(_)) {
+            self.recognition = Stage::Idle;
+        }
+        if matches!(self.translation, Stage::Failed(_)) {
+            self.translation = Stage::Idle;
+        }
+        self.run_jobs(cx);
+        cx.notify();
+    }
+
+    /// 稍等一下再按当前模式识别、翻译（选区定下来之后调用）。
+    fn schedule(&mut self, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update(cx, |session, cx| {
+                if session.generation == generation {
+                    session.run_jobs(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 按当前模式补上还没做的识别、翻译。
+    pub fn run_jobs(&mut self, cx: &mut Context<Self>) {
+        if self.closed || self.drag.is_some() || self.mode == Mode::Image {
+            return;
+        }
+        let Some(selection) = self.selection else {
+            return;
+        };
+        match &self.recognition {
+            Stage::Idle => self.recognize(selection, cx),
+            Stage::Done(recognition)
+                if self.mode == Mode::Translate
+                    && matches!(self.translation, Stage::Idle)
+                    && !recognition.paragraphs.is_empty() =>
+            {
+                self.translate(cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// 把选区裁成 PNG 交给主程序识别。
+    fn recognize(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        let Some(image) = self
+            .monitors
+            .get(selection.monitor)
+            .and_then(|monitor| monitor.crop(selection.rect))
+        else {
+            self.recognition = Stage::Failed(strings(cx).capture_failed.into());
+            return;
+        };
+        self.recognition = Stage::Running;
+        let generation = self.generation;
+        let started = Instant::now();
+        cx.spawn(async move |this, cx| {
+            let encoded = cx
+                .background_executor()
+                .spawn(async move { capture::encode_png(&image) })
+                .await;
+            let reply = match encoded {
+                Ok(png) => {
+                    cx.update(|cx| {
+                        host::request_png(
+                            [&png],
+                            |job_id, [path]| ScreenshotEvent::Recognize { job_id, path },
+                            cx,
+                        )
+                    })
+                    .await
+                }
+                Err(err) => ScreenshotReply::Failed {
+                    message: err.to_string(),
+                },
+            };
+            let _ = this.update(cx, |session, cx| {
+                if session.generation == generation {
+                    session.recognized(reply, started.elapsed(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 识别结果到了（或自测伪造的结果）：排出文字层、并好段落，译文模式接着翻译。
+    pub fn recognized(
+        &mut self,
+        reply: ScreenshotReply,
+        elapsed: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let (lines, engine) = match reply {
+            ScreenshotReply::Recognized { lines, engine } => (lines, engine),
+            ScreenshotReply::Failed { message } => {
+                log::warn!("recognition failed: {message}");
+                self.recognition = Stage::Failed(message.into());
+                cx.notify();
+                return;
+            }
+            other => {
+                log::error!("unexpected reply to Recognize: {other:?}");
+                return;
+            }
+        };
+        let Some(selection) = self.selection else {
+            return;
+        };
+        let rect = selection.rect;
+        let placed: Vec<_> = lines
+            .iter()
+            .map(|line| {
+                let quad = line.quad.map(|[x, y]| {
+                    (
+                        rect.left as f32 + x * rect.width() as f32,
+                        rect.top as f32 + y * rect.height() as f32,
+                    )
+                });
+                (line.text.clone(), quad)
+            })
+            .collect();
+        let merged = Instant::now();
+        let paragraphs = paragraphs::merge(
+            &placed,
+            Area {
+                left: rect.left as f32,
+                top: rect.top as f32,
+                right: rect.right as f32,
+                bottom: rect.bottom as f32,
+            },
+        );
+        log::info!(
+            "recognized {} lines ({engine}) in {} ms; {} paragraphs merged in {} µs",
+            lines.len(),
+            elapsed.as_millis(),
+            paragraphs.len(),
+            merged.elapsed().as_micros()
+        );
+        let layer = self.lay_out_text(placed, selection.monitor, cx);
+        self.recognition = Stage::Done(Recognition {
+            lines,
+            engine,
+            elapsed,
+            layer,
+            paragraphs,
+        });
+        self.run_jobs(cx);
+        cx.notify();
+    }
+
+    /// 按界面字体量出每行字符的位置（借选区所在屏的窗口量）。
+    fn lay_out_text(
+        &self,
+        lines: Vec<(String, [text_layer::Point; 4])>,
+        monitor: usize,
+        cx: &mut App,
+    ) -> TextLayer {
+        let measured = self.window(monitor).and_then(|handle| {
+            handle
+                .update(cx, |_, window, _| {
+                    TextLayer::new(lines.clone(), |text| view::measure(text, window))
+                })
+                .ok()
+        });
+        measured.unwrap_or_else(|| TextLayer::new(lines, |_| Vec::new()))
+    }
+
+    /// 段落交给主程序翻译；目标语言为空时主程序按翻译设置的方向。
+    fn translate(&mut self, cx: &mut Context<Self>) {
+        let Some(recognition) = self.recognition.done() else {
+            return;
+        };
+        let paragraphs: Vec<String> = recognition
+            .paragraphs
+            .iter()
+            .map(|paragraph| paragraph.text.clone())
+            .collect();
+        let target = self.target.clone();
+        self.translation = Stage::Running;
+        self.translations += 1;
+        let (generation, id) = (self.generation, self.translations);
+        let started = Instant::now();
+        let reply = host::request(
+            Vec::new(),
+            |job_id| ScreenshotEvent::Translate {
+                job_id,
+                paragraphs,
+                target,
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let reply = reply.await;
+            let _ = this.update(cx, |session, cx| {
+                if session.generation == generation && session.translations == id {
+                    session.translated(reply, started.elapsed(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 翻译结果到了（或自测伪造的结果）。
+    pub fn translated(
+        &mut self,
+        reply: ScreenshotReply,
+        elapsed: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.translation = match reply {
+            ScreenshotReply::Translated {
+                texts,
+                source,
+                target,
+                provider,
+            } => {
+                log::info!(
+                    "translated {} paragraphs ({provider}) in {} ms",
+                    texts.len(),
+                    elapsed.as_millis()
+                );
+                self.translations += 1;
+                Stage::Done(Translation {
+                    id: self.translations,
+                    texts,
+                    source,
+                    target,
+                    provider,
+                    elapsed,
+                })
+            }
+            ScreenshotReply::Failed { message } => {
+                log::warn!("translation failed: {message}");
+                Stage::Failed(message.into())
+            }
+            other => {
+                log::error!("unexpected reply to Translate: {other:?}");
+                return;
+            }
+        };
+        cx.notify();
+    }
+
+    /// 文字模式里选中的文字。
+    fn selected_text(&self) -> Option<String> {
+        let (anchor, focus) = self.text_selection?;
+        let text = self
+            .text_layer()?
+            .slice(anchor.min(focus)..anchor.max(focus));
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// 全部识别文字，各行用换行连起来。
+    fn all_text(&self) -> Option<String> {
+        let layer = &self.recognition.done()?.layer;
+        (!layer.is_empty()).then(|| layer.text().to_owned())
+    }
+
+    /// 全部译文，段落之间空一行。
+    pub fn translated_text(&self) -> Option<String> {
+        Some(self.translation.done()?.texts.join("\n\n"))
+    }
+
+    /// 原文卡片上的按钮：复制这一段的原文或译文，覆盖层不关。
+    pub fn copy_paragraph(&self, index: usize, original: bool, cx: &mut App) {
+        let text = if original {
+            self.recognition
+                .done()
+                .and_then(|recognition| recognition.paragraphs.get(index))
+                .map(|paragraph| paragraph.text.clone())
+        } else {
+            self.translation
+                .done()
+                .and_then(|translation| translation.texts.get(index).cloned())
+        };
+        if let Some(text) = text {
+            copy_text(text, cx);
+        }
+    }
+
+    /// 按钮现在能不能点。
     pub fn enabled(&self, action: Action) -> bool {
         let selected = self.selection.is_some();
+        let translated = selected && self.translation.done().is_some();
         match action {
             Action::Close => true,
             Action::CopyImage | Action::Save => selected,
-            Action::Pin => selected && self.mode != Mode::Translate,
-            Action::CopyText | Action::CopyTranslation | Action::CopyTranslatedImage => false,
+            Action::Pin if self.mode == Mode::Translate => translated,
+            Action::Pin => selected,
+            Action::CopyText => selected && self.all_text().is_some(),
+            Action::CopyTranslation | Action::CopyTranslatedImage => translated,
         }
     }
 
     pub fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        if !self.enabled(action) {
+            return;
+        }
         match action {
             Action::Close => self.close(cx),
-            Action::CopyImage | Action::Pin | Action::Save => self.finish(Some(action), cx),
-            Action::CopyText | Action::CopyTranslation | Action::CopyTranslatedImage => {}
+            Action::CopyTranslatedImage => self.export(action, cx),
+            Action::Pin if self.mode == Mode::Translate => self.export(action, cx),
+            _ => self.finish(Some(action), None, cx),
         }
     }
 
@@ -363,100 +834,161 @@ impl Session {
         else {
             return;
         };
-        let text = format!("#{r:02X}{g:02X}{b:02X}");
         self.close(cx);
-        let reply = host::request(
-            Vec::new(),
-            |job_id| ScreenshotEvent::Copy {
-                job_id,
-                content: ScreenshotContent::Text { text },
-            },
-            cx,
-        );
-        cx.spawn(async move |_, _| {
-            if let kwikpaste_ext_protocol::ScreenshotReply::Failed { message } = reply.await {
-                log::warn!("the host could not copy the color: {message}");
-            }
-        })
-        .detach();
+        copy_text(format!("#{r:02X}{g:02X}{b:02X}"), cx);
     }
 
     /// 关闭覆盖层（`Esc`、右键、关闭按钮）。
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.finish(None, cx);
+        self.finish(None, None, cx);
     }
 
-    /// 关闭覆盖层；`action` 是关闭前要做的图片操作。打开了存入历史且有过选区时同时发 `Store`。
-    /// 先裁出选区（截图随覆盖层一起释放），编码和交给主程序在关闭之后进行。
-    fn finish(&mut self, action: Option<Action>, cx: &mut Context<Self>) {
+    /// 复制译图、贴译图：先把这一帧画成导出状态，下一帧从窗口取图，按选区裁下来再继续。
+    fn export(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Some(selection) = self.selection else {
+            return;
+        };
+        let Some(handle) = self.window(selection.monitor) else {
+            return;
+        };
+        if self.exporting {
+            return;
+        }
+        self.exporting = true;
+        cx.notify();
+        let session = cx.weak_entity();
+        let started = Instant::now();
+        // 这时可能正在这个窗口的事件回调里，窗口借不出来。
+        cx.defer(move |cx| {
+            let scheduled = handle.update(cx, |_, window, _| {
+                // 帧回调在画之前调用：第一个回调这一帧画的是导出状态，第二个回调时它已画好。
+                window.on_next_frame(move |window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        let image = window.render_to_image();
+                        log::info!(
+                            "the translated image was rendered in {} ms",
+                            started.elapsed().as_millis()
+                        );
+                        let _ = session.update(cx, |session, cx| {
+                            session.exported(action, selection, image, cx);
+                        });
+                    });
+                });
+            });
+            if let Err(err) = scheduled {
+                log::error!("the overlay window is gone: {err:#}");
+            }
+        });
+    }
+
+    fn exported(
+        &mut self,
+        action: Action,
+        selection: Selection,
+        image: anyhow::Result<RgbaImage>,
+        cx: &mut Context<Self>,
+    ) {
+        self.exporting = false;
+        let width = self
+            .monitors
+            .get(selection.monitor)
+            .map_or(0, |monitor| monitor.width);
+        let translated = image
+            .inspect_err(|err| log::error!("the translated image could not be rendered: {err:#}"))
+            .ok()
+            .and_then(|image| crop_rendered(&image, selection.rect, width));
+        match translated {
+            Some(translated) => self.finish(Some(action), Some(translated), cx),
+            None => {
+                self.status = Status::Failed(strings(cx).export_failed.into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// 关闭覆盖层；`action` 是关闭前要做的操作，`translated` 是导出的译图。打开了存入历史且有过
+    /// 选区时同时发 `Store`，带上已识别的行。先取出要交出去的内容（截图随覆盖层一起释放），
+    /// 编码和交给主程序在关闭之后进行。
+    fn finish(
+        &mut self,
+        action: Option<Action>,
+        translated: Option<RgbImage>,
+        cx: &mut Context<Self>,
+    ) {
         if self.closed {
             return;
         }
         let store = !self.selftest && host::context(cx).store_history;
-        let image = (action.is_some() || store)
+        let text = match action {
+            Some(Action::CopyText) => self.all_text(),
+            Some(Action::CopyTranslation) => self.translated_text(),
+            _ => None,
+        };
+        let needs_original = matches!(action, Some(Action::CopyImage | Action::Save | Action::Pin));
+        let original = (needs_original || store)
             .then_some(self.last)
             .flatten()
             .and_then(|selection| self.monitors.get(selection.monitor)?.crop(selection.rect));
-        if action.is_some() && image.is_none() {
+        if needs_original && original.is_none() {
             self.status = Status::Failed(strings(cx).capture_failed.into());
             cx.notify();
             return;
         }
-        self.close_windows(cx);
-        let Some(image) = image else {
-            return;
+        let lines = match self.recognition.done() {
+            Some(recognition) if store => recognition.lines.clone(),
+            _ => Vec::new(),
         };
+        let selftest = self.selftest;
+        self.close_windows(cx);
+        if let Some(text) = text {
+            if selftest {
+                log::info!("selftest: would copy {} characters", text.chars().count());
+            } else {
+                copy_text(text, cx);
+            }
+        }
+        if original.is_none() && translated.is_none() {
+            return;
+        }
 
         cx.spawn(async move |_, cx| {
-            let encoded = cx
+            let started = Instant::now();
+            let (original, translated) = cx
                 .background_executor()
-                .spawn(async move { capture::encode_png(&image) })
+                .spawn(async move {
+                    let encode = |image: Option<RgbImage>| {
+                        image.and_then(|image| {
+                            capture::encode_png(&image)
+                                .inspect_err(|err| log::error!("PNG encoding failed: {err}"))
+                                .ok()
+                        })
+                    };
+                    (encode(original), encode(translated))
+                })
                 .await;
-            let png = match encoded {
-                Ok(png) => png,
-                Err(err) => {
-                    log::error!("the selection could not be encoded: {err}");
-                    return;
-                }
-            };
+            if selftest {
+                log::info!(
+                    "selftest: encoded the original ({:?} bytes) and the translated image \
+                     ({:?} bytes) in {} ms",
+                    original.as_ref().map(Vec::len),
+                    translated.as_ref().map(Vec::len),
+                    started.elapsed().as_millis()
+                );
+                return;
+            }
             cx.update(|cx| {
-                match action {
-                    Some(Action::CopyImage) => host::deliver_png(
-                        &png,
-                        "copy",
-                        |job_id, path| ScreenshotEvent::Copy {
-                            job_id,
-                            content: ScreenshotContent::Image { path },
-                        },
-                        cx,
-                    )
-                    .detach(),
-                    Some(Action::Pin) => host::deliver_png(
-                        &png,
-                        "pin",
-                        |job_id, path| ScreenshotEvent::Pin {
-                            job_id,
-                            path,
-                            original: None,
-                        },
-                        cx,
-                    )
-                    .detach(),
-                    Some(Action::Save) => save(png.clone(), cx),
-                    _ => {}
-                }
-                if store {
+                deliver(action, original.as_deref(), translated.as_deref(), cx);
+                if store && let Some(png) = &original {
                     host::deliver_png(
-                        &png,
+                        [png],
                         "store",
-                        |job_id, path| ScreenshotEvent::Store {
+                        |job_id, [path]| ScreenshotEvent::Store {
                             job_id,
                             path,
-                            lines: Vec::new(),
+                            lines,
                         },
                         cx,
-                    )
-                    .detach();
+                    );
                 }
             });
         })
@@ -474,9 +1006,8 @@ impl Session {
             .iter()
             .map(|monitor| monitor.image.clone())
             .collect();
-        let selftest = self.selftest;
         cx.defer(move |cx| {
-            for handle in handles {
+            for (_, handle) in handles {
                 let _ = handle.update(cx, |_, window, cx| {
                     for image in &images {
                         cx.drop_image(image.clone(), Some(window));
@@ -485,10 +1016,94 @@ impl Session {
                 });
             }
             super::closed(cx);
-            if selftest {
-                cx.quit();
-            }
         });
+    }
+}
+
+/// 截图像素的中心点（命中测试用）。
+fn pixel_center(at: Point) -> text_layer::Point {
+    (at.x as f32 + 0.5, at.y as f32 + 0.5)
+}
+
+/// 窗口取到的整帧按选区裁下来；`width` 是这块屏截图的宽，窗口和截图的比例由它算出
+/// （覆盖窗口是 1:1，自测窗口是缩小的）。
+fn crop_rendered(image: &RgbaImage, rect: Rect, width: u32) -> Option<RgbImage> {
+    let scale = image.width() as f32 / width.max(1) as f32;
+    let at = |value: i32| (value.max(0) as f32 * scale).round() as u32;
+    let (left, top) = (at(rect.left), at(rect.top));
+    let (right, bottom) = (at(rect.right), at(rect.bottom));
+    let cropped = imageops::crop_imm(
+        image,
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    )
+    .to_image();
+    (cropped.width() > 0 && cropped.height() > 0).then(|| cropped.convert())
+}
+
+/// 把文字交给主程序写进剪贴板。
+fn copy_text(text: String, cx: &mut App) {
+    let reply = host::request(
+        Vec::new(),
+        |job_id| ScreenshotEvent::Copy {
+            job_id,
+            content: ScreenshotContent::Text { text },
+        },
+        cx,
+    );
+    cx.foreground_executor()
+        .spawn(async move {
+            if let ScreenshotReply::Failed { message } = reply.await {
+                log::warn!("the host could not copy the text: {message}");
+            }
+        })
+        .detach();
+}
+
+/// 把编好的图片交给主程序（复制、贴图）或存盘。
+fn deliver(
+    action: Option<Action>,
+    original: Option<&[u8]>,
+    translated: Option<&[u8]>,
+    cx: &mut App,
+) {
+    match (action, original, translated) {
+        (Some(Action::CopyImage), Some(png), _)
+        | (Some(Action::CopyTranslatedImage), _, Some(png)) => {
+            host::deliver_png(
+                [png],
+                "copy",
+                |job_id, [path]| ScreenshotEvent::Copy {
+                    job_id,
+                    content: ScreenshotContent::Image { path },
+                },
+                cx,
+            );
+        }
+        (Some(Action::Pin), Some(original), Some(translated)) => host::deliver_png(
+            [translated, original],
+            "pin",
+            |job_id, [path, original]| ScreenshotEvent::Pin {
+                job_id,
+                path,
+                original: Some(original),
+            },
+            cx,
+        ),
+        (Some(Action::Pin), Some(png), None) => host::deliver_png(
+            [png],
+            "pin",
+            |job_id, [path]| ScreenshotEvent::Pin {
+                job_id,
+                path,
+                original: None,
+            },
+            cx,
+        ),
+        (Some(Action::Save), Some(png), _) => save(png.to_vec(), cx),
+        _ => {}
     }
 }
 
@@ -549,5 +1164,23 @@ mod tests {
             png_path("a/shot.jpg".into()),
             PathBuf::from("a/shot.jpg.png")
         );
+    }
+
+    #[test]
+    fn the_rendered_frame_is_cropped_at_the_window_scale() {
+        let mut frame = RgbaImage::new(100, 50);
+        frame.put_pixel(20, 10, image::Rgba([1, 2, 3, 255]));
+        // 截图 200 宽、窗口 100 宽：选区 (40, 20)–(60, 40) 对应窗口里 (20, 10)–(30, 20)。
+        let rect = Rect {
+            left: 40,
+            top: 20,
+            right: 60,
+            bottom: 40,
+        };
+        let cropped = crop_rendered(&frame, rect, 200).expect("a crop");
+        assert_eq!(cropped.dimensions(), (10, 10));
+        assert_eq!(cropped.get_pixel(0, 0).0, [1, 2, 3]);
+        let outside = Rect { left: 400, ..rect };
+        assert!(crop_rendered(&frame, outside, 200).is_none());
     }
 }

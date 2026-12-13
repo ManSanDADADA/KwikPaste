@@ -1,25 +1,33 @@
-//! 一块屏的覆盖窗口：定格的截图、遮罩、选区、手柄、尺寸标签、放大镜、提示条和工具条。
+//! 一块屏的覆盖窗口：定格的截图、文字层或译文、遮罩、选区、手柄、状态条、放大镜、提示条和工具条。
 //!
 //! 截图按 1 像素对 1 物理像素铺满窗口；会话里的坐标都是这块屏的截图像素，
 //! 显示时除以 `k`（像素 / 逻辑像素）。
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Hsla,
-    ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _,
-    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Window, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
+    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Font,
+    FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement as _, PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, TextRun, Window, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, size,
 };
-use kwikpaste_ui::theme::{self, TextSize, radius, space};
-use kwikpaste_ui::{Button, IconName, KpStyled as _, TooltipExt as _};
+use kwikpaste_ui::theme::{self, TextSize, fonts, radius, space};
+use kwikpaste_ui::{
+    Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, TooltipExt as _, wrap_rows,
+};
 
-use super::session::{Action, Mode, Session, Status};
+use super::session::{Action, Drag, Mode, Session, Stage, Status};
+use crate::capture::Monitor;
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::keys::{Key, arrow_step};
-use crate::strings::strings;
+use crate::layout::{self, Colors};
+use crate::paragraphs::Paragraph;
+use crate::strings::{LANGUAGES, language_name, strings};
+use crate::text_layer;
 
 /// 手柄的边长（逻辑像素）；判定半径大一些，好抓。
 const HANDLE_SIZE: f32 = 7.;
@@ -27,8 +35,20 @@ const HANDLE_HIT: f32 = 8.;
 /// 放大镜：光标周围 15×15 像素，每像素 8 倍。
 const MAGNIFIER_CELLS: i32 = 15;
 const MAGNIFIER_ZOOM: f32 = 8.;
-/// 工具条、标签离选区的距离。
+/// 工具条、标签、原文卡片离选区或段落的距离。
 const GAP: f32 = 8.;
+/// 量字符位置用的字号，只用比例。
+const MEASURE_FONT_SIZE: f32 = 16.;
+const CARD_WIDTH: f32 = 280.;
+
+/// 盖在一段原文上的译文（逻辑像素）。
+struct Patch {
+    bounds: Bounds<Pixels>,
+    colors: Colors,
+    font_size: f32,
+    /// 按框宽折好、用换行连起来的译文。
+    text: SharedString,
+}
 
 pub struct OverlayView {
     session: Entity<Session>,
@@ -36,6 +56,10 @@ pub struct OverlayView {
     focus: FocusHandle,
     /// 工具条上一帧量出来的大小；量出来之前不显示。
     toolbar: Rc<Cell<Option<gpui::Size<Pixels>>>>,
+    /// 原文卡片上一帧的位置和大小：定位用，光标在它上面时悬停的段落不变。
+    card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// 排好的译文，按翻译的 id 缓存。
+    patches: Option<(u64, Vec<Patch>)>,
 }
 
 impl OverlayView {
@@ -53,6 +77,8 @@ impl OverlayView {
             monitor,
             focus,
             toolbar: Rc::default(),
+            card: Rc::default(),
+            patches: None,
         }
     }
 }
@@ -79,23 +105,77 @@ impl Render for OverlayView {
             .filter(|cursor| cursor.monitor == self.monitor)
             .map(|cursor| cursor.at);
         let cursor_style = cursor_style(session, selection, cursor, k);
+        // 导出译图的那一帧只画截图、译文和遮罩。
+        let chrome = !session.exporting;
+        let settled = selection.filter(|_| session.drag.is_none());
+
+        let text_marks = selection
+            .and(session.text_layer())
+            .map(|layer| text_marks(layer, session.text_selection, k, cx));
+        let translation = settled
+            .filter(|_| session.mode == Mode::Translate && !session.shift)
+            .and(session.recognition.done().zip(session.translation.done()));
+        let patches = match translation {
+            Some((recognition, translation)) => {
+                if self.patches.as_ref().map(|(id, _)| *id) != Some(translation.id)
+                    && let Some(rect) = selection
+                {
+                    let started = Instant::now();
+                    let patches = lay_out(
+                        &recognition.paragraphs,
+                        &translation.texts,
+                        screen,
+                        rect,
+                        k,
+                        cx,
+                    );
+                    log::info!(
+                        "laid out {} paragraphs in {} ms",
+                        patches.len(),
+                        started.elapsed().as_millis()
+                    );
+                    self.patches = Some((translation.id, patches));
+                }
+                self.patches.as_ref().map(|(_, patches)| patches)
+            }
+            None => None,
+        };
+        let hovered_patch = session
+            .hovered_paragraph
+            .filter(|_| chrome)
+            .and_then(|index| Some((index, patches?.get(index)?)));
+        let card = hovered_patch.and_then(|(index, patch)| {
+            let paragraph = session.recognition.done()?.paragraphs.get(index)?;
+            Some(self.card(index, paragraph, patch.bounds, viewport, cx))
+        });
+        if card.is_none() {
+            self.card.set(None);
+        }
+        let patches = patches.map(|patches| patches.iter().map(patch_element).collect::<Vec<_>>());
+        let patch_outline = hovered_patch.map(|(_, patch)| {
+            outline(
+                patch.bounds.dilate(px(2.)),
+                px(2.),
+                theme::semantic(cx).accent.solid,
+            )
+        });
+
         let hint_here = session
             .cursor
             .map_or(self.monitor == 0, |cursor| cursor.monitor == self.monitor);
+        let hints = match (settled, session.mode) {
+            (Some(_), Mode::Text) => strings(cx).text_hints,
+            (Some(_), Mode::Translate) => strings(cx).translate_hints,
+            _ => strings(cx).hints,
+        };
         let magnifier = session
             .magnifier()
             .filter(|cursor| cursor.monitor == self.monitor)
             .map(|cursor| magnifier(screen, cursor.at, k, viewport, cx));
-        let label = selection.or(hovered).map(|rect| {
-            let text = match &session.status {
-                Status::Empty => format!("{} × {}", rect.width(), rect.height()).into(),
-                Status::Failed(message) => message.clone(),
-            };
-            label(text, logical(rect, k), cx)
-        });
-        let toolbar = selection
-            .filter(|_| session.drag.is_none())
-            .map(|rect| self.toolbar(session, logical(rect, k), viewport, cx));
+        let chip = selection
+            .or(hovered)
+            .map(|rect| self.chip(session, rect, logical(rect, k), cx));
+        let toolbar = settled.map(|rect| self.toolbar(session, logical(rect, k), viewport, cx));
         let handles = selection.map(|rect| handles(rect, k, cx));
 
         let monitor = self.monitor;
@@ -104,14 +184,21 @@ impl Render for OverlayView {
             y: (f32::from(position.y) * k).floor() as i32,
         };
         let session_entity = self.session.clone();
+        let card_bounds = self.card.clone();
         let listeners = canvas(
             |_, _, _| {},
             move |_, _, window, _| {
                 let session = session_entity.clone();
+                let card = card_bounds.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {
                         let at = to_pixels(event.position);
-                        session.update(cx, |session, cx| session.moved(monitor, at, cx));
+                        let over_card = card
+                            .get()
+                            .is_some_and(|card| card.dilate(px(GAP)).contains(&event.position));
+                        session.update(cx, |session, cx| {
+                            session.moved(monitor, at, over_card, cx);
+                        });
                     }
                 });
                 let session = session_entity.clone();
@@ -127,6 +214,7 @@ impl Render for OverlayView {
         .size_full();
 
         let radius_px = (HANDLE_HIT * k).round() as i32;
+        let hole = selection.or(hovered).map(|rect| logical(rect, k));
         div()
             .id("overlay")
             .relative()
@@ -148,8 +236,9 @@ impl Render for OverlayView {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     let at = to_pixels(event.position);
+                    let clicks = event.click_count;
                     this.session.update(cx, |session, cx| {
-                        session.press(monitor, at, radius_px, cx);
+                        session.press(monitor, at, clicks, radius_px, cx);
                     });
                 }),
             )
@@ -166,28 +255,29 @@ impl Render for OverlayView {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
-            .children(mask(
-                selection.or(hovered).map(|rect| logical(rect, k)),
-                viewport,
-                cx,
-            ))
-            .children(
-                selection
-                    .or(hovered)
-                    .map(|rect| outline(logical(rect, k), cx)),
-            )
-            .children(handles.into_iter().flatten())
-            .children(label)
-            .children(hint_here.then(|| hint_bar(cx)))
-            .children(magnifier)
-            .children(toolbar)
+            .children(text_marks)
+            .children(patches.into_iter().flatten())
+            .children(mask(hole, viewport, cx))
+            .when(chrome, |overlay| {
+                overlay
+                    .children(
+                        hole.map(|rect| outline(rect, px(1.), theme::semantic(cx).accent.solid)),
+                    )
+                    .children(patch_outline)
+                    .children(handles.into_iter().flatten())
+                    .children(chip)
+                    .children(hint_here.then(|| hint_bar(hints, cx)))
+                    .children(magnifier)
+                    .children(toolbar)
+                    .children(card)
+            })
             .child(listeners)
             .into_any_element()
     }
 }
 
 impl OverlayView {
-    /// 三段切换加当前模式的按钮，按 [`geometry::toolbar_origin`] 摆放。
+    /// 三段切换、译文模式的目标语言，加上当前模式的按钮，按 [`geometry::toolbar_origin`] 摆放。
     fn toolbar(
         &self,
         session: &Session,
@@ -241,6 +331,7 @@ impl OverlayView {
                 .when_some(unavailable, |segment, reason| segment.kp_tooltip(reason))
                 .child(label)
         });
+        let language = (session.mode == Mode::Translate).then(|| self.language(session, cx));
         let actions = session
             .mode
             .actions()
@@ -310,11 +401,368 @@ impl OverlayView {
                             .bg(tokens.fill.subtle)
                             .children(segments),
                     )
+                    .children(language)
                     .child(kwikpaste_ui::separator(cx))
                     .children(actions),
             )
             .into_any_element()
     }
+
+    /// 目标语言下拉：显示这次实际译成的语言（回复前是手动选的或首选语言），有原文语种时带上它。
+    fn language(&self, session: &Session, cx: &App) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let translation = session.translation.done();
+        let target = translation
+            .map(|translation| translation.target.clone())
+            .or_else(|| session.target.clone())
+            .unwrap_or_else(|| crate::host::context(cx).first_language.clone());
+        let label = match translation.and_then(|translation| translation.source.as_deref()) {
+            Some(source) => format!("{} → {}", language_name(source), language_name(&target)),
+            None => language_name(&target).to_owned(),
+        };
+        let session = self.session.clone();
+        MenuTrigger::new("target")
+            .flex()
+            .items_center()
+            .gap(space(1.))
+            .h(space(6.))
+            .px(space(2.))
+            .rounded(radius::SM)
+            .bg(tokens.fill.subtle)
+            .hover(|style| style.bg(tokens.fill.hover))
+            .kp_text(TextSize::Xs)
+            .text_color(tokens.text.primary)
+            .child(label)
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(space(3.))
+                    .color(tokens.text.muted),
+            )
+            .dropdown(move |_, _| {
+                LANGUAGES
+                    .iter()
+                    .map(|&(code, name)| {
+                        let session = session.clone();
+                        MenuItem::new(name, move |_, cx| {
+                            session.update(cx, |session, cx| session.set_target(code, cx));
+                        })
+                        .checked(target == code)
+                        .into()
+                    })
+                    .collect()
+            })
+    }
+
+    /// 选区左上角外侧的状态条：框选时是尺寸，文字、译文模式是识别、翻译的进度和结果，
+    /// 失败时带「重试」。上方放不下时放进选区内。
+    fn chip(&self, session: &Session, rect: Rect, bounds: Bounds<Pixels>, cx: &App) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let strings = strings(cx);
+        let size = || -> (SharedString, Option<Hsla>, bool) {
+            (
+                format!("{} × {}", rect.width(), rect.height()).into(),
+                None,
+                false,
+            )
+        };
+        let done = tokens.status.success.solid;
+        let failed = tokens.status.danger.solid;
+        let (text, dot, retry) = match &session.status {
+            Status::Failed(message) => (message.clone(), Some(failed), false),
+            Status::Empty
+                if session.selection.is_none()
+                    || session.drag.is_some()
+                    || session.mode == Mode::Image =>
+            {
+                size()
+            }
+            Status::Empty => match &session.recognition {
+                Stage::Idle | Stage::Running => (strings.recognizing.into(), None, false),
+                Stage::Failed(message) => (message.clone(), Some(failed), true),
+                Stage::Done(recognition) if recognition.paragraphs.is_empty() => {
+                    (strings.no_text.into(), None, false)
+                }
+                Stage::Done(recognition) if session.mode == Mode::Text => (
+                    (strings.recognized)(
+                        recognition.lines.len(),
+                        strings.engine(&recognition.engine),
+                        recognition.elapsed.as_millis(),
+                    )
+                    .into(),
+                    Some(done),
+                    false,
+                ),
+                Stage::Done(_) => match &session.translation {
+                    Stage::Idle | Stage::Running => (strings.translating.into(), None, false),
+                    Stage::Failed(message) => (message.clone(), Some(failed), true),
+                    Stage::Done(translation) => (
+                        (strings.translated)(
+                            translation.texts.len(),
+                            strings.provider(&translation.provider),
+                            translation.elapsed.as_millis(),
+                        )
+                        .into(),
+                        Some(done),
+                        false,
+                    ),
+                },
+            },
+        };
+
+        let height = px(22.);
+        let top = if bounds.top() >= height + px(GAP / 2.) {
+            bounds.top() - height - px(GAP / 2.)
+        } else {
+            bounds.top() + px(GAP / 2.)
+        };
+        let session = self.session.clone();
+        div()
+            .absolute()
+            .left(bounds.left())
+            .top(top)
+            .h(height)
+            .flex()
+            .items_center()
+            .gap(space(1.5))
+            .px(space(2.))
+            .rounded(radius::XS)
+            .bg(tokens.surface.overlay)
+            .shadow(tokens.shadow.float())
+            .kp_text(TextSize::Xs)
+            .text_color(tokens.text.primary)
+            .whitespace_nowrap()
+            .children(dot.map(|color| div().flex_none().size(px(6.)).rounded_full().bg(color)))
+            .child(text)
+            .when(retry, |chip| {
+                chip.child(
+                    div()
+                        .id("retry")
+                        .cursor_pointer()
+                        .text_color(tokens.accent.text)
+                        .hover(|style| style.text_color(tokens.accent.text_hover))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            session.update(cx, |session, cx| session.retry(cx));
+                        })
+                        .child(strings.retry),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 悬停一段时旁边的原文卡片，带「复制原文」「复制本段译文」。放在段落右边，放不下放左边。
+    fn card(
+        &self,
+        index: usize,
+        paragraph: &Paragraph,
+        patch: Bounds<Pixels>,
+        viewport: gpui::Size<Pixels>,
+        cx: &App,
+    ) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let strings = strings(cx);
+        let measured = self.card.get().map(|card| card.size);
+        let size = measured.unwrap_or(size(px(CARD_WIDTH), px(0.)));
+        let gap = px(GAP);
+        let left = if patch.right() + gap + size.width <= viewport.width {
+            patch.right() + gap
+        } else {
+            (patch.left() - gap - size.width).max(px(0.))
+        };
+        let top = patch.top().min(viewport.height - size.height).max(px(0.));
+
+        let copy = |id: &'static str, label: &'static str, original: bool| {
+            let session = self.session.clone();
+            Button::new(id, label).small().on_click(move |_, _, cx| {
+                session.update(cx, |session, cx| {
+                    session.copy_paragraph(index, original, cx);
+                });
+            })
+        };
+        let card = self.card.clone();
+        div()
+            .absolute()
+            .left(left)
+            .top(top)
+            .when(measured.is_none(), |card| card.invisible())
+            .on_children_prepainted(move |bounds, window, _| {
+                let laid_out = bounds.first().copied();
+                if laid_out.map(|bounds| bounds.size) != card.get().map(|bounds| bounds.size) {
+                    window.request_animation_frame();
+                }
+                card.set(laid_out);
+            })
+            .child(
+                div()
+                    .id("card")
+                    .w(px(CARD_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .gap(space(1.))
+                    .p(space(3.))
+                    .rounded(radius::MD)
+                    .bg(tokens.surface.overlay)
+                    .shadow(tokens.shadow.float())
+                    .cursor(CursorStyle::Arrow)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .kp_text(TextSize::Xs)
+                            .text_color(tokens.text.muted)
+                            .child(strings.original),
+                    )
+                    .child(
+                        div()
+                            .kp_text(TextSize::Sm)
+                            .text_color(tokens.text.primary)
+                            .line_clamp(8)
+                            .text_ellipsis()
+                            .child(paragraph.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(space(2.))
+                            .pt(space(1.))
+                            .child(copy("copy-original", strings.copy_original, true))
+                            .child(copy("copy-paragraph", strings.copy_paragraph, false)),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// 按界面字体量出一行文字每个字符边界的横坐标（文字层用）。
+pub fn measure(text: &str, window: &Window) -> Vec<f32> {
+    let run = TextRun {
+        len: text.len(),
+        font: ui_font(),
+        ..TextRun::default()
+    };
+    let layout = window
+        .text_system()
+        .layout_line(text, px(MEASURE_FONT_SIZE), &[run], None);
+    text.char_indices()
+        .map(|(index, _)| layout.x_for_index(index).as_f32())
+        .chain(std::iter::once(layout.width.as_f32()))
+        .collect()
+}
+
+/// 正文字体（常规字重）：译文排版和量宽都用它，和 [`wrap_rows`] 折行用的一致。
+fn ui_font() -> Font {
+    let mut font = gpui::font(fonts::UI_FAMILY);
+    font.fallbacks = Some(fonts::ui_fallbacks());
+    font.weight = FontWeight::NORMAL;
+    font
+}
+
+/// 每段译文：取色、按框宽折行、缩字号（逻辑像素）。`image` 是选区。
+fn lay_out(
+    paragraphs: &[Paragraph],
+    texts: &[String],
+    screen: &Monitor,
+    image: Rect,
+    k: f32,
+    cx: &App,
+) -> Vec<Patch> {
+    paragraphs
+        .iter()
+        .enumerate()
+        .map(|(index, paragraph)| {
+            let text = texts.get(index).map_or("", |text| text.trim());
+            let area = Rect {
+                left: paragraph.area.left.floor() as i32,
+                top: paragraph.area.top.floor() as i32,
+                right: paragraph.area.right.ceil() as i32,
+                bottom: paragraph.area.bottom.ceil() as i32,
+            };
+            let colors = layout::sample(area, image, |at| screen.rgb(at));
+            let bounds = logical(area, k);
+            let width = bounds.size.width;
+            let fit = layout::fit(
+                f32::from(bounds.size.height),
+                layout::START_RATIO * paragraph.line_height / k,
+                |font_size| wrap_rows(text, width, px(font_size), cx).len(),
+            );
+            let rows = wrap_rows(text, width, px(fit.font_size), cx);
+            let text = rows
+                .into_iter()
+                .filter_map(|row| text.get(row))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Patch {
+                bounds: Bounds::new(bounds.origin, size(width, px(fit.height))),
+                colors,
+                font_size: fit.font_size,
+                text: text.into(),
+            }
+        })
+        .collect()
+}
+
+/// 截图像素的颜色（取自截图，不是界面配色）。
+fn pixel_color([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+fn patch_element(patch: &Patch) -> AnyElement {
+    div()
+        .absolute()
+        .left(patch.bounds.left())
+        .top(patch.bounds.top())
+        .w(patch.bounds.size.width)
+        .h(patch.bounds.size.height)
+        .flex()
+        .flex_col()
+        .justify_center()
+        .overflow_hidden()
+        .bg(pixel_color(patch.colors.background))
+        .text_color(pixel_color(patch.colors.text))
+        .font(ui_font())
+        .text_size(px(patch.font_size))
+        .line_height(px(patch.font_size * layout::LINE_HEIGHT))
+        .whitespace_nowrap()
+        .child(patch.text.clone())
+        .into_any_element()
+}
+
+/// 文字层：每行一层淡底，选中的部分再叠一层。
+fn text_marks(
+    layer: &text_layer::TextLayer,
+    selected: Option<(usize, usize)>,
+    k: f32,
+    cx: &App,
+) -> AnyElement {
+    let colors = theme::components(cx).image_text;
+    let regions = layer.regions().map(|quad| (quad, colors.region));
+    let highlights = selected
+        .map(|(anchor, focus)| layer.highlights(&(anchor.min(focus)..anchor.max(focus))))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|quad| (quad, colors.selection));
+    let marks: Vec<_> = regions.chain(highlights).collect();
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            for (quad, color) in &marks {
+                let corner =
+                    |(x, y): text_layer::Point| bounds.origin + point(px(x / k), px(y / k));
+                let mut path = PathBuilder::fill();
+                let [first, rest @ ..] = quad;
+                path.move_to(corner(*first));
+                for next in rest {
+                    path.line_to(corner(*next));
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, *color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
 }
 
 /// 截图像素的矩形换成窗口里的逻辑像素。
@@ -349,14 +797,19 @@ fn cursor_style(
     cursor: Option<Point>,
     k: f32,
 ) -> CursorStyle {
-    use super::session::Drag;
-
     let handle = match session.drag {
         Some(Drag::Handle { handle, .. }) => Some(handle),
         Some(Drag::Select { .. }) => None,
         None => selection
             .zip(cursor)
             .and_then(|(rect, at)| geometry::handle_at(rect, at, (HANDLE_HIT * k).round() as i32)),
+    };
+    let on_text = |at: Point| {
+        session.text_layer().is_some_and(|layer| {
+            layer
+                .line_at((at.x as f32 + 0.5, at.y as f32 + 0.5))
+                .is_some()
+        })
     };
     match handle {
         Some(Handle::TopLeft | Handle::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
@@ -368,7 +821,11 @@ fn cursor_style(
                 .zip(cursor)
                 .is_some_and(|(rect, at)| rect.contains(at)) =>
         {
-            CursorStyle::Arrow
+            if cursor.is_some_and(on_text) {
+                CursorStyle::IBeam
+            } else {
+                CursorStyle::Arrow
+            }
         }
         None => CursorStyle::Crosshair,
     }
@@ -400,15 +857,15 @@ fn mask(hole: Option<Bounds<Pixels>>, viewport: gpui::Size<Pixels>, cx: &App) ->
     ]
 }
 
-fn outline(rect: Bounds<Pixels>, cx: &App) -> AnyElement {
+fn outline(rect: Bounds<Pixels>, width: Pixels, color: Hsla) -> AnyElement {
     div()
         .absolute()
         .left(rect.left())
         .top(rect.top())
         .w(rect.size.width)
         .h(rect.size.height)
-        .border_1()
-        .border_color(theme::semantic(cx).accent.solid)
+        .border(width)
+        .border_color(color)
         .into_any_element()
 }
 
@@ -432,51 +889,20 @@ fn handles(rect: Rect, k: f32, cx: &App) -> Vec<AnyElement> {
         .collect()
 }
 
-/// 选区左上角外侧的标签：尺寸，或者失败原因（状态条）。上方放不下时放进选区内。
-fn label(text: SharedString, rect: Bounds<Pixels>, cx: &App) -> AnyElement {
+fn hint_bar(hints: &'static [crate::strings::Hint], cx: &App) -> AnyElement {
     let tokens = theme::semantic(cx);
-    let height = px(22.);
-    let top = if rect.top() >= height + px(GAP / 2.) {
-        rect.top() - height - px(GAP / 2.)
-    } else {
-        rect.top() + px(GAP / 2.)
-    };
-    div()
-        .absolute()
-        .left(rect.left())
-        .top(top)
-        .h(height)
-        .flex()
-        .items_center()
-        .px(space(2.))
-        .rounded(radius::XS)
-        .bg(tokens.surface.overlay)
-        .shadow(tokens.shadow.float())
-        .kp_text(TextSize::Xs)
-        .text_color(tokens.text.primary)
-        .whitespace_nowrap()
-        .child(text)
-        .into_any_element()
-}
-
-fn hint_bar(cx: &App) -> AnyElement {
-    let tokens = theme::semantic(cx);
-    let hints = strings(cx)
-        .hints
-        .iter()
-        .enumerate()
-        .map(|(index, (key, text))| {
-            div()
-                .flex()
-                .gap(space(1.))
-                .when(index > 0, |hint| {
-                    hint.child(div().text_color(tokens.text.faint).child("·"))
-                })
-                .when(!key.is_empty(), |hint| {
-                    hint.child(div().text_color(tokens.text.primary).child(*key))
-                })
-                .child(*text)
-        });
+    let hints = hints.iter().enumerate().map(|(index, (key, text))| {
+        div()
+            .flex()
+            .gap(space(1.))
+            .when(index > 0, |hint| {
+                hint.child(div().text_color(tokens.text.faint).child("·"))
+            })
+            .when(!key.is_empty(), |hint| {
+                hint.child(div().text_color(tokens.text.primary).child(*key))
+            })
+            .child(*text)
+    });
     div()
         .absolute()
         .bottom(space(6.))
@@ -503,7 +929,7 @@ fn hint_bar(cx: &App) -> AnyElement {
 /// 光标旁的放大镜：周围 15×15 像素放大 8 倍，下面是坐标、颜色值和 `C` 的提示。
 /// 放不下时翻到光标的另一侧。
 fn magnifier(
-    screen: &crate::capture::Monitor,
+    screen: &Monitor,
     at: Point,
     k: f32,
     viewport: gpui::Size<Pixels>,
@@ -529,16 +955,13 @@ fn magnifier(
     };
 
     let half = MAGNIFIER_CELLS / 2;
-    // 格子和色块的颜色是截图里的像素，不是界面配色。
     let pixel = |x: i32, y: i32| -> Hsla {
         screen
             .rgb(Point {
                 x: at.x + x,
                 y: at.y + y,
             })
-            .map_or(gpui::black(), |[r, g, b]| {
-                gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
-            })
+            .map_or(gpui::black(), pixel_color)
     };
     let rows = (-half..=half).map(|y| {
         div().flex().children((-half..=half).map(move |x| {
