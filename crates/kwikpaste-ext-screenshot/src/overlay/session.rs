@@ -242,7 +242,10 @@ impl Session {
     pub fn moved(&mut self, monitor: usize, at: Point, cx: &mut Context<Self>) {
         self.cursor = Some(Cursor { monitor, at });
         match self.drag {
-            Some(Drag::Select { monitor, from }) if !geometry::is_click(from, at) => {
+            // 拖出过 4 像素后就一直是框选，哪怕又拖回起点附近。
+            Some(Drag::Select { monitor, from })
+                if self.selection.is_some() || !geometry::is_click(from, at) =>
+            {
                 let rect = geometry::span(from, at, self.bounds(monitor));
                 self.select(Some(Selection { monitor, rect }));
             }
@@ -272,7 +275,7 @@ impl Session {
             return;
         };
         if let Drag::Select { monitor, from } = drag {
-            let rect = if geometry::is_click(from, at) {
+            let rect = if self.selection.is_none() && geometry::is_click(from, at) {
                 self.window_under(monitor, from)
             } else {
                 Some(geometry::span(from, at, self.bounds(monitor)))
