@@ -79,4 +79,13 @@ pub enum CoreEvent {
     LanDevicePaired {
         name: String,
     },
+    /// 截图扩展要贴到屏幕的 PNG；`original` 是译图对应的原图。
+    PinImage {
+        image: Arc<[u8]>,
+        original: Option<Arc<[u8]>>,
+    },
+    /// 截图扩展一块屏都没截到；`permission` 为真表示 macOS 没有屏幕录制权限。
+    ScreenshotCaptureFailed {
+        permission: bool,
+    },
 }

@@ -28,6 +28,7 @@ pub mod presenter;
 pub mod readable_export;
 mod root;
 pub mod runtime;
+pub mod screenshot;
 pub mod settings;
 pub mod sync;
 #[cfg(test)]

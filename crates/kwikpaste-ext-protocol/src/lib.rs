@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub const OCR_PROTOCOL: u32 = 2;
 pub const WETYPE_PROTOCOL: u32 = 1;
 pub const TRANSLATE_PROTOCOL: u32 = 1;
+pub const SCREENSHOT_PROTOCOL: u32 = 1;
 pub const WETYPE_MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub const WETYPE_MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -194,6 +195,127 @@ pub enum TranslateFailure {
     RateLimited,
     Unsupported,
     Other,
+}
+
+/// 截图扩展：主程序 → 扩展。帧上限用 [`MAX_FRAME_BYTES`]，正文只有路径和文字。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "tag", deny_unknown_fields)]
+pub enum ScreenshotCommand {
+    /// 快捷键按下；覆盖层已打开时扩展忽略。
+    Start { mode: ScreenshotMode },
+    /// 启动后立刻发一次，之后任何一项变化都重发整份。
+    Context(ScreenshotContext),
+    /// 对扩展请求的回复，`job_id` 原样带回。
+    Reply {
+        job_id: String,
+        result: ScreenshotReply,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenshotContext {
+    /// 外观设置值：`auto`（跟随系统，由扩展读窗口外观）/ `light` / `dark`。
+    pub theme: String,
+    /// 外观里的文字大小倍数。
+    pub text_scale: f32,
+    /// `zh-CN` / `en-US`。
+    pub locale: String,
+    /// 图片文字识别已装且启用。
+    pub ocr: bool,
+    pub translate: TranslateAvailability,
+    /// 翻译设置里的首选语言和第二语言（BCP 47）。
+    pub first_language: String,
+    pub second_language: String,
+    /// 截图存入剪贴板历史。
+    pub store_history: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ScreenshotMode {
+    Ocr,
+    Translate,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TranslateAvailability {
+    Ready,
+    NotInstalled,
+    Offline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "tag", deny_unknown_fields)]
+pub enum ScreenshotReply {
+    /// `engine` 是识别所用扩展的 id（`ocr`、`ocr-small`…），显示名由扩展自己给。
+    Recognized {
+        lines: Vec<TextLine>,
+        engine: String,
+    },
+    /// `texts` 与请求里的段落一一对应。
+    Translated {
+        texts: Vec<String>,
+        source: Option<String>,
+        target: String,
+        provider: String,
+    },
+    Done,
+    Failed {
+        message: String,
+    },
+}
+
+/// 截图扩展 → 主程序。除 `CaptureFailed` 外都会收到一个 `Reply`。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "tag", deny_unknown_fields)]
+pub enum ScreenshotEvent {
+    Recognize {
+        job_id: String,
+        path: String,
+    },
+    /// `target` 为空时按翻译设置的方向规则。
+    Translate {
+        job_id: String,
+        paragraphs: Vec<String>,
+        target: Option<String>,
+    },
+    Copy {
+        job_id: String,
+        content: ScreenshotContent,
+    },
+    /// 贴到屏幕；`original` 是译图对应的原图。
+    Pin {
+        job_id: String,
+        path: String,
+        original: Option<String>,
+    },
+    /// 只在 `store_history` 开着时发；`lines` 是关闭时已识别的行，坐标相对这张图。
+    Store {
+        job_id: String,
+        path: String,
+        lines: Vec<TextLine>,
+    },
+    /// 所有屏都没截到，覆盖层不会打开。
+    CaptureFailed {
+        reason: CaptureFailure,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag", deny_unknown_fields)]
+pub enum ScreenshotContent {
+    Text { text: String },
+    Image { path: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "tag", deny_unknown_fields)]
+pub enum CaptureFailure {
+    /// macOS 没有屏幕录制权限。
+    Permission,
+    Other {
+        message: String,
+    },
 }
 
 /// 复用调用方缓冲区；仅帧边界上的 EOF 正常，半帧或未知 tag 必须拒绝。
@@ -413,6 +535,103 @@ mod tests {
             read_frame::<TranslateResponse>(&mut reader, &mut buffer)?,
             Some(response)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn screenshot_frames_roundtrip() -> io::Result<()> {
+        let line = TextLine {
+            text: "Hello".into(),
+            quad: [[0.1, 0.2], [0.8, 0.2], [0.8, 0.3], [0.1, 0.3]],
+        };
+        let commands = [
+            ScreenshotCommand::Start {
+                mode: ScreenshotMode::Translate,
+            },
+            ScreenshotCommand::Context(ScreenshotContext {
+                theme: "auto".into(),
+                text_scale: 1.1,
+                locale: "zh-CN".into(),
+                ocr: true,
+                translate: TranslateAvailability::Offline,
+                first_language: "zh-Hans".into(),
+                second_language: "en".into(),
+                store_history: false,
+            }),
+            ScreenshotCommand::Reply {
+                job_id: "1".into(),
+                result: ScreenshotReply::Recognized {
+                    lines: vec![line.clone()],
+                    engine: "ocr-small".into(),
+                },
+            },
+            ScreenshotCommand::Reply {
+                job_id: "2".into(),
+                result: ScreenshotReply::Translated {
+                    texts: vec!["你好".into()],
+                    source: Some("en".into()),
+                    target: "zh-Hans".into(),
+                    provider: "volc".into(),
+                },
+            },
+            ScreenshotCommand::Reply {
+                job_id: "3".into(),
+                result: ScreenshotReply::Failed {
+                    message: "offline".into(),
+                },
+            },
+        ];
+        let events = [
+            ScreenshotEvent::Recognize {
+                job_id: "1".into(),
+                path: "C:\\临时\\a.png".into(),
+            },
+            ScreenshotEvent::Translate {
+                job_id: "2".into(),
+                paragraphs: vec!["Hello world".into()],
+                target: None,
+            },
+            ScreenshotEvent::Copy {
+                job_id: "3".into(),
+                content: ScreenshotContent::Text {
+                    text: "#5B8CF7".into(),
+                },
+            },
+            ScreenshotEvent::Pin {
+                job_id: "4".into(),
+                path: "/tmp/b.png".into(),
+                original: Some("/tmp/a.png".into()),
+            },
+            ScreenshotEvent::Store {
+                job_id: "5".into(),
+                path: "/tmp/a.png".into(),
+                lines: vec![line],
+            },
+            ScreenshotEvent::CaptureFailed {
+                reason: CaptureFailure::Permission,
+            },
+        ];
+        let mut wire = Vec::new();
+        let mut buffer = Vec::new();
+        for command in &commands {
+            write_frame(&mut wire, command, &mut buffer)?;
+        }
+        for event in &events {
+            write_frame(&mut wire, event, &mut buffer)?;
+        }
+        let mut reader = Cursor::new(wire);
+        for command in commands {
+            assert_eq!(
+                read_frame::<ScreenshotCommand>(&mut reader, &mut buffer)?,
+                Some(command)
+            );
+        }
+        for event in events {
+            assert_eq!(
+                read_frame::<ScreenshotEvent>(&mut reader, &mut buffer)?,
+                Some(event)
+            );
+        }
         Ok(())
     }
 
