@@ -22,7 +22,11 @@
   "pin": {
     "close": "关闭（也可双击图片）",
     "copy": "复制",
-    "resetZoom": "恢复原始大小"
+    "original": "原文",
+    "resetZoom": "恢复原始大小",
+    "showOriginal": "显示原文",
+    "showTranslated": "显示译文",
+    "translated": "译文"
   },
   "snippets": {
     "kinds": {

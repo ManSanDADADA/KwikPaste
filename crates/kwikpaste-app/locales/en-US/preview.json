@@ -22,7 +22,11 @@
   "pin": {
     "close": "Close (or double-click the image)",
     "copy": "Copy",
-    "resetZoom": "Back to actual size"
+    "original": "Original",
+    "resetZoom": "Back to actual size",
+    "showOriginal": "Show original",
+    "showTranslated": "Show translation",
+    "translated": "Translation"
   },
   "snippets": {
     "kinds": {
