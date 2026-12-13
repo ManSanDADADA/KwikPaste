@@ -112,6 +112,11 @@ socket2 = "0.6"
 objc2-core-graphics = { version = "0.3", default-features = false }
 # macOS NSVisualEffectView 的内容层圆角。
 objc2-quartz-core = { version = "0.3", default-features = false }
+# 截图扩展在 macOS 上用 ScreenCaptureKit 截屏（每块屏一个 SCStream 取一帧），与 GPUI 用的是同一系 crate。
+objc2-core-foundation = { version = "0.3", default-features = false }
+objc2-core-media = { version = "0.3", default-features = false }
+objc2-core-video = { version = "0.3", default-features = false }
+objc2-screen-capture-kit = { version = "0.3", default-features = false }
 
 # kwikpaste-app 的 build.rs：给 Windows exe 嵌图标组（ID 1）和 VERSIONINFO。GPUI 也用它嵌 manifest，同一版本。
 embed-resource = "3"
