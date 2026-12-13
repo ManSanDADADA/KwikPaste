@@ -336,6 +336,11 @@ pub fn panel_key_conflict(
         ("openClipboard", shortcuts.open_clipboard.clone()),
         ("openPreference", shortcuts.open_preference.clone()),
         ("pastePlain", shortcuts.paste_plain.clone()),
+        ("screenshotOcr", shortcuts.screenshot_ocr.clone()),
+        (
+            "screenshotTranslate",
+            shortcuts.screenshot_translate.clone(),
+        ),
     ];
     if shortcuts.quick_paste.enabled {
         globals.extend(('0'..='9').map(|key| {

@@ -31,6 +31,11 @@ pub fn current() -> Option<OsVersion> {
     }
 }
 
+/// 本机是 macOS 且版本低于 `minimum`（主、次版本）；Windows 和读不出版本时为假。
+pub fn macos_older_than(minimum: (u64, u64)) -> bool {
+    matches!(current(), Some(OsVersion::Macos((major, minor, _))) if (major, minor) < minimum)
+}
+
 /// `CurrentBuildNumber` 不受兼容性清单影响，Windows 10 起总是真实的 build 号。
 #[cfg(target_os = "windows")]
 fn windows_build() -> Option<u64> {

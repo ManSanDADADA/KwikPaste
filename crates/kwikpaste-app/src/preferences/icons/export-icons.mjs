@@ -82,6 +82,7 @@ const ICONS = [
   "lucide:scan-text",
   "lucide:smartphone",
   "lucide:languages",
+  "lucide:crop",
 ];
 
 /** 取图标数据；别名取它指向的图标，带变换的别名不支持。 */

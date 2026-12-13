@@ -524,6 +524,17 @@ const PAUSE_KEYWORDS: &[&str] = &[
     "pause",
 ];
 
+const SCREENSHOT_KEYWORDS: &[&str] = &[
+    "shortcut",
+    "hotkey",
+    "快捷键",
+    "screenshot",
+    "截图",
+    "ocr",
+    "translate",
+    "翻译",
+];
+
 /// 快捷键页：每个全局功能一行（点进去管理触发方式）、停用规则、剪贴板窗口内的按键。
 /// 双击按键、鼠标按键、Win+V 的设置都在「打开剪贴板窗口」的二级页里，关键词挂在这一行上。
 fn shortcut_sections() -> Vec<Section> {
@@ -559,6 +570,12 @@ fn shortcut_sections() -> Vec<Section> {
                         "paste",
                         "纯文本",
                     ]),
+                Setting::new("shortcuts.screenshotOcr", Control::ShortcutEntry)
+                    .path("shortcuts.screenshotOcr")
+                    .keywords(SCREENSHOT_KEYWORDS),
+                Setting::new("shortcuts.screenshotTranslate", Control::ShortcutEntry)
+                    .path("shortcuts.screenshotTranslate")
+                    .keywords(SCREENSHOT_KEYWORDS),
                 Setting::new("shortcuts.quickPaste", Control::ShortcutEntry)
                     .path("shortcuts.quickPaste")
                     .keywords(&[

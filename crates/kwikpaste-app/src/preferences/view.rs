@@ -64,6 +64,7 @@ mod image_text;
 mod ocr_engine;
 mod overview;
 mod remote_sync;
+mod screenshot;
 mod shortcut_page;
 mod translate;
 mod wetype;
@@ -3418,6 +3419,9 @@ impl Preferences {
         {
             return false;
         }
+        if setting.id.starts_with("shortcuts.screenshot") && !extensions::screenshot_enabled(cx) {
+            return false;
+        }
         search_setting_matches(setting, &self.settings, &self.search.value(cx))
     }
 
@@ -6034,6 +6038,8 @@ pub(crate) fn shortcut_conflicts_with_settings(
             "shortcuts.openClipboard"
                 | "shortcuts.openPreference"
                 | "shortcuts.pastePlain"
+                | "shortcuts.screenshotOcr"
+                | "shortcuts.screenshotTranslate"
                 | "shortcuts.quickPaste"
                 | "shortcuts.quickPasteModifiers"
         )
@@ -6052,6 +6058,14 @@ pub(crate) fn shortcut_conflicts_with_settings(
         (
             "shortcuts.pastePlain",
             settings.shortcuts.paste_plain.as_str(),
+        ),
+        (
+            "shortcuts.screenshotOcr",
+            settings.shortcuts.screenshot_ocr.as_str(),
+        ),
+        (
+            "shortcuts.screenshotTranslate",
+            settings.shortcuts.screenshot_translate.as_str(),
         ),
     ] {
         if id != setting_id && shortcut_conflicts(candidate, shortcut) {
@@ -6128,6 +6142,8 @@ pub(super) fn shortcut_path(id: &str) -> Option<&'static str> {
         "shortcuts.openClipboard" => Some("shortcuts.openClipboard"),
         "shortcuts.openPreference" => Some("shortcuts.openPreference"),
         "shortcuts.pastePlain" => Some("shortcuts.pastePlain"),
+        "shortcuts.screenshotOcr" => Some("shortcuts.screenshotOcr"),
+        "shortcuts.screenshotTranslate" => Some("shortcuts.screenshotTranslate"),
         _ => None,
     }
 }
@@ -6224,6 +6240,8 @@ fn shortcut_setting_problem(
         "shortcuts.openClipboard" => &settings.shortcuts.open_clipboard,
         "shortcuts.openPreference" => &settings.shortcuts.open_preference,
         "shortcuts.pastePlain" => &settings.shortcuts.paste_plain,
+        "shortcuts.screenshotOcr" => &settings.shortcuts.screenshot_ocr,
+        "shortcuts.screenshotTranslate" => &settings.shortcuts.screenshot_translate,
         "shortcuts.quickPasteModifiers" => {
             let status = hotkey::registration_status(cx);
             let mut reasons = Vec::new();

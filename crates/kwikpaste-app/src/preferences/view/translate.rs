@@ -66,6 +66,23 @@ fn engine_options() -> Vec<SelectOption> {
     )
 }
 
+/// 截图翻译页只读显示的当前翻译设置：两种语言和引擎。
+pub(super) fn summary(settings: &Settings) -> SharedString {
+    let options = &settings.extensions.translate;
+    let (first, second) = translate::languages(options, settings.appearance.language);
+    i18n::t_args(
+        "preferences:extensions.screenshot.translateSummary",
+        &[
+            ("first", language_name(&first)),
+            ("second", language_name(&second)),
+            (
+                "engine",
+                &key(&format!("engines.{}", engine_value(options.engine))),
+            ),
+        ],
+    )
+}
+
 /// 语言选项。`follow`：最前面加「跟随界面语言」（值是空串）；`exclude`：去掉这一种。
 fn language_options(follow: bool, exclude: Option<&str>) -> Vec<SelectOption> {
     let mut options = Vec::new();

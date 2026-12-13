@@ -46,6 +46,7 @@ use tokio::task::JoinHandle;
 pub use announcement::{AnnouncementButton, AnnouncementOutcome, AnnouncementPrompt, ButtonRole};
 pub use download::{DownloadProgress, MAX_PACKAGE_BYTES};
 pub use handoff::{HandoffHost, HandoffRecord, HostFuture, take_handoff};
+pub use os::macos_older_than;
 #[cfg(feature = "e2e-overrides")]
 pub use overrides::SENTINEL as E2E_OVERRIDES_SENTINEL;
 pub use target::InstallKind;

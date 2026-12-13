@@ -138,6 +138,28 @@
       "uninstallContent": "New images will no longer be recognized; recognized text is kept."
     },
     "retry": "Retry",
+    "screenshot": {
+      "captureFailed": "Screen capture failed",
+      "description": "Select an area of the screen to recognize its text or translate it in place.",
+      "feature": "Press the shortcut and the screen freezes; drag to select an area or click a window. In text mode you can select and copy the recognized text; in translation mode the translation covers each paragraph where the original was, and you can copy the translation, copy the translated picture, or pin it to the screen to compare.",
+      "how": "Capture and the interface run in the extension's own process, which waits in the background while the extension is enabled so the shortcut responds at once. Text recognition is done by the Image Text Recognition extension and translation by the Translate extension, so no recognition model is downloaded twice. Windows captures with GDI; macOS uses ScreenCaptureKit and needs macOS 12.3 or later.",
+      "installContent": "Screenshot Translate uses Image Text Recognition to read the text in screenshots, and it is not installed on this computer. Install it too?",
+      "installTitle": "Install Screenshot Translate",
+      "name": "Screenshot Translate",
+      "needed": "Required extensions",
+      "neededDescription": "Image Text Recognition reads the text and Translate translates it. Without Translate the translation mode of the screenshot is unavailable.",
+      "neededInstalled": "Installed",
+      "needsMac": "Requires macOS 12.3 or later",
+      "openSettings": "Open System Settings",
+      "permission": "Screenshot Translate needs the Screen Recording permission. Turn on KwikPaste under System Settings → Privacy & Security → Screen Recording, then restart KwikPaste.",
+      "privacy": "Screenshots are processed on this computer and are not saved by default. Only the recognized text is sent, to the service chosen in the Translate extension; the picture itself is never uploaded.",
+      "storeHistory": "Save screenshots to clipboard history",
+      "storeHistoryDescription": "Every screenshot is saved as an image item with its recognized text, so you can find it by that text later. When off, only what you copy out goes into history.",
+      "translate": "Translation languages and service",
+      "translateMissing": "The Translate extension is not installed.",
+      "translateOpen": "View",
+      "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}"
+    },
     "settings": "Settings",
     "stateDisabled": "Disabled",
     "stateEnabled": "Enabled",
@@ -1411,6 +1433,14 @@
         "quickPasteModifiers": {
           "description": "Modifier keys to hold with the number key. The item is pasted when you release the keys.",
           "title": "Modifier Keys"
+        },
+        "screenshotOcr": {
+          "description": "Select an area of the screen and recognize its text.",
+          "title": "Screenshot Text"
+        },
+        "screenshotTranslate": {
+          "description": "Select an area of the screen and translate its text in place.",
+          "title": "Screenshot Translate"
         },
         "winV": {
           "description": "Press Win+V to summon KwikPaste instead of the Windows clipboard history panel.",

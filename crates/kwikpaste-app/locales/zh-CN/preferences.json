@@ -138,6 +138,28 @@
       "uninstallContent": "卸载后不再识别新图片，已识别的文字会保留。"
     },
     "retry": "重试",
+    "screenshot": {
+      "captureFailed": "截屏失败",
+      "description": "框选屏幕上的一块区域，识别其中的文字或直接翻译。",
+      "feature": "按快捷键后屏幕定格，拖动框选或单击选中窗口。识字时可以拖选、复制识别出的文字；翻译时译文按段落盖在原文位置，可以复制译文、复制带译文的图片，或贴到屏幕上对照着看。",
+      "how": "截屏和界面都在扩展自己的进程里，启用期间在后台待命，按快捷键立即响应。识字交给「图片文字识别」扩展，翻译交给「翻译」扩展，不会重复下载识别模型。Windows 用 GDI 截屏；macOS 用 ScreenCaptureKit，需要 macOS 12.3 或更新版本。",
+      "installContent": "截图翻译要用「图片文字识别」来识别截图里的文字，这台电脑还没有安装它。要一起安装吗？",
+      "installTitle": "安装截图翻译",
+      "name": "截图翻译",
+      "needed": "需要的扩展",
+      "neededDescription": "识字用「图片文字识别」，翻译用「翻译」；没装翻译时，截图里的「译文」模式不可用。",
+      "neededInstalled": "已安装",
+      "needsMac": "需要 macOS 12.3 或更新版本",
+      "openSettings": "打开系统设置",
+      "permission": "截图翻译需要屏幕录制权限。请在「系统设置 → 隐私与安全性 → 屏幕录制」里打开快贴，然后重新启动快贴。",
+      "privacy": "截图只在本机处理，默认不保存。翻译时只把识别出的文字发给「翻译」扩展里选择的服务，图片本身不上传。",
+      "storeHistory": "截图存入剪贴板历史",
+      "storeHistoryDescription": "每次截图都存成一条图片记录，识别出的文字跟着它，之后能用文字搜到。关闭时只有复制出去的内容进历史。",
+      "translate": "翻译语言和服务",
+      "translateMissing": "还没有安装翻译扩展。",
+      "translateOpen": "查看",
+      "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}"
+    },
     "settings": "设置",
     "stateDisabled": "已停用",
     "stateEnabled": "已启用",
@@ -1401,6 +1423,14 @@
         "quickPasteModifiers": {
           "description": "和数字键一起按下的修饰键，松开按键后粘贴。",
           "title": "修饰键"
+        },
+        "screenshotOcr": {
+          "description": "框选屏幕上的一块区域，识别其中的文字。",
+          "title": "截图识字"
+        },
+        "screenshotTranslate": {
+          "description": "框选屏幕上的一块区域，把文字翻译后盖在原位置。",
+          "title": "截图翻译"
         },
         "winV": {
           "description": "按 Win+V 唤起快贴，替代 Windows 系统剪贴板历史面板。",

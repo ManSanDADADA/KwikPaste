@@ -19,6 +19,7 @@ use async_channel::Sender;
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, AsyncApp, EntityId, Global};
+use kwikpaste_core::screenshot::ScreenshotMode;
 use kwikpaste_core::settings::Shortcuts;
 
 use super::host::{self, HostRequest, RequestSource};
@@ -53,6 +54,7 @@ enum Action {
     QuickPaste(i64),
     OpenPreference,
     PastePlain,
+    Screenshot(ScreenshotMode),
 }
 
 impl Action {
@@ -74,6 +76,8 @@ struct Hotkeys {
     toggle: Option<HotKey>,
     preference: Option<HotKey>,
     paste_plain: Option<HotKey>,
+    screenshot_ocr: Option<HotKey>,
+    screenshot_translate: Option<HotKey>,
     quick_paste: Vec<HotKey>,
     actions: Actions,
     recording: bool,
@@ -85,6 +89,8 @@ pub struct RegistrationStatus {
     pub open_clipboard_failed: bool,
     pub open_preference_failed: bool,
     pub paste_plain_failed: bool,
+    pub screenshot_ocr_failed: bool,
+    pub screenshot_translate_failed: bool,
     /// 未注册成功的快速粘贴组合，始终按 1–9、0 排序；暂停或录制时清空。
     pub quick_paste_failed: Vec<HotKey>,
 }
@@ -106,6 +112,7 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
     let (quick_sender, quick_receiver) = async_channel::unbounded();
     let (preference_sender, preference_receiver) = async_channel::unbounded();
     let (plain_sender, plain_receiver) = async_channel::unbounded();
+    let (screenshot_sender, screenshot_receiver) = async_channel::unbounded();
 
     let bridge_actions = actions.clone();
     std::thread::Builder::new()
@@ -134,6 +141,7 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
                     Some(Action::QuickPaste(offset)) => quick_sender.send_blocking(offset).is_ok(),
                     Some(Action::OpenPreference) => preference_sender.send_blocking(()).is_ok(),
                     Some(Action::PastePlain) => plain_sender.send_blocking(()).is_ok(),
+                    Some(Action::Screenshot(mode)) => screenshot_sender.send_blocking(mode).is_ok(),
                     None => true,
                 };
                 if !delivered {
@@ -157,6 +165,17 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
     .detach();
 
     cx.spawn(async move |cx: &mut AsyncApp| {
+        while let Ok(mode) = screenshot_receiver.recv().await {
+            cx.update(|cx| {
+                if let Some(core) = core_host::core(cx) {
+                    core.screenshot_start(mode);
+                }
+            });
+        }
+    })
+    .detach();
+
+    cx.spawn(async move |cx: &mut AsyncApp| {
         while preference_receiver.recv().await.is_ok() {
             cx.update(|cx| {
                 host::dispatch(
@@ -175,6 +194,8 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
         toggle: None,
         preference: None,
         paste_plain: None,
+        screenshot_ocr: None,
+        screenshot_translate: None,
         quick_paste: Vec::new(),
         actions,
         recording: false,
@@ -197,6 +218,10 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
     let preference = wanted_preference(shortcuts);
     let paste_plain = wanted_paste_plain(shortcuts);
     let quick_paste = wanted_quick_paste(shortcuts);
+    let installed =
+        core_host::core(cx).is_some_and(|core| core.resolve_extension("screenshot").is_some());
+    let screenshot_ocr = wanted_screenshot(&shortcuts.screenshot_ocr, installed);
+    let screenshot_translate = wanted_screenshot(&shortcuts.screenshot_translate, installed);
 
     let status = {
         let hotkeys = cx.global_mut::<Hotkeys>();
@@ -238,6 +263,27 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
             }
         }
 
+        if hotkeys.screenshot_ocr != screenshot_ocr {
+            if let Some(previous) = hotkeys.screenshot_ocr.take() {
+                hotkeys.unregister(previous);
+            }
+            if let Some(hotkey) = screenshot_ocr
+                && hotkeys.register(hotkey, Action::Screenshot(ScreenshotMode::Ocr))
+            {
+                hotkeys.screenshot_ocr = Some(hotkey);
+            }
+        }
+        if hotkeys.screenshot_translate != screenshot_translate {
+            if let Some(previous) = hotkeys.screenshot_translate.take() {
+                hotkeys.unregister(previous);
+            }
+            if let Some(hotkey) = screenshot_translate
+                && hotkeys.register(hotkey, Action::Screenshot(ScreenshotMode::Translate))
+            {
+                hotkeys.screenshot_translate = Some(hotkey);
+            }
+        }
+
         let current: Vec<HotKey> = hotkeys.quick_paste.clone();
         if current
             != quick_paste
@@ -265,6 +311,10 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
             open_clipboard_failed: toggle.is_some() && hotkeys.toggle != toggle,
             open_preference_failed: preference.is_some() && hotkeys.preference != preference,
             paste_plain_failed: paste_plain.is_some() && hotkeys.paste_plain != paste_plain,
+            screenshot_ocr_failed: screenshot_ocr.is_some()
+                && hotkeys.screenshot_ocr != screenshot_ocr,
+            screenshot_translate_failed: screenshot_translate.is_some()
+                && hotkeys.screenshot_translate != screenshot_translate,
             quick_paste_failed: quick_paste_failures(&quick_paste, &hotkeys.quick_paste),
         }
     };
@@ -359,6 +409,8 @@ fn clear_registered(cx: &mut App) {
             .into_iter()
             .chain(hotkeys.preference.take())
             .chain(hotkeys.paste_plain.take())
+            .chain(hotkeys.screenshot_ocr.take())
+            .chain(hotkeys.screenshot_translate.take())
             .chain(hotkeys.quick_paste.drain(..))
             .collect();
         for hotkey in all {
@@ -439,6 +491,20 @@ fn wanted_paste_plain(shortcuts: &Shortcuts) -> Option<HotKey> {
     }
 }
 
+/// 截图快捷键：扩展没装好或启用时不注册。
+fn wanted_screenshot(accelerator: &str, installed: bool) -> Option<HotKey> {
+    if !installed {
+        return None;
+    }
+    match parse(accelerator) {
+        Ok(hotkey) => hotkey,
+        Err(err) => {
+            log::error!("screenshot hotkey {accelerator:?} is invalid: {err}");
+            None
+        }
+    }
+}
+
 /// 查询热键注册失败状态；禁用、录制或主动暂停不算注册失败。
 pub fn registration_status(cx: &App) -> RegistrationStatus {
     cx.try_global::<RegistrationStatus>()
@@ -452,6 +518,8 @@ pub fn registration_failed(id: &str, cx: &App) -> bool {
         "shortcuts.openClipboard" => status.open_clipboard_failed,
         "shortcuts.openPreference" => status.open_preference_failed,
         "shortcuts.pastePlain" => status.paste_plain_failed,
+        "shortcuts.screenshotOcr" => status.screenshot_ocr_failed,
+        "shortcuts.screenshotTranslate" => status.screenshot_translate_failed,
         _ => false,
     }
 }
@@ -527,6 +595,8 @@ pub(super) fn feedback_status(cx: &App, shortcuts: &Shortcuts) -> serde_json::Va
         "openClipboard": entry(&shortcuts.open_clipboard, hotkeys.map(|h| h.toggle.is_some() && !status.open_clipboard_failed)),
         "openPreference": entry(&shortcuts.open_preference, hotkeys.map(|h| h.preference.is_some() && !status.open_preference_failed)),
         "pastePlain": entry(&shortcuts.paste_plain, hotkeys.map(|h| h.paste_plain.is_some() && !status.paste_plain_failed)),
+        "screenshotOcr": entry(&shortcuts.screenshot_ocr, hotkeys.map(|h| h.screenshot_ocr.is_some() && !status.screenshot_ocr_failed)),
+        "screenshotTranslate": entry(&shortcuts.screenshot_translate, hotkeys.map(|h| h.screenshot_translate.is_some() && !status.screenshot_translate_failed)),
         "quickPasteFailed": hotkeys.map(|_| status.quick_paste_failed.iter().map(ToString::to_string).collect::<Vec<_>>())
     })
 }
@@ -544,6 +614,7 @@ mod tests {
         assert!(Action::QuickPaste(0).needs_modifier_mask());
         assert!(Action::PastePlain.needs_modifier_mask());
         assert!(!Action::OpenPreference.needs_modifier_mask());
+        assert!(!Action::Screenshot(ScreenshotMode::Ocr).needs_modifier_mask());
     }
 
     #[test]

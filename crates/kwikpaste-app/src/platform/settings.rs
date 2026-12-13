@@ -9,7 +9,7 @@ use kwikpaste_core::CoreEvent;
 use kwikpaste_core::settings::{Language, Theme};
 
 use super::panel::{Panel, PanelCommand};
-use super::{autostart, hotkey, material, mouse, tray, trigger_pause};
+use super::{autostart, hotkey, material, mouse, screenshot, tray, trigger_pause};
 use crate::core_host;
 
 /// core 事件的发送者：订阅它即可收到 [`CoreEvent`]（设置变更、记录入库、清理……）。
@@ -65,6 +65,20 @@ pub fn follow(cx: &mut App) {
     };
     cx.subscribe(&hub, |_, event: &CoreEvent, cx| {
         let CoreEvent::SettingsUpdated { settings, delta } = event else {
+            match event {
+                CoreEvent::ExtensionsChanged => hotkey::reregister(cx),
+                CoreEvent::PinImage { image, original } => {
+                    crate::clipboard::view::screen_pin::open_png(
+                        image.clone(),
+                        original.clone(),
+                        cx,
+                    );
+                }
+                CoreEvent::ScreenshotCaptureFailed { permission } => {
+                    screenshot::capture_failed(*permission, cx);
+                }
+                _ => {}
+            }
             return;
         };
         if delta.touches("shortcuts.panel") {
@@ -78,6 +92,8 @@ pub fn follow(cx: &mut App) {
         if delta.touches("shortcuts.openClipboard")
             || delta.touches("shortcuts.openPreference")
             || delta.touches("shortcuts.pastePlain")
+            || delta.touches("shortcuts.screenshotOcr")
+            || delta.touches("shortcuts.screenshotTranslate")
             || delta.touches("shortcuts.quickPaste")
         {
             hotkey::apply(&settings.shortcuts, cx);

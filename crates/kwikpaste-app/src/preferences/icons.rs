@@ -68,6 +68,7 @@ pub enum PrefIcon {
     ScanText,
     Smartphone,
     Languages,
+    Crop,
 }
 
 impl PrefIcon {
@@ -133,6 +134,7 @@ impl PrefIcon {
             Self::ScanText => include_str!("icons/lucide-scan-text.svg"),
             Self::Smartphone => include_str!("icons/lucide-smartphone.svg"),
             Self::Languages => include_str!("icons/lucide-languages.svg"),
+            Self::Crop => include_str!("icons/lucide-crop.svg"),
         }
     }
 

@@ -45,6 +45,7 @@ mod panel;
 pub mod paste;
 mod probe;
 mod probe_view;
+mod screenshot;
 mod seed;
 mod settings;
 mod system;

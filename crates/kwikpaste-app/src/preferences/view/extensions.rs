@@ -46,10 +46,25 @@ fn statuses(cx: &App) -> Vec<ExtensionStatus> {
     )
 }
 
-pub(super) fn ocr_installed(cx: &App) -> bool {
+pub(super) fn installed(id: &str, cx: &App) -> bool {
     statuses(cx)
         .iter()
-        .any(|status| status.id == "ocr" && status.installed.is_some())
+        .any(|status| status.id == id && status.installed.is_some())
+}
+
+pub(super) fn ocr_installed(cx: &App) -> bool {
+    installed("ocr", cx)
+}
+
+/// 截图翻译已安装且启用：快捷键和它的设置行才出现。
+pub(super) fn screenshot_enabled(cx: &App) -> bool {
+    statuses(cx).iter().any(|status| {
+        status.id == "screenshot"
+            && status
+                .installed
+                .as_ref()
+                .is_some_and(|installed| installed.enabled)
+    })
 }
 
 /// 侧栏二级菜单的条目：已安装的扩展，顺序同列表页；PP-OCRv6 各档归在图片文字识别里。
@@ -70,6 +85,7 @@ pub(super) fn icon(id: &str) -> PrefIcon {
         "ocr" => PrefIcon::ScanText,
         "wetype" => PrefIcon::Smartphone,
         "translate" => PrefIcon::Languages,
+        "screenshot" => PrefIcon::Crop,
         _ => PrefIcon::Puzzle,
     }
 }
@@ -103,6 +119,9 @@ impl Preferences {
             );
             return;
         };
+        // 截图翻译靠图片文字识别识别文字：没装就问一声，确认后一起装。
+        let with_ocr =
+            matches!(action, Action::Install) && id == "screenshot" && !ocr_installed(cx);
         // 卸载都要确认；微信输入法同步和翻译在安装前先说明它们用的是非官方接口。
         let confirm = match action {
             Action::Uninstall => Some((
@@ -111,12 +130,17 @@ impl Preferences {
                 "uninstall",
                 true,
             )),
-            Action::Install if matches!(id.as_str(), "wetype" | "translate") => Some((
-                format!("{id}.installTitle"),
-                "installContent",
-                "install",
-                false,
-            )),
+            Action::Install
+                if matches!(id.as_str(), "wetype" | "translate")
+                    || (id == "screenshot" && with_ocr) =>
+            {
+                Some((
+                    format!("{id}.installTitle"),
+                    "installContent",
+                    "install",
+                    false,
+                ))
+            }
             _ => None,
         };
         let answer = confirm.map(|(title, content, ok, danger)| {
@@ -146,7 +170,15 @@ impl Preferences {
                 }
                 let result = match action {
                     Action::Refresh => manager.refresh().await.map(|_| ()),
-                    Action::Install => manager.install(id).await,
+                    Action::Install => {
+                        async {
+                            if with_ocr {
+                                manager.install("ocr".to_owned()).await?;
+                            }
+                            manager.install(id).await
+                        }
+                        .await
+                    }
                     Action::Uninstall | Action::Remove => manager.uninstall(id).await,
                     Action::Enable(enabled) => manager.set_enabled(id, enabled).await,
                 };
@@ -220,6 +252,7 @@ impl Preferences {
             }
             "wetype" if enabled => self.render_wetype(cx),
             "translate" if enabled => self.render_translate(cx),
+            "screenshot" if enabled => self.render_screenshot(cx),
             _ => Vec::new(),
         };
         if !rows.is_empty() {
@@ -259,6 +292,7 @@ impl Preferences {
             // 没装的是主按钮「安装」；装好的是「设置」（进它自己的页面）加危险描边的「卸载」。
             if !matches!(status.operation, OperationState::Error { .. })
                 && status.installed.is_none()
+                && !needs_newer_macos(&status.id)
                 && (status.catalog.is_some() || busy)
             {
                 controls =
@@ -426,10 +460,18 @@ pub(super) fn status_text(status: &ExtensionStatus) -> Option<SharedString> {
     if status.installed.is_some() {
         return None;
     }
+    if needs_newer_macos(&status.id) {
+        return Some(i18n::t("preferences:extensions.screenshot.needsMac"));
+    }
     status
         .catalog
         .is_none()
         .then(|| i18n::t("preferences:extensions.unavailable"))
+}
+
+/// 截图翻译用 ScreenCaptureKit，macOS 12.3 起才有。
+fn needs_newer_macos(id: &str) -> bool {
+    id == "screenshot" && kwikpaste_updater::macos_older_than((12, 3))
 }
 
 /// 展开的介绍：功能、实现方式、隐私三段，文案按扩展 id 取。
