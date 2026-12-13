@@ -31,6 +31,15 @@ type Helper = ProcessHost<TranslateRequest, TranslateResponse>;
 struct Job {
     id: String,
     auto: bool,
+    /// 截图扩展的整段文字：不落库，结果直接回给调用方。
+    raw: Option<Raw>,
+}
+
+struct Raw {
+    text: String,
+    first: String,
+    second: String,
+    reply: tokio::sync::oneshot::Sender<TranslateOutcome>,
 }
 
 #[derive(Default)]
@@ -117,6 +126,7 @@ impl TranslateService {
             let job = Job {
                 id: id.clone(),
                 auto,
+                raw: None,
             };
             if auto {
                 state.queue.push_back(job);
@@ -127,6 +137,46 @@ impl TranslateService {
             state.running = true;
             (start, state.epoch)
         };
+        self.wake_or_start(&core, start, epoch);
+        core.events
+            .emit(CoreEvent::TranslationChanged { id: Some(id) });
+    }
+
+    /// 排一段不属于任何记录的文字，按手动任务排到队首。会话被停掉或扩展没了，发送端被丢弃，接收端得到错误。
+    pub(crate) fn enqueue_raw(
+        &self,
+        text: String,
+        first: String,
+        second: String,
+    ) -> tokio::sync::oneshot::Receiver<TranslateOutcome> {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let Some(core) = self.core() else {
+            return receiver;
+        };
+        let (start, epoch) = {
+            let mut state = self.state();
+            if state.suspended > 0 {
+                return receiver;
+            }
+            state.queue.push_front(Job {
+                id: String::new(),
+                auto: false,
+                raw: Some(Raw {
+                    text,
+                    first,
+                    second,
+                    reply,
+                }),
+            });
+            let start = !state.running;
+            state.running = true;
+            (start, state.epoch)
+        };
+        self.wake_or_start(&core, start, epoch);
+        receiver
+    }
+
+    fn wake_or_start(&self, core: &Arc<CoreInner>, start: bool, epoch: u64) {
         if start {
             let worker = core.clone();
             let spawned = std::thread::Builder::new()
@@ -143,8 +193,6 @@ impl TranslateService {
         } else {
             self.wake.notify_one();
         }
-        core.events
-            .emit(CoreEvent::TranslationChanged { id: Some(id) });
     }
 
     /// 文本记录入库（含去重命中）：自动模式开着、可翻译、不是刚写出的译文、自动队列没在暂停、
@@ -221,7 +269,15 @@ impl Drop for Paused<'_> {
 
 fn session(core: &Arc<CoreInner>, epoch: u64) {
     let mut helper: Option<Helper> = None;
-    while let Some(job) = next_job(core, epoch, &mut helper) {
+    while let Some(mut job) = next_job(core, epoch, &mut helper) {
+        if let Some(raw) = job.raw.take() {
+            let outcome = run_raw(core, epoch, &raw, &mut helper);
+            core.translate.state().active = None;
+            if let Some(outcome) = outcome {
+                let _ = raw.reply.send(outcome);
+            }
+            continue;
+        }
         let outcome = run(core, epoch, &job, &mut helper);
         let mut state = core.translate.state();
         state.active = None;
@@ -302,24 +358,7 @@ fn run(
         .filter(translatable)?;
     let settings = core.settings.snapshot().extensions.translate;
     let (first, second) = languages(&settings, core.language());
-    let free = |service| (TranslateEngine::Free { service }, FREE_TIMEOUT);
-    let (engine, timeout) = match settings.engine {
-        TranslateEngineKind::Free => free(None),
-        TranslateEngineKind::Google => free(Some(FreeService::Google)),
-        TranslateEngineKind::Microsoft => free(Some(FreeService::Microsoft)),
-        TranslateEngineKind::Volc => free(Some(FreeService::Volc)),
-        TranslateEngineKind::Transmart => free(Some(FreeService::Transmart)),
-        TranslateEngineKind::Ai => {
-            let ai = config::load(&core.paths);
-            let engine = TranslateEngine::OpenAi {
-                base_url: ai.base_url.trim().to_owned(),
-                api_key: ai.api_key.trim().to_owned(),
-                model: ai.model.trim().to_owned(),
-                prompt: Some(ai.prompt).filter(|prompt| !prompt.trim().is_empty()),
-            };
-            (engine, AI_TIMEOUT)
-        }
-    };
+    let (engine, timeout) = engine(core);
     let request = TranslateRequest::Translate {
         job_id: job.id.clone(),
         text: crate::clipboard::fragment_source(&item).to_owned(),
@@ -356,6 +395,54 @@ fn run(
         }
     }
     Some(outcome)
+}
+
+/// 按设置选翻译服务和超时。
+fn engine(core: &CoreInner) -> (TranslateEngine, Duration) {
+    let free = |service| (TranslateEngine::Free { service }, FREE_TIMEOUT);
+    match core.settings.snapshot().extensions.translate.engine {
+        TranslateEngineKind::Free => free(None),
+        TranslateEngineKind::Google => free(Some(FreeService::Google)),
+        TranslateEngineKind::Microsoft => free(Some(FreeService::Microsoft)),
+        TranslateEngineKind::Volc => free(Some(FreeService::Volc)),
+        TranslateEngineKind::Transmart => free(Some(FreeService::Transmart)),
+        TranslateEngineKind::Ai => {
+            let ai = config::load(&core.paths);
+            let engine = TranslateEngine::OpenAi {
+                base_url: ai.base_url.trim().to_owned(),
+                api_key: ai.api_key.trim().to_owned(),
+                model: ai.model.trim().to_owned(),
+                prompt: Some(ai.prompt).filter(|prompt| !prompt.trim().is_empty()),
+            };
+            (engine, AI_TIMEOUT)
+        }
+    }
+}
+
+/// 翻一段不属于记录的文字。`None` 表示扩展没了，调用方的接收端随发送端一起得到错误。
+fn run_raw(
+    core: &Arc<CoreInner>,
+    epoch: u64,
+    raw: &Raw,
+    helper: &mut Option<Helper>,
+) -> Option<TranslateOutcome> {
+    let exe = core.extensions.resolve("translate")?;
+    let (engine, timeout) = engine(core);
+    let request = TranslateRequest::Translate {
+        job_id: "screenshot".to_owned(),
+        text: raw.text.clone(),
+        first: raw.first.clone(),
+        second: raw.second.clone(),
+        auto: false,
+        engine,
+    };
+    Some(match send(core, epoch, &exe, helper, request, timeout) {
+        Ok(TranslateResponse::Translate { outcome, .. }) => outcome,
+        Err(err) => TranslateOutcome::Failed {
+            kind: TranslateFailure::Other,
+            message: err.to_string(),
+        },
+    })
 }
 
 /// 没有进程就先起一个，再发一帧等一帧。出错后 `ProcessHost::request` 已经结束了进程，这里丢掉它，

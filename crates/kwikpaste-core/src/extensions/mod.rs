@@ -140,14 +140,19 @@ impl ExtensionStore {
 
     /// Tiers choose the engine, but never enable the OCR feature themselves.
     pub(crate) fn resolve_ocr(&self) -> Option<PathBuf> {
+        self.resolve_ocr_engine().map(|(_, exe)| exe)
+    }
+
+    /// 同 [`Self::resolve_ocr`]，并带上选中引擎的扩展 id。
+    pub(crate) fn resolve_ocr_engine(&self) -> Option<(&'static str, PathBuf)> {
         let system = self.resolve("ocr")?;
         #[cfg(target_os = "windows")]
         for id in OCR_TIERS {
             if let Some(exe) = self.resolve(id) {
-                return Some(exe);
+                return Some((id, exe));
             }
         }
-        Some(system)
+        Some(("ocr", system))
     }
 
     /// 先刷新同目录临时文件，再原子替换 installed.json。
@@ -284,6 +289,9 @@ impl Core {
             if id == "wetype" {
                 core.0.wetype.stop().await;
             }
+            if id == "screenshot" {
+                core.0.screenshot.stop().await;
+            }
             let _translate = if id == "translate" {
                 Some(core.0.translate.stop().await)
             } else {
@@ -298,11 +306,15 @@ impl Core {
             }
             drop(pause);
             core.0.events.emit(CoreEvent::ExtensionsChanged);
+            crate::screenshot::context_changed(&core.0);
             if is_ocr(&id) {
                 core.0.ocr.nudge();
             }
             if id == "wetype" {
                 core.0.wetype.apply(&core.0).await;
+            }
+            if id == "screenshot" {
+                core.0.screenshot.apply(&core.0).await;
             }
             result.map_err(Into::into)
         })
@@ -329,6 +341,9 @@ impl Core {
             if id == "wetype" {
                 core.0.wetype.stop().await;
             }
+            if id == "screenshot" {
+                core.0.screenshot.stop().await;
+            }
             let _translate = if id == "translate" {
                 Some(core.0.translate.stop().await)
             } else {
@@ -344,11 +359,15 @@ impl Core {
             }
             drop(pause);
             core.0.events.emit(CoreEvent::ExtensionsChanged);
+            crate::screenshot::context_changed(&core.0);
             if is_ocr(&id) {
                 core.0.ocr.nudge();
             }
             if id == "wetype" {
                 core.0.wetype.apply(&core.0).await;
+            }
+            if id == "screenshot" {
+                core.0.screenshot.apply(&core.0).await;
             }
             result.map_err(Into::into)
         })
@@ -375,6 +394,9 @@ impl Core {
             if id == "wetype" {
                 core.0.wetype.stop().await;
             }
+            if id == "screenshot" {
+                core.0.screenshot.stop().await;
+            }
             let _translate = if id == "translate" {
                 Some(core.0.translate.stop().await)
             } else {
@@ -386,11 +408,15 @@ impl Core {
             }
             drop(pause);
             core.0.events.emit(CoreEvent::ExtensionsChanged);
+            crate::screenshot::context_changed(&core.0);
             if is_ocr(&id) {
                 core.0.ocr.nudge();
             }
             if id == "wetype" {
                 core.0.wetype.apply(&core.0).await;
+            }
+            if id == "screenshot" {
+                core.0.screenshot.apply(&core.0).await;
             }
             result.map_err(Into::into)
         })

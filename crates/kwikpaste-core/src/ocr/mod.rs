@@ -492,6 +492,71 @@ async fn write_if_current(
     Ok(true)
 }
 
+/// 识别一张任意路径的图片，不写库。持有探测锁和暂停期，与扩展安装、后台会话互斥。
+/// 返回识别行和所用引擎的扩展 id。
+pub(crate) async fn recognize_file(
+    core: &Arc<CoreInner>,
+    path: &std::path::Path,
+) -> anyhow::Result<(Vec<protocol::TextLine>, String)> {
+    let _serial = core.ocr.probe_lock.lock().await;
+    let _pause = core.ocr.suspend().await;
+    let (engine, exe) = core
+        .extensions
+        .resolve_ocr_engine()
+        .ok_or_else(|| anyhow::anyhow!("OCR extension is not enabled"))?;
+    let path = path.to_string_lossy().into_owned();
+    let lines = tokio::task::spawn_blocking(move || {
+        let mut client = client::Client::start(&exe)?;
+        let result = (|| {
+            if !matches!(client.request(&Request::Probe)?, Response::Probe { .. }) {
+                anyhow::bail!("unexpected OCR probe response");
+            }
+            let job_id = "screenshot".to_owned();
+            match client.request(&Request::Recognize {
+                job_id: job_id.clone(),
+                path,
+            })? {
+                Response::Recognize {
+                    job_id: id,
+                    outcome,
+                } if id == job_id => match outcome {
+                    Outcome::Done { lines, .. } => Ok(lines),
+                    Outcome::Skipped { reason } | Outcome::Failed { reason } => {
+                        anyhow::bail!("{reason}")
+                    }
+                },
+                other => anyhow::bail!("unexpected OCR response: {other:?}"),
+            }
+        })();
+        client::kill(&client.child);
+        result
+    })
+    .await??;
+    Ok((lines, engine.to_owned()))
+}
+
+/// 把已识别的行写成这条图片记录的识别结果，调度器不会再选它。
+pub(crate) async fn save_lines(
+    core: &CoreInner,
+    id: &str,
+    hash: &str,
+    lines: Vec<protocol::TextLine>,
+) -> anyhow::Result<()> {
+    let mut connection = core.db.pool().await.acquire().await?;
+    db::save(
+        &mut connection,
+        id,
+        hash,
+        &Outcome::Done {
+            lines,
+            language: String::new(),
+        },
+    )
+    .await?;
+    core.events.emit(CoreEvent::OcrChanged);
+    Ok(())
+}
+
 impl Core {
     /// Windows 测量入口：所有已完成请求所在 helper 的私有提交峰值。
     #[cfg(target_os = "windows")]

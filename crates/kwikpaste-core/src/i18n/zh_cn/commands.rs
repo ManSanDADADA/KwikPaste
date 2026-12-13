@@ -27,6 +27,7 @@ pub fn label(key: Key) -> &'static str {
             "这条记录不能翻译：只支持 5000 个字符以内、没有标记为敏感的文本"
         }
         Key::TranslateNotConfigured => "请先在「偏好设置 → 扩展 → 翻译」里填写 AI 接口的地址和模型",
+        Key::TranslateOffline => "离线模式下不能翻译",
         Key::TranslationMissing => "这条记录还没有译文",
         Key::PortableStorageFixed => "便携版的数据固定保存在程序文件夹的 data 目录里",
         Key::StorageInsufficientSpace => "目标磁盘的可用空间不足，无法迁移数据",

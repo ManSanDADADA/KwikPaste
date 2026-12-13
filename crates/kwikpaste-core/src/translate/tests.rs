@@ -243,3 +243,72 @@ fn languages_fall_back_to_the_interface_language_and_stay_distinct() {
         ("ja".into(), "zh-Hant".into())
     );
 }
+
+fn piece(text: &str) -> Piece {
+    Piece {
+        text: text.to_owned(),
+        source: Some("en".into()),
+        target: "zh-Hans".into(),
+        provider: "volc".into(),
+    }
+}
+
+fn paragraphs(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+#[test]
+fn paragraphs_are_joined_by_newline_and_split_back() {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let (texts, meta) = block_on(translate_batched(&paragraphs(&["a", "b"]), |text| {
+        calls.borrow_mut().push(text.clone());
+        async move { Ok(piece(&text.to_uppercase())) }
+    }))
+    .unwrap();
+    assert_eq!(*calls.borrow(), ["a\nb"]);
+    assert_eq!(texts, ["A", "B"]);
+    assert_eq!(meta.target, "zh-Hans");
+}
+
+#[test]
+fn mismatched_line_count_translates_each_paragraph_alone() {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let (texts, _) = block_on(translate_batched(&paragraphs(&["a", "b"]), |text| {
+        calls.borrow_mut().push(text.clone());
+        // 合并请求被服务吞成一行。
+        async move { Ok(piece(&text.replace('\n', " "))) }
+    }))
+    .unwrap();
+    assert_eq!(*calls.borrow(), ["a\nb", "a", "b"]);
+    assert_eq!(texts, ["a", "b"]);
+}
+
+#[test]
+fn batches_stay_within_the_character_limit() {
+    let long = "x".repeat(MAX_CHARS - 10);
+    let items = paragraphs(&[&long, "12345678", "abc", &"y".repeat(MAX_CHARS + 5), "z"]);
+    let sizes: Vec<usize> = batches(&items).iter().map(|batch| batch.len()).collect();
+    // 第二段刚好放得下（含换行），第三段另起一批，超长的单段自成一批。
+    assert_eq!(sizes, [2, 1, 1, 1]);
+    for batch in batches(&items) {
+        let chars = batch.join("\n").chars().count();
+        assert!(chars <= MAX_CHARS || batch.len() == 1);
+    }
+}
+
+#[test]
+fn explicit_target_sets_the_direction() {
+    let pair = |first: &str, second: &str| (first.to_owned(), second.to_owned());
+    assert_eq!(
+        direction("zh-Hans".into(), "en".into(), None),
+        pair("zh-Hans", "en")
+    );
+    assert_eq!(
+        direction("zh-Hans".into(), "en".into(), Some("ja")),
+        pair("ja", "zh-Hans")
+    );
+    assert_eq!(
+        direction("zh-Hans".into(), "en".into(), Some("zh-Hans")),
+        pair("zh-Hans", "en")
+    );
+}

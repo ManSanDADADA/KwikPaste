@@ -43,6 +43,7 @@ pub enum CommandKey {
     TranslateUnavailable,
     TranslateNotTranslatable,
     TranslateNotConfigured,
+    TranslateOffline,
     TranslationMissing,
     PortableStorageFixed,
     StorageInsufficientSpace,

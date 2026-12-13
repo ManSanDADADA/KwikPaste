@@ -33,6 +33,7 @@ pub fn label(key: Key) -> &'static str {
         Key::TranslateNotConfigured => {
             "Fill in the AI endpoint address and model under Preferences → Extensions → Translation first"
         }
+        Key::TranslateOffline => "Translation is unavailable in offline mode",
         Key::TranslationMissing => "This item has no translation yet",
         Key::PortableStorageFixed => {
             "KwikPaste Portable always keeps its data in the data folder next to the app"

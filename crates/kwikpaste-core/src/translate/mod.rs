@@ -6,6 +6,9 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
+use kwikpaste_ext_protocol::TranslateOutcome;
 use sqlx::SqlitePool;
 
 pub use config::TranslateAiConfig;
@@ -84,6 +87,113 @@ pub fn languages(settings: &TranslateSettings, ui: Language) -> (String, String)
         "en".to_owned()
     };
     (first, second)
+}
+
+/// 一次翻译请求的结果。
+pub(crate) struct Piece {
+    pub text: String,
+    pub source: Option<String>,
+    pub target: String,
+    pub provider: String,
+}
+
+/// 截图翻译的方向：`target` 为空按设置，否则译到 `target`，原语言取首选语言（已经是首选时取第二语言）。
+fn direction(first: String, second: String, target: Option<&str>) -> (String, String) {
+    match target {
+        None => (first, second),
+        Some(target) if target == first => (target.to_owned(), second),
+        Some(target) => (target.to_owned(), first),
+    }
+}
+
+/// 按段落整段分批，每批拼起来不超过 [`MAX_CHARS`] 个字符；超长的单段自成一批。
+fn batches(paragraphs: &[String]) -> Vec<&[String]> {
+    let mut result = Vec::new();
+    let (mut start, mut chars) = (0, 0);
+    for (index, paragraph) in paragraphs.iter().enumerate() {
+        let len = paragraph.chars().count();
+        if index > start && chars + 1 + len > MAX_CHARS {
+            result.push(&paragraphs[start..index]);
+            (start, chars) = (index, 0);
+        }
+        chars += len + usize::from(index > start);
+    }
+    if start < paragraphs.len() {
+        result.push(&paragraphs[start..]);
+    }
+    result
+}
+
+/// 用 `translate` 翻译所有段落：每批用换行拼成一次请求，按换行拆回；段数对不上就逐段重翻。
+/// 返回的译文与段落一一对应，来源语种、目标语言和服务取自第一次请求。
+async fn translate_batched<F, Fut>(
+    paragraphs: &[String],
+    mut translate: F,
+) -> anyhow::Result<(Vec<String>, Piece)>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Piece>>,
+{
+    let mut texts = Vec::with_capacity(paragraphs.len());
+    let mut meta: Option<Piece> = None;
+    for batch in batches(paragraphs) {
+        let piece = translate(batch.join("\n")).await?;
+        let parts: Vec<&str> = piece.text.split('\n').collect();
+        if parts.len() == batch.len() {
+            texts.extend(parts.into_iter().map(str::to_owned));
+        } else {
+            for paragraph in batch {
+                texts.push(translate(paragraph.clone()).await?.text);
+            }
+        }
+        meta.get_or_insert(piece);
+    }
+    let meta = meta.ok_or_else(|| anyhow::anyhow!("nothing to translate"))?;
+    Ok((texts, meta))
+}
+
+/// 翻译截图里的段落，不落库。离线、扩展没装或 AI 接口没配好时返回本地化的原因。
+pub(crate) async fn translate_paragraphs(
+    core: &Arc<CoreInner>,
+    paragraphs: &[String],
+    target: Option<&str>,
+) -> anyhow::Result<(Vec<String>, Piece)> {
+    let lang = core.language();
+    if core.offline() {
+        anyhow::bail!(label(lang, Key::TranslateOffline));
+    }
+    if core.extensions.resolve("translate").is_none() {
+        anyhow::bail!(label(lang, Key::TranslateUnavailable));
+    }
+    let settings = core.settings.snapshot().extensions.translate;
+    if settings.engine == TranslateEngineKind::Ai && !config::load(&core.paths).complete() {
+        anyhow::bail!(label(lang, Key::TranslateNotConfigured));
+    }
+    let (first, second) = languages(&settings, lang);
+    let (first, second) = direction(first, second, target);
+    translate_batched(paragraphs, |text| {
+        let receiver = core
+            .translate
+            .enqueue_raw(text, first.clone(), second.clone());
+        async move {
+            match receiver.await? {
+                TranslateOutcome::Done {
+                    text,
+                    source,
+                    target,
+                    provider,
+                } => Ok(Piece {
+                    text,
+                    source,
+                    target,
+                    provider,
+                }),
+                TranslateOutcome::Failed { message, .. } => anyhow::bail!(message),
+                TranslateOutcome::Skipped => anyhow::bail!("translation skipped"),
+            }
+        }
+    })
+    .await
 }
 
 /// 类型上能不能翻译；长度另算。

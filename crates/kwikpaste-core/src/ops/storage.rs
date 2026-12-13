@@ -351,6 +351,7 @@ async fn switch_storage_location(
         if let Err(error) = remove_old_storage_data(paths, &current) {
             log::warn!("old storage cleanup failed; keeping completed switch: {error:#}");
         }
+        crate::screenshot::context_changed(core);
         core.events.emit(CoreEvent::SettingsUpdated {
             settings: Arc::new(settings),
             delta: SettingsDelta::replaced(),

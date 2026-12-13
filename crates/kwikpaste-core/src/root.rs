@@ -62,6 +62,7 @@ pub(crate) struct CoreInner {
     pub(crate) translate: crate::translate::TranslateService,
     pub(crate) extensions: crate::extensions::ExtensionStore,
     pub(crate) wetype: crate::wetype::WeTypeService,
+    pub(crate) screenshot: crate::screenshot::ScreenshotService,
     /// 来源应用缓存，监听与偏好页共用。
     pub(crate) apps: AppsRegistry,
     /// 局域网同步：已配对设备随 core 读入，网络部分由宿主启用。
@@ -122,6 +123,7 @@ impl Core {
                 ocr: Default::default(),
                 translate: Default::default(),
                 wetype,
+                screenshot: Default::default(),
                 extensions,
                 apps: AppsRegistry::default(),
                 sync: crate::sync::LanSyncService::new(Arc::new(peers)),
@@ -142,6 +144,7 @@ impl Core {
             inner.translate.bind(Arc::downgrade(&inner));
             inner.ocr.startup().await;
             inner.wetype.apply(&inner).await;
+            inner.screenshot.apply(&inner).await;
             if let Err(err) = inner.apps.load_from_db(&inner).await {
                 log::warn!("apps registry: initial DB load failed: {err}");
             }
@@ -166,6 +169,7 @@ impl Core {
         let core = self.clone();
         self.hop(async move {
             core.0.wetype.shutdown().await;
+            core.0.screenshot.shutdown().await;
             core.0.ocr.shutdown().await;
             let _translate = core.0.translate.stop().await;
             crate::sync::shutdown(&core.0).await;
@@ -697,6 +701,7 @@ impl Core {
 
     fn emit_settings(&self, settings: &Settings, delta: SettingsDelta) {
         crate::sync::remote::settings_updated(&self.0);
+        crate::screenshot::context_changed(&self.0);
         self.0.events.emit(CoreEvent::SettingsUpdated {
             settings: Arc::new(settings.clone()),
             delta,

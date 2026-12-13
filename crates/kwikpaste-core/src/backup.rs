@@ -2030,6 +2030,7 @@ fn apply_imported_settings(
         crate::sync::settings_changed(core);
     }
     crate::sync::remote::settings_updated(core);
+    crate::screenshot::context_changed(core);
     core.events.emit(CoreEvent::SettingsUpdated {
         settings: Arc::new(settings),
         delta,
