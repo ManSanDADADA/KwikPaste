@@ -1,10 +1,10 @@
 //! 覆盖层显示期间的低级键盘钩子（`WH_KEYBOARD_LL`），跑在自己的线程上，覆盖层关闭时卸载。
 //!
-//! 覆盖层是模态的：除了 Win 键和按住 Win 时的组合，按键一律吞掉，免得落到下面看不见的应用里；
-//! 覆盖层要处理的键转给 GPUI。吞掉的键松开时一并吞掉；钩子装上之前就按着的键（比如触发截图的
-//! 快捷键）松开时放行，否则系统会以为它一直按着。回调只查表、改原子量、往 channel 里放一个值。
-//!
-//! 被吞的按键不会更新系统的按键状态，所以 Ctrl / Shift / Win 是否按着由钩子自己记。
+//! 覆盖层是模态的：普通按键一律吞掉，免得落到下面看不见的应用里，覆盖层要处理的键转给 GPUI。
+//! 放行的有：修饰键本身（吞掉的话系统组合键就凑不成了）、按住 Win 的组合，以及系统组合
+//! Alt+Tab、Alt+Esc、Ctrl+Esc、Ctrl+Shift+Esc。吞掉的键松开时一并吞掉；钩子装上之前就按着的键
+//! （比如触发截图的快捷键）松开时放行，否则系统会以为它一直按着。
+//! 回调只查表、读按键状态、往 channel 里放一个值。
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +15,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL,
-    VK_LEFT, VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-    VK_UP,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW,
@@ -29,9 +29,6 @@ use super::{Key, arrow_step};
 static SINK: OnceLock<async_channel::Sender<Key>> = OnceLock::new();
 /// 按下时被吞、还没松开的键。
 static SWALLOWED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
-static CONTROL: AtomicBool = AtomicBool::new(false);
-static SHIFT: AtomicBool = AtomicBool::new(false);
-static WIN: AtomicBool = AtomicBool::new(false);
 /// 钩子线程 id。
 static THREAD: Mutex<Option<u32>> = Mutex::new(None);
 
@@ -49,9 +46,6 @@ pub fn start() -> io::Result<()> {
     for key in &SWALLOWED {
         key.store(false, Ordering::SeqCst);
     }
-    CONTROL.store(key_down(VK_CONTROL), Ordering::SeqCst);
-    SHIFT.store(key_down(VK_SHIFT), Ordering::SeqCst);
-    WIN.store(key_down(VK_LWIN) || key_down(VK_RWIN), Ordering::SeqCst);
 
     let (ready, started) = mpsc::sync_channel(1);
     std::thread::Builder::new()
@@ -103,7 +97,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// 处理一个按键，返回是否吞掉。
+/// 处理一个按键，返回是否吞掉。修饰键都放行，所以按住哪些修饰键可以直接读系统的按键状态。
 fn handle(message: u32, vk: u32) -> bool {
     let Some(swallowed) = SWALLOWED.get(vk as usize) else {
         return false;
@@ -111,27 +105,28 @@ fn handle(message: u32, vk: u32) -> bool {
     let vk = VIRTUAL_KEY(vk as u16);
     let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
     match vk {
-        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => CONTROL.store(down, Ordering::SeqCst),
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
-            SHIFT.store(down, Ordering::SeqCst);
             forward(Key::Shift(down));
+            return false;
         }
-        VK_LWIN | VK_RWIN => WIN.store(down, Ordering::SeqCst),
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN
+        | VK_RWIN => return false,
         _ => {}
     }
-
     if !down {
         return swallowed.swap(false, Ordering::SeqCst);
     }
-    if matches!(vk, VK_LWIN | VK_RWIN) || WIN.load(Ordering::SeqCst) {
+
+    let control = key_down(VK_CONTROL);
+    let system = key_down(VK_LWIN)
+        || key_down(VK_RWIN)
+        || (key_down(VK_MENU) && matches!(vk, VK_TAB | VK_ESCAPE))
+        || (control && vk == VK_ESCAPE);
+    if system {
         return false;
     }
     swallowed.store(true, Ordering::SeqCst);
-    if let Some(key) = key_for(
-        vk,
-        CONTROL.load(Ordering::SeqCst),
-        SHIFT.load(Ordering::SeqCst),
-    ) {
+    if let Some(key) = key_for(vk, control, key_down(VK_SHIFT)) {
         forward(key);
     }
     true
