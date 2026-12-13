@@ -91,6 +91,7 @@ pub fn serve(cx: &mut App) {
         return;
     }
 
+    overlay::trim_when_idle(cx);
     cx.spawn(async move |cx| {
         while let Ok(command) = commands.recv().await {
             cx.update(|cx| handle(command, cx));

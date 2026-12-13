@@ -192,9 +192,13 @@ pub fn close(cx: &mut App) {
 /// 会话关完窗口后调用：回到空闲，稍后收缩工作集。
 fn closed(cx: &mut App) {
     cx.default_global::<Overlay>().0 = State::Idle;
+    trim_when_idle(cx);
+}
+
+/// 一秒后仍然空闲就把工作集还给系统（启动后和覆盖层关闭后调用；等窗口销毁、截图和纹理释放）。
+pub fn trim_when_idle(cx: &mut App) {
     #[cfg(target_os = "windows")]
     cx.spawn(async move |cx| {
-        // 等窗口真正销毁、截图和纹理释放之后再收缩。
         cx.background_executor()
             .timer(std::time::Duration::from_secs(1))
             .await;
@@ -204,4 +208,6 @@ fn closed(cx: &mut App) {
         }
     })
     .detach();
+    #[cfg(target_os = "macos")]
+    let _ = cx;
 }
