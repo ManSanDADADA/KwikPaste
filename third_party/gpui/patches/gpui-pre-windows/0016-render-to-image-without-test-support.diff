@@ -1,0 +1,28 @@
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index 6a6b1f5..647ce3b 100644
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -424,7 +424,8 @@ impl DirectXRenderer {
+     /// goes through MetalRenderer; this is the Windows analogue). Draws into
+     /// the existing render target, copies it into a `D3D11_USAGE_STAGING`
+     /// texture, maps it, and converts BGRA to RGBA.
+-    #[cfg(any(test, feature = "test-support"))]
++    // [kwikpaste patch 0016] Not gated on test-support: the screenshot extension reads back the
++    // frame it just drew to export the translated image.
+     pub(crate) fn render_to_image(
+         &mut self,
+         scene: &Scene,
+diff --git a/src/window.rs b/src/window.rs
+index c9b6ba3..20bacb6 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1038,7 +1038,8 @@ impl PlatformWindow for WindowsWindow {
+             .log_err();
+     }
+ 
+-    #[cfg(any(test, feature = "test-support"))]
++    // [kwikpaste patch 0016] Not gated on test-support: the screenshot extension reads back the
++    // frame it just drew to export the translated image.
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+         self.state
+             .renderer

@@ -17,7 +17,8 @@
         "0012-mouse-leave-moves-outside.diff",
         "0013-gpu-recovery-unlock-before-notify.diff",
         "0014-vsync-refresh-ratio-arithmetic.diff",
-        "0015-preserve-composition-on-recovery.diff"
+        "0015-preserve-composition-on-recovery.diff",
+        "0016-render-to-image-without-test-support.diff"
       ],
       "sha256": "f05592a6f9e3e6bb7a9f2a0d4779271cf747a948db1c07b02448de777ffff8f3",
       "version": "0.3.7",
@@ -38,7 +39,8 @@
       "name": "gpui-pre",
       "patches": [
         "0001-image-format-features.diff",
-        "0002-anchored-snap-drawn-bounds.diff"
+        "0002-anchored-snap-drawn-bounds.diff",
+        "0003-render-to-image-without-test-support.diff"
       ],
       "sha256": "0e87a42bb37c7cb4e76dd1ac0ce88851e46e976e0373a47ab3e0757abffee54d",
       "version": "0.3.7",
