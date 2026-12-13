@@ -6382,6 +6382,11 @@ mod tests {
                 "X+Alt",
                 Some("shortcuts.openPreference"),
             ),
+            (
+                "shortcuts.pastePlain",
+                &settings.shortcuts.screenshot_translate.clone(),
+                Some("shortcuts.screenshotTranslate"),
+            ),
             ("shortcuts.openClipboard", "Alt+C", None),
             ("shortcuts.openClipboard", "", None),
             ("shortcuts.pastePlain", "Alt+Control+1", None),
