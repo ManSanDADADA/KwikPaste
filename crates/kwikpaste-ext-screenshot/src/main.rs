@@ -3,6 +3,7 @@
 //!
 //! 自测：`--selftest-screenshot <png>` 加环境变量 `KWIKPASTE_SELFTEST=1`，不接主程序，用图片代替截屏。
 
+mod annotate;
 mod capture;
 mod geometry;
 mod host;
