@@ -7,7 +7,6 @@ use crate::host;
 /// 底部提示条的一项：（按键，说明），按键用正文色。
 pub type Hint = (&'static str, &'static str);
 
-#[allow(dead_code)]
 pub struct Strings {
     pub pin: &'static str,
     pub save: &'static str,
