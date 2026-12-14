@@ -187,6 +187,8 @@ pub struct Frames {
     grabber: platform::Grabber,
     width: usize,
     height: usize,
+    /// 屏幕像素每逻辑像素。
+    scale: f32,
     stitcher: Option<Stitcher>,
     /// 上一次截到的帧，和它有没有拼过（或当了第一帧）。
     previous: Option<Vec<u8>>,
@@ -218,6 +220,7 @@ impl Frames {
             grabber,
             width,
             height,
+            scale,
             stitcher: None,
             previous: None,
             used: false,
@@ -256,7 +259,7 @@ impl Frames {
         let (started, outcome) = match self.stitcher.as_mut() {
             Some(stitcher) => (false, Some(stitcher.push(&frame))),
             None => {
-                self.stitcher = Stitcher::new(self.width, self.height, frame);
+                self.stitcher = Stitcher::new(self.width, self.height, frame, self.scale);
                 if self.stitcher.is_none() {
                     log::error!("a {}×{} frame has the wrong size", self.width, self.height);
                 }

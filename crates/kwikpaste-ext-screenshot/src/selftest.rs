@@ -466,7 +466,8 @@ fn stitch(monitor: &Monitor) {
             .map(<[u8]>::to_vec)
     };
     let started = Instant::now();
-    let Some(mut stitcher) = frame(0).and_then(|first| Stitcher::new(width, frame_height, first))
+    let Some(mut stitcher) =
+        frame(0).and_then(|first| Stitcher::new(width, frame_height, first, 1.))
     else {
         log::error!("selftest: the image is too small to stitch");
         return;
