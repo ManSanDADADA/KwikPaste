@@ -1,4 +1,5 @@
-//! 一块屏的覆盖窗口：定格的截图、文字层或译文、遮罩、选区、手柄、状态条、放大镜、提示条和工具条。
+//! 一块屏的覆盖窗口：定格的截图、标注和文字输入框、文字层或译文、遮罩、选区、手柄、状态条、放大镜、
+//! 提示条、工具条和样式条。
 //!
 //! 截图按 1 像素对 1 物理像素铺满窗口；会话里的坐标都是这块屏的截图像素，
 //! 显示时除以 `k`（像素 / 逻辑像素）。
@@ -18,12 +19,13 @@ use gpui::{
 };
 use kwikpaste_ui::theme::{self, TextSize, radius, space};
 use kwikpaste_ui::{
-    Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, TooltipExt as _, wrap_rows,
+    Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, TextArea, TooltipExt as _,
+    wrap_rows,
 };
 
 use super::session::{Action, Drag, Press, Restyle, Session, Stage, Status, View};
 use crate::annotate::model::{self, Color, Filter, Grip, Level, Shape};
-use crate::annotate::paint::{self, ui_font};
+use crate::annotate::paint::{self, TEXT_LINE_HEIGHT, ui_font};
 use crate::annotate::pixels;
 use crate::annotate::tools::{Tool, Variant};
 use crate::capture::Monitor;
@@ -75,6 +77,8 @@ pub struct OverlayView {
     patches: Option<(u64, Vec<Patch>)>,
     /// 马赛克、模糊的结果图和它盖住的范围（区域在屏内的部分）。
     filters: Vec<(FilterKey, (Rect, Arc<RenderImage>))>,
+    /// 上次看到会话时正在输入文字。
+    typing: bool,
 }
 
 impl OverlayView {
@@ -86,7 +90,16 @@ impl OverlayView {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&session, window, |this, session, window, cx| {
+            // 输入结束时输入框连同焦点一起没了：焦点回到覆盖层，macOS 的按键才进得来。
+            let typing = session.read(cx).editing.is_some();
+            if this.typing && !typing {
+                window.focus(&this.focus, cx);
+            }
+            this.typing = typing;
+            cx.notify();
+        })
+        .detach();
         Self {
             session,
             monitor,
@@ -95,6 +108,7 @@ impl OverlayView {
             card: Rc::default(),
             patches: None,
             filters: Vec::new(),
+            typing: false,
         }
     }
 
@@ -132,6 +146,75 @@ impl OverlayView {
             cx.drop_image(image, Some(window));
         }
     }
+
+    /// 量出文字标注的宽高，和记着的不一样就写回（命中和选中框用，不算一步撤销）。
+    /// 正在输入的那个不量。
+    fn measure_texts(&self, window: &Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        if session
+            .selection
+            .is_none_or(|selection| selection.monitor != self.monitor)
+        {
+            return;
+        }
+        let Some(screen) = session.monitors.get(self.monitor) else {
+            return;
+        };
+        let k = scale(screen, window);
+        let editing = session.editing.as_ref().map(|edit| edit.id);
+        let measured: Vec<(u64, (i32, i32))> = session
+            .annotations
+            .items()
+            .iter()
+            .filter(|annotation| Some(annotation.id) != editing)
+            .filter_map(|annotation| {
+                let Shape::Text { text, extent, .. } = &annotation.shape else {
+                    return None;
+                };
+                let (width, height) = text_size(text, annotation.style.level.font(), window);
+                let next = ((width * k).ceil() as i32, (height * k).ceil() as i32);
+                (next != *extent).then_some((annotation.id, next))
+            })
+            .collect();
+        if measured.is_empty() {
+            return;
+        }
+        self.session.update(cx, |session, _| {
+            for (id, next) in measured {
+                session.annotations.update(id, |annotation| {
+                    if let Shape::Text { extent, .. } = &mut annotation.shape {
+                        *extent = next;
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// 这块屏的截图像素 / 窗口的逻辑像素。
+fn scale(screen: &Monitor, window: &Window) -> f32 {
+    screen.width as f32 / f32::from(window.viewport_size().width).max(1.)
+}
+
+/// 文字标注画出来的宽高（逻辑像素）：最宽一行的宽，行数乘行高，同 [`paint::element`] 的排法。
+fn text_size(text: &str, font_size: f32, window: &Window) -> (f32, f32) {
+    let width = text
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let run = TextRun {
+                len: line.len(),
+                font: ui_font(),
+                ..TextRun::default()
+            };
+            let layout = window
+                .text_system()
+                .layout_line(line, px(font_size), &[run], None);
+            layout.width.as_f32()
+        })
+        .fold(0., f32::max);
+    let lines = text.split('\n').count();
+    (width, lines as f32 * font_size * TEXT_LINE_HEIGHT)
 }
 
 /// 区域在屏内的部分打上马赛克或模糊，做成图片。
@@ -156,12 +239,13 @@ fn filter_image(
 impl Render for OverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_filters(window, cx);
+        self.measure_texts(window, cx);
         let viewport = window.viewport_size();
         let session = self.session.read(cx);
         let Some(screen) = session.monitors.get(self.monitor) else {
             return div().into_any_element();
         };
-        let k = screen.width as f32 / f32::from(viewport.width).max(1.);
+        let k = scale(screen, window);
         let image = screen.image.clone();
         let selection = session
             .selection
@@ -184,8 +268,9 @@ impl Render for OverlayView {
             .filter(|_| shot && !session.annotations.is_empty())
             .map(|rect| self.annotation_layer(session, rect, k));
         let selected_marks = selection
-            .filter(|_| shot)
+            .filter(|_| shot && session.editing.is_none())
             .map(|_| selected_marks(session, k, cx));
+        let text_input = selection.and_then(|_| text_input(session, k, window, cx));
 
         let text_marks = selection
             .and(session.text_layer())
@@ -318,10 +403,20 @@ impl Render for OverlayView {
             .track_focus(&self.focus)
             .cursor(cursor_style)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if let Some(key) = key(event) {
-                    cx.stop_propagation();
-                    this.session.update(cx, |session, cx| session.key(key, cx));
+                let Some(key) = key(event) else {
+                    return;
+                };
+                // 正在输入时按键都归输入框（不当工具快捷键），只有 `Esc` 结束输入。
+                if this.session.read(cx).editing.is_some() {
+                    if key == Key::Escape {
+                        cx.stop_propagation();
+                        this.session
+                            .update(cx, |session, cx| session.end_typing(cx));
+                    }
+                    return;
                 }
+                cx.stop_propagation();
+                this.session.update(cx, |session, cx| session.key(key, cx));
             }))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 let key = Key::Shift(event.modifiers.shift);
@@ -329,11 +424,11 @@ impl Render for OverlayView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     let at = to_pixels(event.position);
                     let clicks = event.click_count;
                     this.session.update(cx, |session, cx| {
-                        session.press(monitor, at, clicks, k, cx);
+                        session.press(monitor, at, clicks, k, window, cx);
                     });
                 }),
             )
@@ -351,6 +446,7 @@ impl Render for OverlayView {
                     .object_fit(ObjectFit::Fill),
             )
             .children(annotations)
+            .children(text_input)
             .children(text_marks)
             .children(patches.into_iter().flatten())
             .children(mask(hole, viewport, cx))
@@ -649,13 +745,14 @@ impl OverlayView {
             .into_any_element()
     }
 
-    /// 标注层：放在选区位置、裁掉选区外的部分，标注按先后叠放。
+    /// 标注层：放在选区位置、裁掉选区外的部分，标注按先后叠放。正在输入的文字由输入框显示。
     fn annotation_layer(&self, session: &Session, rect: Rect, k: f32) -> AnyElement {
         let bounds = logical(rect, k);
         let origin = Point {
             x: rect.left,
             y: rect.top,
         };
+        let editing = session.editing.as_ref().map(|edit| edit.id);
         div()
             .absolute()
             .left(bounds.left())
@@ -663,14 +760,21 @@ impl OverlayView {
             .w(bounds.size.width)
             .h(bounds.size.height)
             .overflow_hidden()
-            .children(session.annotations.items().iter().map(|annotation| {
-                let patch = self
-                    .filters
+            .children(
+                session
+                    .annotations
+                    .items()
                     .iter()
-                    .find(|((id, ..), _)| *id == annotation.id)
-                    .map(|(_, patch)| patch.clone());
-                paint::element(annotation, origin, k, patch)
-            }))
+                    .filter(|annotation| Some(annotation.id) != editing)
+                    .map(|annotation| {
+                        let patch = self
+                            .filters
+                            .iter()
+                            .find(|((id, ..), _)| *id == annotation.id)
+                            .map(|(_, patch)| patch.clone());
+                        paint::element(annotation, origin, k, patch)
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1225,6 +1329,31 @@ fn selected_marks(session: &Session, k: f32, cx: &App) -> Vec<AnyElement> {
             .map(|(_, at)| handle_mark(at, GRIP_SIZE, k, cx)),
     )
     .collect()
+}
+
+/// 正在输入的文字：输入框放在文字的位置，字体、字号、颜色和画出来的一样，宽度随内容。
+fn text_input(session: &Session, k: f32, window: &Window, cx: &App) -> Option<AnyElement> {
+    let edit = session.editing.as_ref()?;
+    let annotation = session.annotations.get(edit.id)?;
+    let Shape::Text { at, .. } = &annotation.shape else {
+        return None;
+    };
+    let font_size = annotation.style.level.font();
+    let (width, _) = text_size(&edit.input.value(cx), font_size, window);
+    let inset = TextArea::BARE_INSET;
+    Some(
+        div()
+            .absolute()
+            .left(px(at.x as f32 / k) - inset)
+            .top(px(at.y as f32 / k))
+            // 多留一个字宽给光标和输入框的右边距，不然输入框会横向滚动。
+            .w(px(width + font_size) + inset * 2.)
+            .font(ui_font())
+            .text_color(paint::color(annotation.style.color))
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(TextArea::new(&edit.input).bare(px(font_size), px(font_size * TEXT_LINE_HEIGHT)))
+            .into_any_element(),
+    )
 }
 
 /// 选区（或悬停的窗口）外压暗；没有时整屏压暗。

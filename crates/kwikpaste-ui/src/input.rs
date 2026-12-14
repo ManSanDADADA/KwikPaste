@@ -5,8 +5,8 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EntityInputHandler as _, FocusHandle,
-    Focusable as _, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    Focusable as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, SharedString,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     FocusableExt as _, Sizable as _,
@@ -369,6 +369,18 @@ impl TextAreaInput {
         Self { state }
     }
 
+    /// 不折行、从一行起随行数增高的文本框，配 [`TextArea::bare`] 把字直接写在画面上。
+    pub fn unwrapped(window: &mut Window, cx: &mut App) -> Self {
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .context_menu(false)
+                .soft_wrap(false)
+                .auto_grow(1, usize::MAX)
+        });
+
+        Self { state }
+    }
+
     /// 多行文本变化时通知拥有者；返回的订阅需要长期保存。
     pub fn on_change<V: 'static>(
         &self,
@@ -415,19 +427,31 @@ impl TextAreaInput {
 pub struct TextArea {
     input: TextAreaInput,
     fill: bool,
+    /// [`Self::bare`] 的字号和行高。
+    bare: Option<(Pixels, Pixels)>,
 }
 
 impl TextArea {
+    /// [`Self::bare`] 的文字离框左边的距离（最小尺寸输入框的左右内边距）；上下没有内边距。
+    pub const BARE_INSET: Pixels = px(4.);
+
     pub fn new(input: &TextAreaInput) -> Self {
         Self {
             input: input.clone(),
             fill: false,
+            bare: None,
         }
     }
 
     /// 高度撑满父元素（[`TextAreaInput::filling`] 的文本框）。
     pub fn fill(mut self) -> Self {
         self.fill = true;
+        self
+    }
+
+    /// 没有底色和边框，按给的字号和行高排字，字体和颜色继承父元素：输入的字和画在画面上的一样。
+    pub fn bare(mut self, text_size: Pixels, line_height: Pixels) -> Self {
+        self.bare = Some((text_size, line_height));
         self
     }
 }
@@ -437,5 +461,11 @@ impl RenderOnce for TextArea {
         KitTextarea::new(&self.input.state)
             .w_full()
             .when(self.fill, |area| area.h(gpui::relative(1.)))
+            .when_some(self.bare, |area, (text_size, line_height)| {
+                area.appearance(false)
+                    .xsmall()
+                    .text_size(text_size)
+                    .line_height(line_height)
+            })
     }
 }

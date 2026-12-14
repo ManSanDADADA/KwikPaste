@@ -178,12 +178,17 @@ fn open(path: &Path, started: Instant, cx: &mut App) -> Option<Entity<Session>> 
         x: bounds.width() * 3 / 4,
         y: bounds.height() * 3 / 5,
     };
-    let selected = session.update(cx, |session, cx| {
-        session.press(0, from, 1, 1., cx);
-        session.moved(0, to, false, cx);
-        session.released(to, cx);
-        session.selection
-    });
+    let selected = handle
+        .update(cx, |_, window, cx| {
+            session.update(cx, |session, cx| {
+                session.press(0, from, 1, 1., window, cx);
+                session.moved(0, to, false, cx);
+                session.released(to, cx);
+                session.selection
+            })
+        })
+        .ok()
+        .flatten();
     log::info!("selftest: selected {selected:?}");
 
     let crop_started = Instant::now();
@@ -228,7 +233,7 @@ async fn annotate(session: &Entity<Session>, cx: &mut AsyncApp) {
     session.update(cx, |session, cx| session.run(Action::Copy, cx));
 }
 
-/// 选区分成 4 × 2 格，每格一种标注。
+/// 选区分成 4 × 2 格，每格一种标注；文字写在第一格的矩形里。
 fn samples(rect: Rect) -> Vec<(Shape, Color)> {
     let (width, height) = (rect.width() / 4, rect.height() / 2);
     let cell = |index: i32| {
@@ -311,6 +316,14 @@ fn samples(rect: Rect) -> Vec<(Shape, Color)> {
                 filter: Filter::Blur,
             },
             Color::Red,
+        ),
+        (
+            Shape::Text {
+                at: corner(cell(0), false, false),
+                text: "自测文字\n第二行".into(),
+                extent: (0, 0),
+            },
+            Color::Black,
         ),
     ]
 }

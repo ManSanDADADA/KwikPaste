@@ -1,5 +1,5 @@
-//! 覆盖层会话：所有屏的截图、窗口列表、选区、拖动、视图、识别和翻译结果、状态条。
-//! 各屏的窗口都观察它。
+//! 覆盖层会话：所有屏的截图、窗口列表、选区、拖动、视图、标注和正在输入的文字、识别和翻译结果、
+//! 状态条。各屏的窗口都观察它。
 //!
 //! 选区只在一块屏里（起点所在的屏），坐标是这块屏的截图像素。识别、翻译结果属于当前选区，
 //! 选区一变就作废，按当前视图重新来。
@@ -7,17 +7,19 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, Context, Global, SharedString};
+use gpui::{AnyWindowHandle, App, Context, Global, SharedString, Window};
 use image::{RgbImage, RgbaImage, buffer::ConvertBuffer as _, imageops};
 use kwikpaste_ext_protocol::{
     ScreenshotContent, ScreenshotEvent, ScreenshotMode, ScreenshotReply, TextLine,
     TranslateAvailability,
 };
+use kwikpaste_ui::TextAreaInput;
 
 use super::view;
 use crate::annotate::model::{self, Annotations, Color, Grip, Level, Shape};
 use crate::annotate::tools::{Remembered, Tool, Variant};
 use crate::capture::{self, Capture, Monitor};
+use crate::editing::{self, Typing};
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::host;
 use crate::keys::Key;
@@ -244,6 +246,13 @@ pub enum Drag {
     Erase { k: f32 },
 }
 
+/// 正在输入的文字标注：它的 id 和输入框。输入期间标注本身不画，由输入框显示。
+pub struct TextEdit {
+    pub id: u64,
+    pub input: TextAreaInput,
+    typing: Typing,
+}
+
 pub struct Session {
     pub monitors: Vec<Monitor>,
     /// 截屏那一刻的顶层窗口（屏幕坐标），按 Z 序从上到下。
@@ -274,6 +283,7 @@ pub struct Session {
     pub tool: Tool,
     /// 打开时从 [`RememberedTools`] 拷进来，改样式时写回去。
     tools: Remembered,
+    pub editing: Option<TextEdit>,
     /// 选区每变一次加一：旧选区的识别、翻译回复到了也不用。
     generation: u64,
     /// 每发一次翻译加一：换目标语言后旧的回复不用。
@@ -320,6 +330,7 @@ impl Session {
                 .try_global::<RememberedTools>()
                 .map(|tools| tools.0.clone())
                 .unwrap_or_default(),
+            editing: None,
             generation: 0,
             translations: 0,
             handles: Vec::new(),
@@ -423,16 +434,22 @@ impl Session {
         }
     }
 
-    /// 左键按下；`clicks` 是连击次数（截图视图双击复制，文字视图双击选一行）。
+    /// 左键按下；`clicks` 是连击次数（截图视图双击复制或重新编辑文字，文字视图双击选一行）。
+    /// 正在输入时按在输入框外只结束输入。
     pub fn press(
         &mut self,
         monitor: usize,
         at: Point,
         clicks: usize,
         k: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.cursor = Some(Cursor { monitor, at });
+        if self.editing.is_some() {
+            self.end_typing(cx);
+            return;
+        }
         match self.route(monitor, at, k) {
             Press::Handle(handle) => {
                 if let Some(selection) = self.selection {
@@ -454,6 +471,15 @@ impl Session {
                     });
                 }
             }
+            Press::Move(id)
+                if clicks >= 2
+                    && self
+                        .annotations
+                        .get(id)
+                        .is_some_and(|item| matches!(item.shape, Shape::Text { .. })) =>
+            {
+                self.start_typing(Some(id), at, window, cx);
+            }
             Press::Move(id) => {
                 self.annotations.selected = Some(id);
                 if let Some(start) = self.annotations.get(id).map(|item| item.shape.clone()) {
@@ -470,7 +496,7 @@ impl Session {
                 self.annotations.erase_at(at, k);
                 self.drag = Some(Drag::Erase { k });
             }
-            Press::Draw => self.draw(at),
+            Press::Draw => self.draw(at, window, cx),
             Press::Inside => match self.view {
                 View::Shot => {
                     self.annotations.selected = None;
@@ -490,26 +516,86 @@ impl Session {
         cx.notify();
     }
 
-    /// 用当前工具在 `at` 开始画：序号直接放下，其余加上初始形状再跟着拖动。
-    fn draw(&mut self, at: Point) {
+    /// 用当前工具在 `at` 开始画：文字放下输入框，序号直接放下，其余加上初始形状再跟着拖动。
+    fn draw(&mut self, at: Point, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tool == Tool::Text {
+            self.start_typing(None, at, window, cx);
+            return;
+        }
         let number = self.annotations.next_number();
         let Some(shape) = self.tools.shape(self.tool, at, at, self.shift, number) else {
             return;
         };
-        let style = self.tools.style(self.tool);
-        match self.tool {
-            Tool::Text => {}
-            Tool::Number => {
-                self.annotations.begin();
-                self.annotations.add(shape, style);
-                self.annotations.end();
-            }
-            _ => {
-                self.annotations.begin();
-                let id = self.annotations.add(shape, style);
-                self.drag = Some(Drag::Draw { id, from: at });
-            }
+        self.annotations.begin();
+        let id = self.annotations.add(shape, self.tools.style(self.tool));
+        if self.tool == Tool::Number {
+            self.annotations.end();
+        } else {
+            self.drag = Some(Drag::Draw { id, from: at });
         }
+    }
+
+    /// 在文字标注 `id` 上打字，`id` 为 `None` 时在 `at` 放一个新的。覆盖窗口先拿键盘，拿不到就不放
+    /// 输入框，状态条说明。整个输入算一步撤销，到 [`Self::end_typing`] 为止。
+    fn start_typing(
+        &mut self,
+        id: Option<u64>,
+        at: Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typing = match editing::begin(window) {
+            Ok(typing) => typing,
+            Err(err) => {
+                log::warn!("the overlay could not take the keyboard for typing: {err}");
+                self.status = Status::Failed(strings(cx).cannot_type.into());
+                return;
+            }
+        };
+        let input = TextAreaInput::unwrapped(window, cx);
+        self.annotations.begin();
+        let id = match id {
+            Some(id) => {
+                if let Some(Shape::Text { text, .. }) = self.annotations.get(id).map(|a| &a.shape) {
+                    input.set_value(text.clone(), window, cx);
+                }
+                self.annotations.selected = Some(id);
+                id
+            }
+            None => {
+                let shape = Shape::Text {
+                    at,
+                    text: String::new(),
+                    extent: (0, 0),
+                };
+                self.annotations.add(shape, self.tools.style(Tool::Text))
+            }
+        };
+        input.focus(window, cx);
+        // 覆盖层自己的“按下即聚焦”排在这次按下之后，不让它把焦点抢回去。
+        window.prevent_default();
+        self.editing = Some(TextEdit { id, input, typing });
+    }
+
+    /// 结束输入（点输入框外、`Esc`、换工具、执行动作、关闭前）：没写字就删掉这个标注，否则写回文字，
+    /// 键盘和前台还回去。文字的宽高由界面量出后写进 `extent`。
+    pub fn end_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing.take() else {
+            return;
+        };
+        let text = edit.input.value(cx).to_string();
+        if text.trim().is_empty() {
+            self.annotations.remove(edit.id);
+        } else {
+            self.annotations.update(edit.id, |annotation| {
+                if let Shape::Text { text: written, .. } = &mut annotation.shape {
+                    *written = text;
+                }
+            });
+        }
+        self.annotations.end();
+        edit.typing.end();
+        cx.notify();
     }
 
     /// 选区外按下、右键时能不能丢掉选区重新框选：有标注时不能，免得误丢。
@@ -523,11 +609,12 @@ impl Session {
         self.select(None);
     }
 
-    /// 换工具（工具条、数字键、右键），同时取消选中标注。拖动中不换。
+    /// 换工具（工具条、数字键、右键），同时结束输入、取消选中标注。拖动中不换。
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.drag.is_some() {
             return;
         }
+        self.end_typing(cx);
         self.tool = tool;
         self.annotations.selected = None;
         cx.notify();
@@ -547,7 +634,8 @@ impl Session {
         }
     }
 
-    /// 改样式条：作用于选中的标注（算一步撤销），并记成这种工具下次的变体和样式。
+    /// 改样式条：作用于选中的标注（算一步撤销；正在输入时并进输入那一步），并记成这种工具下次的
+    /// 变体和样式。
     pub fn restyle(&mut self, change: Restyle, cx: &mut Context<Self>) {
         let Some((tool, mut tools)) = self.styled() else {
             return;
@@ -562,18 +650,21 @@ impl Session {
             self.annotations.begin();
             self.annotations
                 .update(id, |annotation| tools.apply(annotation));
-            self.annotations.end();
+            if self.editing.is_none() {
+                self.annotations.end();
+            }
         }
         cx.set_global(RememberedTools(tools.clone()));
         self.tools = tools;
         cx.notify();
     }
 
-    /// 撤销、重做；拖动中不做。
+    /// 撤销、重做（先结束输入）；拖动中不做。
     pub fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
         if self.drag.is_some() {
             return;
         }
+        self.end_typing(cx);
         let changed = if redo {
             self.annotations.redo()
         } else {
@@ -724,8 +815,13 @@ impl Session {
         cx.notify();
     }
 
-    /// 右键：截图视图里拿着标注工具时先放下工具；否则有选区时取消选区回到框选，没有时退出。
+    /// 右键：正在输入时只结束输入；截图视图里拿着标注工具时先放下工具；否则有选区时取消选区回到
+    /// 框选，没有时退出。
     pub fn right_click(&mut self, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.end_typing(cx);
+            return;
+        }
         if self.view == View::Shot && self.tool != Tool::Select && self.selection.is_some() {
             self.set_tool(Tool::Select, cx);
             return;
@@ -1163,7 +1259,9 @@ impl Session {
         }
     }
 
+    /// 执行工具条操作，先结束输入（写好的字要进导出的图）。
     pub fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.end_typing(cx);
         if !self.enabled(action, cx) {
             return;
         }
@@ -1388,8 +1486,10 @@ impl Session {
         .detach();
     }
 
-    /// 卸下键盘钩子，关掉所有覆盖窗口。窗口在当前事件处理完之后再关（关闭可能正发生在某个窗口的回调里）。
+    /// 结束输入（把前台还回去），卸下键盘钩子，关掉所有覆盖窗口。窗口在当前事件处理完之后再关
+    /// （关闭可能正发生在某个窗口的回调里）。
     fn close_windows(&mut self, cx: &mut Context<Self>) {
+        self.end_typing(cx);
         self.closed = true;
         #[cfg(target_os = "windows")]
         crate::keys::windows::stop();

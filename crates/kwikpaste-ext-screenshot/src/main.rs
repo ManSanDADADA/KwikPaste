@@ -5,6 +5,7 @@
 
 mod annotate;
 mod capture;
+mod editing;
 mod geometry;
 mod host;
 mod keys;
