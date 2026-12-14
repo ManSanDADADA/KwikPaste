@@ -66,7 +66,7 @@ fn engine_options() -> Vec<SelectOption> {
     )
 }
 
-/// 截图翻译页只读显示的当前翻译设置：两种语言和引擎。
+/// 截图页只读显示的当前翻译设置：两种语言和引擎。
 pub(super) fn summary(settings: &Settings) -> SharedString {
     let options = &settings.extensions.translate;
     let (first, second) = translate::languages(options, settings.appearance.language);

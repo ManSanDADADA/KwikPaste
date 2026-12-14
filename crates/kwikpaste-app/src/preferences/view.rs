@@ -6038,6 +6038,7 @@ pub(crate) fn shortcut_conflicts_with_settings(
             "shortcuts.openClipboard"
                 | "shortcuts.openPreference"
                 | "shortcuts.pastePlain"
+                | "shortcuts.screenshot"
                 | "shortcuts.screenshotOcr"
                 | "shortcuts.screenshotTranslate"
                 | "shortcuts.quickPaste"
@@ -6058,6 +6059,10 @@ pub(crate) fn shortcut_conflicts_with_settings(
         (
             "shortcuts.pastePlain",
             settings.shortcuts.paste_plain.as_str(),
+        ),
+        (
+            "shortcuts.screenshot",
+            settings.shortcuts.screenshot.as_str(),
         ),
         (
             "shortcuts.screenshotOcr",
@@ -6142,6 +6147,7 @@ pub(super) fn shortcut_path(id: &str) -> Option<&'static str> {
         "shortcuts.openClipboard" => Some("shortcuts.openClipboard"),
         "shortcuts.openPreference" => Some("shortcuts.openPreference"),
         "shortcuts.pastePlain" => Some("shortcuts.pastePlain"),
+        "shortcuts.screenshot" => Some("shortcuts.screenshot"),
         "shortcuts.screenshotOcr" => Some("shortcuts.screenshotOcr"),
         "shortcuts.screenshotTranslate" => Some("shortcuts.screenshotTranslate"),
         _ => None,
@@ -6240,6 +6246,7 @@ fn shortcut_setting_problem(
         "shortcuts.openClipboard" => &settings.shortcuts.open_clipboard,
         "shortcuts.openPreference" => &settings.shortcuts.open_preference,
         "shortcuts.pastePlain" => &settings.shortcuts.paste_plain,
+        "shortcuts.screenshot" => &settings.shortcuts.screenshot,
         "shortcuts.screenshotOcr" => &settings.shortcuts.screenshot_ocr,
         "shortcuts.screenshotTranslate" => &settings.shortcuts.screenshot_translate,
         "shortcuts.quickPasteModifiers" => {
@@ -6386,6 +6393,11 @@ mod tests {
                 "shortcuts.pastePlain",
                 &settings.shortcuts.screenshot_translate.clone(),
                 Some("shortcuts.screenshotTranslate"),
+            ),
+            (
+                "shortcuts.pastePlain",
+                &settings.shortcuts.screenshot.clone(),
+                Some("shortcuts.screenshot"),
             ),
             ("shortcuts.openClipboard", "Alt+C", None),
             ("shortcuts.openClipboard", "", None),

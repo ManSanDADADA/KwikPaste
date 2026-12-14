@@ -37,6 +37,7 @@ pub enum Mode {
 impl From<ScreenshotMode> for Mode {
     fn from(mode: ScreenshotMode) -> Self {
         match mode {
+            ScreenshotMode::Capture => Mode::Image,
             ScreenshotMode::Ocr => Mode::Text,
             ScreenshotMode::Translate => Mode::Translate,
         }

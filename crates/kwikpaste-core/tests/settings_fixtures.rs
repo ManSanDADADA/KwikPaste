@@ -250,6 +250,7 @@ fn customized_settings_round_trip_exactly() {
         "screenshot":{"storeHistory":false}
     });
     let shortcuts = kwikpaste_core::settings::Shortcuts::default();
+    expected["shortcuts"]["screenshot"] = Value::from(shortcuts.screenshot);
     expected["shortcuts"]["screenshotOcr"] = Value::from(shortcuts.screenshot_ocr);
     expected["shortcuts"]["screenshotTranslate"] = Value::from(shortcuts.screenshot_translate);
     // 旧文件中的更新选项已移除，读取时忽略，保存时不再写出。

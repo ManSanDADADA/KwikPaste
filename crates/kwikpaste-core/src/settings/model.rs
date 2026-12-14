@@ -182,7 +182,8 @@ pub struct Shortcuts {
     pub pause_app_ids: Vec<String>,
     /// 全局：修饰键 + 数字直接粘贴历史记录，不唤起剪贴板窗口。默认关闭。
     pub quick_paste: QuickPaste,
-    /// 全局：截图识字、截图翻译。只在截图扩展装好并启用时注册；空字符串表示停用。
+    /// 全局：截图、截图识字、截图翻译。只在截图扩展装好并启用时注册；空字符串表示停用。
+    pub screenshot: String,
     pub screenshot_ocr: String,
     pub screenshot_translate: String,
 }
@@ -208,6 +209,12 @@ impl Default for Shortcuts {
             pause_app_ids: Vec::new(),
             quick_paste: QuickPaste::default(),
             // 同 open_clipboard：macOS 不用只带 ⌥ 的组合。
+            screenshot: if cfg!(target_os = "macos") {
+                "Control+Alt+A"
+            } else {
+                "Alt+A"
+            }
+            .into(),
             screenshot_ocr: if cfg!(target_os = "macos") {
                 "Control+Alt+O"
             } else {

@@ -56,7 +56,7 @@ pub(super) fn ocr_installed(cx: &App) -> bool {
     installed("ocr", cx)
 }
 
-/// 截图翻译已安装且启用：快捷键和它的设置行才出现。
+/// 截图扩展已安装且启用：快捷键和它的设置行才出现。
 pub(super) fn screenshot_enabled(cx: &App) -> bool {
     statuses(cx).iter().any(|status| {
         status.id == "screenshot"
@@ -119,7 +119,7 @@ impl Preferences {
             );
             return;
         };
-        // 截图翻译靠图片文字识别识别文字：没装就问一声，确认后一起装。
+        // 截图扩展靠图片文字识别识别文字：没装就问一声，确认后一起装。
         let with_ocr =
             matches!(action, Action::Install) && id == "screenshot" && !ocr_installed(cx);
         // 卸载都要确认；微信输入法同步和翻译在安装前先说明它们用的是非官方接口。
@@ -469,7 +469,7 @@ pub(super) fn status_text(status: &ExtensionStatus) -> Option<SharedString> {
         .then(|| i18n::t("preferences:extensions.unavailable"))
 }
 
-/// 截图翻译用 ScreenCaptureKit，macOS 12.3 起才有。
+/// 截图扩展用 ScreenCaptureKit，macOS 12.3 起才有。
 fn needs_newer_macos(id: &str) -> bool {
     id == "screenshot" && kwikpaste_updater::macos_older_than((12, 3))
 }

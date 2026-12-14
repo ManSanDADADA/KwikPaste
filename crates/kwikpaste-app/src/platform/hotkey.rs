@@ -76,6 +76,7 @@ struct Hotkeys {
     toggle: Option<HotKey>,
     preference: Option<HotKey>,
     paste_plain: Option<HotKey>,
+    screenshot: Option<HotKey>,
     screenshot_ocr: Option<HotKey>,
     screenshot_translate: Option<HotKey>,
     quick_paste: Vec<HotKey>,
@@ -89,6 +90,7 @@ pub struct RegistrationStatus {
     pub open_clipboard_failed: bool,
     pub open_preference_failed: bool,
     pub paste_plain_failed: bool,
+    pub screenshot_failed: bool,
     pub screenshot_ocr_failed: bool,
     pub screenshot_translate_failed: bool,
     /// 未注册成功的快速粘贴组合，始终按 1–9、0 排序；暂停或录制时清空。
@@ -194,6 +196,7 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
         toggle: None,
         preference: None,
         paste_plain: None,
+        screenshot: None,
         screenshot_ocr: None,
         screenshot_translate: None,
         quick_paste: Vec::new(),
@@ -220,6 +223,7 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
     let quick_paste = wanted_quick_paste(shortcuts);
     let installed =
         core_host::core(cx).is_some_and(|core| core.resolve_extension("screenshot").is_some());
+    let screenshot = wanted_screenshot(&shortcuts.screenshot, installed);
     let screenshot_ocr = wanted_screenshot(&shortcuts.screenshot_ocr, installed);
     let screenshot_translate = wanted_screenshot(&shortcuts.screenshot_translate, installed);
 
@@ -263,6 +267,16 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
             }
         }
 
+        if hotkeys.screenshot != screenshot {
+            if let Some(previous) = hotkeys.screenshot.take() {
+                hotkeys.unregister(previous);
+            }
+            if let Some(hotkey) = screenshot
+                && hotkeys.register(hotkey, Action::Screenshot(ScreenshotMode::Capture))
+            {
+                hotkeys.screenshot = Some(hotkey);
+            }
+        }
         if hotkeys.screenshot_ocr != screenshot_ocr {
             if let Some(previous) = hotkeys.screenshot_ocr.take() {
                 hotkeys.unregister(previous);
@@ -311,6 +325,7 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
             open_clipboard_failed: toggle.is_some() && hotkeys.toggle != toggle,
             open_preference_failed: preference.is_some() && hotkeys.preference != preference,
             paste_plain_failed: paste_plain.is_some() && hotkeys.paste_plain != paste_plain,
+            screenshot_failed: screenshot.is_some() && hotkeys.screenshot != screenshot,
             screenshot_ocr_failed: screenshot_ocr.is_some()
                 && hotkeys.screenshot_ocr != screenshot_ocr,
             screenshot_translate_failed: screenshot_translate.is_some()
@@ -409,6 +424,7 @@ fn clear_registered(cx: &mut App) {
             .into_iter()
             .chain(hotkeys.preference.take())
             .chain(hotkeys.paste_plain.take())
+            .chain(hotkeys.screenshot.take())
             .chain(hotkeys.screenshot_ocr.take())
             .chain(hotkeys.screenshot_translate.take())
             .chain(hotkeys.quick_paste.drain(..))
@@ -518,6 +534,7 @@ pub fn registration_failed(id: &str, cx: &App) -> bool {
         "shortcuts.openClipboard" => status.open_clipboard_failed,
         "shortcuts.openPreference" => status.open_preference_failed,
         "shortcuts.pastePlain" => status.paste_plain_failed,
+        "shortcuts.screenshot" => status.screenshot_failed,
         "shortcuts.screenshotOcr" => status.screenshot_ocr_failed,
         "shortcuts.screenshotTranslate" => status.screenshot_translate_failed,
         _ => false,
@@ -595,6 +612,7 @@ pub(super) fn feedback_status(cx: &App, shortcuts: &Shortcuts) -> serde_json::Va
         "openClipboard": entry(&shortcuts.open_clipboard, hotkeys.map(|h| h.toggle.is_some() && !status.open_clipboard_failed)),
         "openPreference": entry(&shortcuts.open_preference, hotkeys.map(|h| h.preference.is_some() && !status.open_preference_failed)),
         "pastePlain": entry(&shortcuts.paste_plain, hotkeys.map(|h| h.paste_plain.is_some() && !status.paste_plain_failed)),
+        "screenshot": entry(&shortcuts.screenshot, hotkeys.map(|h| h.screenshot.is_some() && !status.screenshot_failed)),
         "screenshotOcr": entry(&shortcuts.screenshot_ocr, hotkeys.map(|h| h.screenshot_ocr.is_some() && !status.screenshot_ocr_failed)),
         "screenshotTranslate": entry(&shortcuts.screenshot_translate, hotkeys.map(|h| h.screenshot_translate.is_some() && !status.screenshot_translate_failed)),
         "quickPasteFailed": hotkeys.map(|_| status.quick_paste_failed.iter().map(ToString::to_string).collect::<Vec<_>>())

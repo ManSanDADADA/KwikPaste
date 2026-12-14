@@ -570,6 +570,9 @@ fn shortcut_sections() -> Vec<Section> {
                         "paste",
                         "纯文本",
                     ]),
+                Setting::new("shortcuts.screenshot", Control::ShortcutEntry)
+                    .path("shortcuts.screenshot")
+                    .keywords(SCREENSHOT_KEYWORDS),
                 Setting::new("shortcuts.screenshotOcr", Control::ShortcutEntry)
                     .path("shortcuts.screenshotOcr")
                     .keywords(SCREENSHOT_KEYWORDS),

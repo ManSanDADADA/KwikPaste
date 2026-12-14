@@ -233,7 +233,11 @@ pub struct ScreenshotContext {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ScreenshotMode {
+    /// 框选后停在截图视图（标注、复制、保存、贴图、长截图）。
+    Capture,
+    /// 框选后直接识字。
     Ocr,
+    /// 框选后直接翻译。
     Translate,
 }
 
@@ -545,6 +549,9 @@ mod tests {
             quad: [[0.1, 0.2], [0.8, 0.2], [0.8, 0.3], [0.1, 0.3]],
         };
         let commands = [
+            ScreenshotCommand::Start {
+                mode: ScreenshotMode::Capture,
+            },
             ScreenshotCommand::Start {
                 mode: ScreenshotMode::Translate,
             },

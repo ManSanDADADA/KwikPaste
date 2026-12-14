@@ -72,6 +72,7 @@ fn combo_value<'a>(settings: &'a Settings, id: &str) -> &'a str {
         "shortcuts.openClipboard" => &settings.shortcuts.open_clipboard,
         "shortcuts.openPreference" => &settings.shortcuts.open_preference,
         "shortcuts.pastePlain" => &settings.shortcuts.paste_plain,
+        "shortcuts.screenshot" => &settings.shortcuts.screenshot,
         "shortcuts.screenshotOcr" => &settings.shortcuts.screenshot_ocr,
         "shortcuts.screenshotTranslate" => &settings.shortcuts.screenshot_translate,
         _ => "",
@@ -128,6 +129,7 @@ fn user_of(owner: ShortcutOwner) -> ShortcutUser {
         ShortcutOwner::Global("openPreference") => ShortcutUser::Global("shortcuts.openPreference"),
         ShortcutOwner::Global("pastePlain") => ShortcutUser::Global("shortcuts.pastePlain"),
         ShortcutOwner::Global("openClipboard") => ShortcutUser::Global("shortcuts.openClipboard"),
+        ShortcutOwner::Global("screenshot") => ShortcutUser::Global("shortcuts.screenshot"),
         ShortcutOwner::Global("screenshotOcr") => ShortcutUser::Global("shortcuts.screenshotOcr"),
         ShortcutOwner::Global("screenshotTranslate") => {
             ShortcutUser::Global("shortcuts.screenshotTranslate")

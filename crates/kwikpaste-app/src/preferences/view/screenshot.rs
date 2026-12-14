@@ -1,4 +1,4 @@
-//! 截图翻译那一页的设置：两个快捷键、存入历史开关、翻译设置摘要和需要的扩展。
+//! 截图那一页的设置：三个快捷键、存入历史开关、翻译设置摘要和需要的扩展。
 
 use gpui::{AnyElement, Context, IntoElement as _, SharedString};
 use kwikpaste_ui::{Button, Tag, TagColor, theme};
@@ -11,11 +11,15 @@ fn key(name: &str) -> SharedString {
 }
 
 impl Preferences {
-    /// 启用中的截图翻译的设置行，是它那一页的第二块。
+    /// 启用中的截图扩展的设置行，是它那一页的第二块。
     pub(super) fn render_screenshot(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tokens = theme::semantic(cx);
         let mut rows = Vec::new();
-        for id in ["shortcuts.screenshotOcr", "shortcuts.screenshotTranslate"] {
+        for id in [
+            "shortcuts.screenshot",
+            "shortcuts.screenshotOcr",
+            "shortcuts.screenshotTranslate",
+        ] {
             let setting = schema::tabs(false)
                 .iter()
                 .flat_map(|tab| &tab.sections)

@@ -92,6 +92,7 @@ pub fn follow(cx: &mut App) {
         if delta.touches("shortcuts.openClipboard")
             || delta.touches("shortcuts.openPreference")
             || delta.touches("shortcuts.pastePlain")
+            || delta.touches("shortcuts.screenshot")
             || delta.touches("shortcuts.screenshotOcr")
             || delta.touches("shortcuts.screenshotTranslate")
             || delta.touches("shortcuts.quickPaste")
