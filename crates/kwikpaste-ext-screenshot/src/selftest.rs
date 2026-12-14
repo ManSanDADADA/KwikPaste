@@ -5,9 +5,9 @@
 //!   各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
 //!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
 //!   排版和导出。结果只写日志，不复制、不贴图。开窗口之前先把图片当长页面切帧，走一遍长截图拼接。
-//! - `--selftest-scroll <left> <top> <right> <bottom>`：对这个矩形（屏幕坐标：Windows 物理像素，
-//!   macOS point）开真的长截图，不接主程序。结束时长图只编码、写日志，不复制、不贴图、不保存；
-//!   结束后退出。
+//! - `--selftest-scroll <left> <top> <right> <bottom> [auto]`：对这个矩形（屏幕坐标：Windows 物理
+//!   像素，macOS point）开真的长截图，不接主程序；带 `auto` 时一开始就自动滚动。结束时长图只编码、
+//!   写日志，不复制、不贴图、不保存；结束后退出。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -34,8 +34,8 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub enum Request {
     Screenshot(PathBuf),
-    /// 选区，屏幕坐标。
-    Scroll(Rect),
+    /// 选区（屏幕坐标），是否一开始就自动滚动。
+    Scroll(Rect, bool),
 }
 
 /// 要做的自测；没要求自测时为 `None`。
@@ -45,8 +45,11 @@ pub fn requested() -> Option<Request> {
     let request = match flag.to_str()? {
         FLAG => Request::Screenshot(args.next()?.into()),
         SCROLL_FLAG => {
-            let values: Option<Vec<i32>> =
-                args.take(4).map(|arg| arg.to_str()?.parse().ok()).collect();
+            let values: Option<Vec<i32>> = args
+                .by_ref()
+                .take(4)
+                .map(|arg| arg.to_str()?.parse().ok())
+                .collect();
             let selection = match values.as_deref() {
                 Some(&[left, top, right, bottom]) => Rect {
                     left,
@@ -60,7 +63,7 @@ pub fn requested() -> Option<Request> {
                 log::warn!("{SCROLL_FLAG} needs <left> <top> <right> <bottom>");
                 return None;
             }
-            Request::Scroll(selection)
+            Request::Scroll(selection, args.next().is_some_and(|arg| arg == "auto"))
         }
         _ => return None,
     };
@@ -74,12 +77,12 @@ pub fn requested() -> Option<Request> {
 pub fn run(request: Request, cx: &mut App) {
     match request {
         Request::Screenshot(path) => screenshot(&path, cx),
-        Request::Scroll(selection) => scroll(selection, cx),
+        Request::Scroll(selection, auto) => scroll(selection, auto, cx),
     }
 }
 
 /// 截一次屏找到选区所在的屏，开长截图；它交付完（只写日志）就退出。
-fn scroll(selection: Rect, cx: &mut App) {
+fn scroll(selection: Rect, auto: bool, cx: &mut App) {
     cx.spawn(async move |cx| {
         let captured = cx
             .background_executor()
@@ -94,7 +97,12 @@ fn scroll(selection: Rect, cx: &mut App) {
         match area {
             Some(area) => {
                 log::info!("selftest: scrolling capture of {selection:?}");
-                cx.update(|cx| crate::scroll::start(area, cx));
+                cx.update(|cx| {
+                    crate::scroll::start(area, cx);
+                    if auto {
+                        crate::scroll::start_auto(cx);
+                    }
+                });
                 while cx.update(|cx| crate::scroll::is_open(cx)) {
                     cx.background_executor().timer(POLL).await;
                 }

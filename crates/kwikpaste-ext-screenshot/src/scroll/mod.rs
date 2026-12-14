@@ -201,6 +201,13 @@ pub fn start(area: Area, cx: &mut App) {
     .detach();
 }
 
+/// 自测用：开始自动滚动。
+pub fn start_auto(cx: &mut App) {
+    if let Some(session) = open_session(cx) {
+        session.update(cx, |session, cx| session.set_auto(true, cx));
+    }
+}
+
 /// 建好两个隐藏的窗口，再在 App 借用之外原生地定位、显示。窗口一建好就登记到会话，出错时由会话关掉。
 fn open_windows(
     session: &Entity<ScrollSession>,
