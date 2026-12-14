@@ -75,8 +75,8 @@ unsafe extern "system" fn monitor_proc(_: HMONITOR, _: HDC, rect: *mut RECT, dat
     true.into()
 }
 
-/// 截一块屏，返回 BGRA（Alpha 置 255：`BitBlt` 不写 Alpha，GPUI 会当成透明）。
-fn grab(bounds: Rect) -> io::Result<Vec<u8>> {
+/// 截屏幕上的一块（屏幕坐标），返回 BGRA（Alpha 置 255：`BitBlt` 不写 Alpha，GPUI 会当成透明）。
+pub fn grab(bounds: Rect) -> io::Result<Vec<u8>> {
     let screen = unsafe { GetDC(None) };
     if screen.is_invalid() {
         return Err(io::Error::other("GetDC failed"));

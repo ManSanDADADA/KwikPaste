@@ -108,16 +108,22 @@ mod windows {
             self.hwnd
         }
 
-        /// 铺满这块屏并置顶显示。先挪到目标屏（跨 DPI 时 GPUI 按 `WM_DPICHANGED` 改尺寸），
-        /// 再按那时的边框把客户区对齐到屏幕矩形。
+        /// 铺满这块屏并置顶显示。
         pub fn show(&self) {
             if let Err(err) = self.place() {
                 log::error!("the overlay window could not be placed: {err}");
             }
+            self.show_window();
+        }
+
+        /// 不激活地显示（位置已经定好）。
+        pub fn show_window(&self) {
             let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         }
 
-        fn place(&self) -> windows::core::Result<()> {
+        /// 客户区对齐到 `bounds` 并置顶。先挪到目标屏（跨 DPI 时 GPUI 按 `WM_DPICHANGED` 改尺寸），
+        /// 再按那时的边框定大小。
+        pub fn place(&self) -> windows::core::Result<()> {
             let target = self.bounds;
             let insets = self.insets()?;
             unsafe {

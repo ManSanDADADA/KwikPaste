@@ -1148,7 +1148,7 @@ fn copy_text(text: String, cx: &mut App) {
 }
 
 /// 把编好的图片交给主程序（复制、贴图）或存盘。
-fn deliver(
+pub(crate) fn deliver(
     action: Option<Action>,
     original: Option<&[u8]>,
     translated: Option<&[u8]>,

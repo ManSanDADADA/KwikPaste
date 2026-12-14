@@ -3,9 +3,9 @@
 //! - `--selftest-screenshot <png>`：图片当作一块屏，放进普通窗口（不置顶、不全屏、不装键盘钩子），
 //!   自动框选一块，进译文视图，导出译图，各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
 //!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
-//!   排版和导出。结果只写日志，不复制、不贴图。
-//! - `--selftest-scroll-border <left> <top> <right> <bottom>`（Windows）：在这个矩形（屏幕物理像素）
-//!   外沿打开长截图的边框窗口，留 60 秒供实机确认滚轮能穿过选区，然后退出。
+//!   排版和导出。结果只写日志，不复制、不贴图。开窗口之前先把图片当长页面切帧，走一遍长截图拼接。
+//! - `--selftest-scroll <left> <top> <right> <bottom>`（Windows）：对这个矩形（屏幕物理像素）开真的
+//!   长截图，不接主程序。结束时长图只编码、写日志，不复制、不贴图、不保存；结束后退出。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -17,12 +17,11 @@ use crate::capture::{self, Capture, Frame, Monitor};
 use crate::geometry::{Point, Rect};
 use crate::host;
 use crate::overlay::{self, Action, Session, Stage, View};
+use crate::stitch::{Outcome, Stitcher};
 
 const FLAG: &str = "--selftest-screenshot";
 #[cfg(target_os = "windows")]
-const SCROLL_BORDER_FLAG: &str = "--selftest-scroll-border";
-#[cfg(target_os = "windows")]
-const SCROLL_BORDER_FOR: Duration = Duration::from_secs(60);
+const SCROLL_FLAG: &str = "--selftest-scroll";
 /// 主程序启动扩展后立刻发 `Context`，等这么久没收到就当没有主程序。
 const HOST_WAIT: Duration = Duration::from_millis(500);
 /// 识别加翻译最多等这么久。
@@ -35,7 +34,7 @@ pub enum Request {
     Screenshot(PathBuf),
     /// 选区，屏幕物理像素。
     #[cfg(target_os = "windows")]
-    ScrollBorder(Rect),
+    Scroll(Rect),
 }
 
 /// 要做的自测；没要求自测时为 `None`。
@@ -45,7 +44,7 @@ pub fn requested() -> Option<Request> {
     let request = match flag.to_str()? {
         FLAG => Request::Screenshot(args.next()?.into()),
         #[cfg(target_os = "windows")]
-        SCROLL_BORDER_FLAG => {
+        SCROLL_FLAG => {
             let values: Option<Vec<i32>> =
                 args.take(4).map(|arg| arg.to_str()?.parse().ok()).collect();
             let selection = match values.as_deref() {
@@ -58,10 +57,10 @@ pub fn requested() -> Option<Request> {
                 _ => Rect::default(),
             };
             if selection.is_empty() {
-                log::warn!("{SCROLL_BORDER_FLAG} needs <left> <top> <right> <bottom>");
+                log::warn!("{SCROLL_FLAG} needs <left> <top> <right> <bottom>");
                 return None;
             }
-            Request::ScrollBorder(selection)
+            Request::Scroll(selection)
         }
         _ => return None,
     };
@@ -76,25 +75,34 @@ pub fn run(request: Request, cx: &mut App) {
     match request {
         Request::Screenshot(path) => screenshot(&path, cx),
         #[cfg(target_os = "windows")]
-        Request::ScrollBorder(selection) => scroll_border(selection, cx),
+        Request::Scroll(selection) => scroll(selection, cx),
     }
 }
 
-/// 打开边框窗口，到时关掉并退出。
+/// 截一次屏找到选区所在的屏，开长截图；它交付完（只写日志）就退出。
 #[cfg(target_os = "windows")]
-fn scroll_border(selection: Rect, cx: &mut App) {
-    log::info!(
-        "selftest: a scrolling capture border around {selection:?} for {} s",
-        SCROLL_BORDER_FOR.as_secs()
-    );
+fn scroll(selection: Rect, cx: &mut App) {
     cx.spawn(async move |cx| {
-        match crate::scroll::border::Border::open(selection, 0, cx) {
-            Ok(border) => {
-                cx.background_executor().timer(SCROLL_BORDER_FOR).await;
-                cx.update(|cx| border.close(cx));
-                log::info!("selftest: the border window was closed");
+        let captured = cx
+            .background_executor()
+            .spawn(async { capture::capture() })
+            .await;
+        let area = captured.ok().and_then(|capture| {
+            capture.monitors.iter().find_map(|monitor| {
+                let pixels = monitor.to_pixels(selection)?;
+                Some(crate::scroll::Area::new(monitor, pixels))
+            })
+        });
+        match area {
+            Some(area) => {
+                log::info!("selftest: scrolling capture of {selection:?}");
+                cx.update(|cx| crate::scroll::start(area, cx));
+                while cx.update(|cx| crate::scroll::is_open(cx)) {
+                    cx.background_executor().timer(POLL).await;
+                }
+                log::info!("selftest: the scrolling capture is closed");
             }
-            Err(err) => log::error!("selftest: the border window could not open: {err:#}"),
+            None => log::error!("selftest: no screen contains {selection:?}"),
         }
         cx.update(|cx| cx.quit());
     })
@@ -117,6 +125,7 @@ fn screenshot(path: &Path, cx: &mut App) {
         monitor.height,
         started.elapsed().as_millis()
     );
+    stitch(&monitor);
     let bounds = monitor.pixel_bounds();
     // 一个假窗口，单击时选中它。
     let window = Rect {
@@ -305,6 +314,46 @@ fn fake_lines(rect: Rect) -> Vec<TextLine> {
         ),
         line("Sync now.", 0.05, 0.16 + 7.9 * h, 0.2, h),
     ]
+}
+
+/// 长截图拼接：图片当作长页面，一帧是图高的一半，每次下移一帧高度的五分之一，切出来喂给拼接，
+/// 结果应当和图片顶上那一段一样。不开窗口。
+fn stitch(monitor: &Monitor) {
+    let Some(page) = monitor.image.as_bytes(0) else {
+        return;
+    };
+    let (width, height) = (monitor.width as usize, monitor.height as usize);
+    let (frame_height, stride) = (height / 2, width * 4);
+    let step = (frame_height / 5).max(1);
+    let frame = |offset: usize| {
+        page.get(offset * stride..(offset + frame_height) * stride)
+            .map(<[u8]>::to_vec)
+    };
+    let started = Instant::now();
+    let Some(mut stitcher) = frame(0).and_then(|first| Stitcher::new(width, frame_height, first))
+    else {
+        log::error!("selftest: the image is too small to stitch");
+        return;
+    };
+    let mut offset = 0;
+    while let Some(next) = frame(offset + step) {
+        offset += step;
+        let outcome = stitcher.push(&next);
+        if !matches!(outcome, Outcome::Appended(_)) {
+            log::warn!("selftest: the frame at row {offset} was {outcome:?}");
+        }
+    }
+    let frames = stitcher.frames();
+    let image = stitcher.finish();
+    let expected = offset + frame_height;
+    let same = page.get(..expected * stride) == Some(image.bgra.as_slice());
+    log::info!(
+        "selftest: stitched {frames} frames into {}×{} in {} ms (expected height {expected}, \
+         same as the image: {same})",
+        image.width,
+        image.height,
+        started.elapsed().as_millis()
+    );
 }
 
 fn load(path: &Path) -> anyhow::Result<Monitor> {

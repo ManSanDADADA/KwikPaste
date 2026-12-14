@@ -14,6 +14,7 @@ use gpui::{
 };
 use kwikpaste_ext_protocol::{ScreenshotEvent, ScreenshotMode};
 
+pub(crate) use session::deliver;
 pub use session::{Action, Session, Stage, View};
 
 use crate::capture::{self, Capture};
@@ -36,17 +37,16 @@ struct Overlay(State);
 
 impl Global for Overlay {}
 
-/// 启动时调用一次（Windows）：把键盘钩子转来的按键交给开着的会话。
+/// 启动时调用一次（Windows）：把键盘钩子转来的按键交给开着的会话，没有时交给长截图。
 #[cfg(target_os = "windows")]
 pub fn forward_hook_keys(cx: &mut App) {
     let (sink, keys) = async_channel::unbounded::<Key>();
     keys::windows::set_sink(sink);
     cx.spawn(async move |cx| {
         while let Ok(key) = keys.recv().await {
-            cx.update(|cx| {
-                if let Some(session) = open_session(cx) {
-                    session.update(cx, |session, cx| session.key(key, cx));
-                }
+            cx.update(|cx| match open_session(cx) {
+                Some(session) => session.update(cx, |session, cx| session.key(key, cx)),
+                None => crate::scroll::key(key, cx),
             });
         }
     })
@@ -208,14 +208,15 @@ fn closed(cx: &mut App) {
     trim_when_idle(cx);
 }
 
-/// 一秒后仍然空闲就把工作集还给系统（启动后和覆盖层关闭后调用；等窗口销毁、截图和纹理释放）。
+/// 一秒后仍然空闲（覆盖层和长截图都没开）就把工作集还给系统（启动后、覆盖层和长截图关闭后调用；
+/// 等窗口销毁、截图和纹理释放）。
 pub fn trim_when_idle(cx: &mut App) {
     #[cfg(target_os = "windows")]
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(std::time::Duration::from_secs(1))
             .await;
-        let idle = cx.update(|cx| open_session(cx).is_none());
+        let idle = cx.update(|cx| open_session(cx).is_none() && !crate::scroll::is_open(cx));
         if idle {
             native::trim_working_set();
         }
