@@ -1,35 +1,32 @@
 //! 长截图：屏幕解除定格，边框窗口标出选区，控制窗口显示拼好的长图；滚动下面的窗口时截帧拼接。
 //!
-//! 两个窗口都是不激活的置顶 `PopUp`，原生地定位和显示（同覆盖窗口）。Windows 上两者都不进截屏，
-//! 边框窗口的区域只留边框环和状态条，选区里的点击和滚轮落到下面的窗口。
+//! 两个窗口都是不激活的置顶 `PopUp`，原生地定位和显示（同覆盖窗口），都不进截帧；选区里的点击和
+//! 滚轮落到下面的窗口。平台差别见 `windows.rs`、`macos.rs`。
 
-#[cfg(target_os = "windows")]
+#[cfg(target_os = "macos")]
+mod macos;
 mod session;
-#[cfg(target_os = "windows")]
 mod view;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(target_os = "macos")]
+use self::macos as platform;
 #[cfg(target_os = "windows")]
 use self::windows as platform;
 
-use gpui::App;
-#[cfg(target_os = "windows")]
-use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Entity, Global, Render, Window};
-#[cfg(target_os = "windows")]
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Entity, Global, Render, Window,
+    WindowBackgroundAppearance, WindowOptions,
+};
 use kwikpaste_ui::theme;
 
 use crate::capture::Monitor;
-#[cfg(target_os = "windows")]
-use crate::geometry::Point;
-use crate::geometry::Rect;
+use crate::geometry::{Point, Rect};
 #[cfg(target_os = "windows")]
 use crate::keys::Key;
-#[cfg(target_os = "windows")]
 use crate::overlay::native::{self, Native};
-#[cfg(target_os = "windows")]
 use session::{End, Frames, ScrollSession};
-#[cfg(target_os = "windows")]
 use view::{BorderView, ControlView};
 
 /// 长截图的范围：选区所在屏的信息和选区（这块屏的物理像素）。
@@ -72,18 +69,13 @@ impl Area {
 }
 
 /// 边框环的宽度（屏幕坐标）。
-#[cfg(target_os = "windows")]
 const BORDER: i32 = 2;
 /// 状态条和边框、控制窗口和边框之间的空隙，状态条最宽多少（逻辑像素）。
-#[cfg(target_os = "windows")]
 const CHIP_GAP: f32 = 4.;
-#[cfg(target_os = "windows")]
 const CHIP_MAX_WIDTH: f32 = 360.;
-#[cfg(target_os = "windows")]
 const CONTROL_GAP: f32 = 8.;
 
 /// 两个窗口的摆放，都是屏幕坐标。
-#[cfg(target_os = "windows")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub selection: Rect,
@@ -99,7 +91,6 @@ pub struct Layout {
     pub scale: f32,
 }
 
-#[cfg(target_os = "windows")]
 impl Layout {
     /// `monitor` 是选区所在屏，`control` 是控制窗口的逻辑大小。
     pub fn new(selection: Rect, monitor: Rect, scale: f32, control: (f32, f32)) -> Self {
@@ -165,20 +156,16 @@ impl Layout {
     }
 }
 
-#[cfg(target_os = "windows")]
 #[derive(Default)]
 struct Open(Option<Entity<ScrollSession>>);
 
-#[cfg(target_os = "windows")]
 impl Global for Open {}
 
-#[cfg(target_os = "windows")]
 fn open_session(cx: &App) -> Option<Entity<ScrollSession>> {
     cx.try_global::<Open>()?.0.clone()
 }
 
 /// 进入长截图。调用前覆盖层已经关掉。
-#[cfg(target_os = "windows")]
 pub fn start(area: Area, cx: &mut App) {
     if is_open(cx) {
         log::info!("a scrolling capture is already open");
@@ -197,7 +184,9 @@ pub fn start(area: Area, cx: &mut App) {
         area.selection.width() as usize,
         area.selection.height() as usize,
     );
-    let frames = Frames::new(platform::Grabber::new(&area), width, height, scale);
+    // 预览图的清晰度：截图像素每逻辑像素。
+    let pixels = scale * area.width as f32 / area.bounds.width().max(1) as f32;
+    let frames = Frames::new(platform::Grabber::new(&area), width, height, pixels);
     let session = cx.new(|_| ScrollSession::new(selection, height));
     cx.set_global(Open(Some(session.clone())));
     platform::hook(false);
@@ -212,13 +201,7 @@ pub fn start(area: Area, cx: &mut App) {
     .detach();
 }
 
-#[cfg(target_os = "macos")]
-pub fn start(area: Area, _cx: &mut App) {
-    log::info!("scrolling capture is not available on macOS yet: {area:?}");
-}
-
 /// 建好两个隐藏的窗口，再在 App 借用之外原生地定位、显示。窗口一建好就登记到会话，出错时由会话关掉。
-#[cfg(target_os = "windows")]
 fn open_windows(
     session: &Entity<ScrollSession>,
     layout: &Layout,
@@ -226,53 +209,40 @@ fn open_windows(
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
     let (border_view, border, control) = cx.update(|cx| -> anyhow::Result<_> {
-        let (handle, border_view, border) = build(layout.border, display, false, cx, {
+        let mut options = native::options(display);
+        // macOS 的边框窗口透明，只画边框环和状态条；Windows 靠窗口区域。
+        if cfg!(target_os = "macos") {
+            options.window_background = WindowBackgroundAppearance::Transparent;
+        }
+        let (handle, border_view, border) = build(layout.border, options, cx, {
             let (session, layout) = (session.clone(), *layout);
             move |_, cx| cx.new(|cx| BorderView::new(session, layout, cx))
         })?;
         session.update(cx, |session, _| session.add_window(handle, false));
-        let (handle, _, control) = build(layout.control, display, true, cx, {
+        let (handle, _, control) = build(layout.control, native::options(display), cx, {
             let session = session.clone();
-            move |_, cx| cx.new(|cx| ControlView::new(session, cx))
+            move |window, cx| cx.new(|cx| ControlView::new(session, window, cx))
         })?;
         session.update(cx, |session, _| session.add_window(handle, true));
         Ok((border_view, border, control))
     })?;
 
     platform::show_border(&border, layout)?;
-    let (hwnd, region) = (border.hwnd(), *layout);
-    cx.update(|cx| {
-        border_view.update(cx, |view, cx| {
-            view.on_chip(
-                std::rc::Rc::new(move |chip: Rect, window: &mut Window, cx: &mut App| {
-                    // 设窗口区域会同步发窗口消息，要在 App 借用之外。
-                    window
-                        .spawn(cx, async move |_| {
-                            if let Err(err) = platform::set_region(hwnd, &region, Some(chip)) {
-                                log::error!("the status could not join the border: {err:#}");
-                            }
-                        })
-                        .detach();
-                }),
-                cx,
-            );
-        });
-    });
+    platform::follow_chip(&border_view, &border, layout, cx);
     platform::show_control(&control)
 }
 
-/// 建一个隐藏的不激活窗口（在 App 借用里调用），返回窗口、视图和原生部分。
-#[cfg(target_os = "windows")]
+/// 建一个隐藏的不激活窗口（在 App 借用里调用），返回窗口、视图和原生部分。两个窗口都不主动成为
+/// key window（macOS 的控制窗口要被点过才收键盘）。
 fn build<V: Render>(
     bounds: Rect,
-    display: u64,
-    key: bool,
+    options: WindowOptions,
     cx: &mut App,
     view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> anyhow::Result<(AnyWindowHandle, Entity<V>, Native)> {
     let mut attached = None;
-    let (handle, view) = kwikpaste_ui::open_window(native::options(display), cx, |window, cx| {
-        attached = Some(Native::attach(window, cx, bounds, key, || {}));
+    let (handle, view) = kwikpaste_ui::open_window(options, cx, |window, cx| {
+        attached = Some(Native::attach(window, cx, bounds, false, || {}));
         view(window, cx)
     })?;
     match attached.unwrap_or_else(|| Err(anyhow::anyhow!("the window was not built"))) {
@@ -285,14 +255,8 @@ fn build<V: Render>(
 }
 
 /// 长截图开着（这时截图快捷键不响应）。交付完长图才算关上。
-#[cfg(target_os = "windows")]
 pub fn is_open(cx: &App) -> bool {
     open_session(cx).is_some()
-}
-
-#[cfg(target_os = "macos")]
-pub fn is_open(_cx: &App) -> bool {
-    false
 }
 
 /// 键盘钩子转来的键：`Esc` 放弃，`Enter` 复制，空格停止自动滚动。
@@ -304,13 +268,12 @@ pub fn key(key: Key, cx: &mut App) {
 }
 
 /// 交付完（或放弃）之后：回到空闲，稍后收缩工作集。
-#[cfg(target_os = "windows")]
 fn closed(cx: &mut App) {
     cx.set_global(Open(None));
     crate::overlay::trim_when_idle(cx);
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

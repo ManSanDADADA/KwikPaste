@@ -47,11 +47,11 @@ libc.workspace = true
 objc2.workspace = true
 objc2-app-kit = { workspace = true, features = ["std", "objc2-core-foundation", "NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFCGTypes"] }
-objc2-core-graphics = { workspace = true, features = ["std", "CGDirectDisplay"] }
-objc2-core-media = { workspace = true, features = ["std", "CMSampleBuffer", "objc2-core-video"] }
+objc2-core-graphics = { workspace = true, features = ["std", "CGDirectDisplay", "CGError", "CGEvent", "CGEventTypes", "CGRemoteOperation"] }
+objc2-core-media = { workspace = true, features = ["std", "CMSampleBuffer", "CMTime", "objc2-core-video"] }
 objc2-core-video = { workspace = true, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSGeometry", "NSString"] }
-objc2-screen-capture-kit = { workspace = true, features = ["std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCShareableContent", "SCStream"] }
+objc2-screen-capture-kit = { workspace = true, features = ["std", "block2", "dispatch2", "objc2-core-foundation", "libc", "objc2-core-graphics", "objc2-core-media", "SCShareableContent", "SCStream"] }
 
 [lints]
 workspace = true

@@ -4,8 +4,9 @@
 //!   自动框选一块，进译文视图，导出译图，各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
 //!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
 //!   排版和导出。结果只写日志，不复制、不贴图。开窗口之前先把图片当长页面切帧，走一遍长截图拼接。
-//! - `--selftest-scroll <left> <top> <right> <bottom>`（Windows）：对这个矩形（屏幕物理像素）开真的
-//!   长截图，不接主程序。结束时长图只编码、写日志，不复制、不贴图、不保存；结束后退出。
+//! - `--selftest-scroll <left> <top> <right> <bottom>`：对这个矩形（屏幕坐标：Windows 物理像素，
+//!   macOS point）开真的长截图，不接主程序。结束时长图只编码、写日志，不复制、不贴图、不保存；
+//!   结束后退出。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,7 +21,6 @@ use crate::overlay::{self, Action, Session, Stage, View};
 use crate::stitch::{Outcome, Stitcher};
 
 const FLAG: &str = "--selftest-screenshot";
-#[cfg(target_os = "windows")]
 const SCROLL_FLAG: &str = "--selftest-scroll";
 /// 主程序启动扩展后立刻发 `Context`，等这么久没收到就当没有主程序。
 const HOST_WAIT: Duration = Duration::from_millis(500);
@@ -32,8 +32,7 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub enum Request {
     Screenshot(PathBuf),
-    /// 选区，屏幕物理像素。
-    #[cfg(target_os = "windows")]
+    /// 选区，屏幕坐标。
     Scroll(Rect),
 }
 
@@ -43,7 +42,6 @@ pub fn requested() -> Option<Request> {
     let flag = args.next()?;
     let request = match flag.to_str()? {
         FLAG => Request::Screenshot(args.next()?.into()),
-        #[cfg(target_os = "windows")]
         SCROLL_FLAG => {
             let values: Option<Vec<i32>> =
                 args.take(4).map(|arg| arg.to_str()?.parse().ok()).collect();
@@ -74,13 +72,11 @@ pub fn requested() -> Option<Request> {
 pub fn run(request: Request, cx: &mut App) {
     match request {
         Request::Screenshot(path) => screenshot(&path, cx),
-        #[cfg(target_os = "windows")]
         Request::Scroll(selection) => scroll(selection, cx),
     }
 }
 
 /// 截一次屏找到选区所在的屏，开长截图；它交付完（只写日志）就退出。
-#[cfg(target_os = "windows")]
 fn scroll(selection: Rect, cx: &mut App) {
     cx.spawn(async move |cx| {
         let captured = cx

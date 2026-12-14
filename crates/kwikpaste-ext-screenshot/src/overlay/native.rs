@@ -251,6 +251,10 @@ mod macos {
             })
         }
 
+        pub fn window(&self) -> &NSWindow {
+            &self.window
+        }
+
         /// 去掉标题栏样式（有标题栏的窗口会被挤到菜单栏下面），铺满屏幕，不激活应用地显示。
         pub fn show(&self) {
             let Some(main_thread) = MainThreadMarker::new() else {

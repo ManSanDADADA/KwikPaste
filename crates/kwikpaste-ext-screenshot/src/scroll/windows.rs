@@ -1,7 +1,10 @@
 //! 长截图的 Windows 部分：屏幕缩放、边框窗口的区域、截屏排除、截帧和自动滚动的输入。
 //! 屏幕坐标都是物理像素（进程是 Per-Monitor V2 DPI 感知）。
 
+use std::rc::Rc;
+
 use anyhow::bail;
+use gpui::{App, AsyncApp, Entity, Window};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, DeleteObject, HRGN, MONITOR_DEFAULTTONEAREST, MonitorFromRect,
@@ -16,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WHEEL_DELTA,
 };
 
+use super::view::BorderView;
 use super::{Area, Layout};
 use crate::capture;
 use crate::geometry::{Point, Rect};
@@ -52,9 +56,31 @@ pub fn show_control(native: &Native) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 状态条每次量出新的大小，就把它并进边框窗口的区域。
+pub fn follow_chip(view: &Entity<BorderView>, native: &Native, layout: &Layout, cx: &mut AsyncApp) {
+    let (hwnd, layout) = (native.hwnd(), *layout);
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.on_chip(
+                Rc::new(move |chip: Rect, window: &mut Window, cx: &mut App| {
+                    // 设窗口区域会同步发窗口消息，要在 App 借用之外。
+                    window
+                        .spawn(cx, async move |_| {
+                            if let Err(err) = set_region(hwnd, &layout, Some(chip)) {
+                                log::error!("the status could not join the border: {err:#}");
+                            }
+                        })
+                        .detach();
+                }),
+                cx,
+            );
+        });
+    });
+}
+
 /// 边框窗口的区域：边框环（`layout.outer` 减去选区），量出状态条后再并上它（屏幕坐标）。
 /// 区域按窗口左上角（含非客户区）为原点。
-pub fn set_region(hwnd: HWND, layout: &Layout, chip: Option<Rect>) -> anyhow::Result<()> {
+fn set_region(hwnd: HWND, layout: &Layout, chip: Option<Rect>) -> anyhow::Result<()> {
     let mut window = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut window) }?;
     let local = |rect: Rect| {

@@ -1,7 +1,7 @@
 //! 长截图两个窗口的内容。
 //!
-//! - 边框窗口：整块铺强调色，状态条放在 [`Layout::chip`]；窗口只露出边框环和状态条
-//!   （Windows 靠窗口区域，状态条量出大小后由 [`BorderView::on_chip`] 并进区域）。
+//! - 边框窗口：状态条放在 [`Layout::chip`]，窗口只露出边框环和状态条。Windows 整块铺强调色、靠窗口
+//!   区域（状态条量出大小后由 [`BorderView::on_chip`] 并进区域）；macOS 窗口透明，只画边框环。
 //! - 控制窗口：长图预览（最新的部分，最后一帧用强调色框出）、尺寸、工具条。
 
 use std::cell::Cell;
@@ -9,15 +9,17 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, Context, Entity, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, StyledImage as _, Window, div, img, px,
+    App, Bounds, Context, Entity, FocusHandle, Hsla, ImageSource, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, StyledImage as _, Window, div, img, px,
 };
 use kwikpaste_ui::theme::{self, TextSize, space};
 use kwikpaste_ui::{Button, IconName, KpStyled as _};
 
-use super::Layout;
 use super::session::{Command, ScrollSession, Status};
+use super::{BORDER, Layout};
 use crate::geometry::Rect;
+use crate::keys::Key;
 use crate::strings::strings;
 
 /// 预览的逻辑大小（不随文字缩放）。
@@ -73,53 +75,69 @@ impl Render for BorderView {
 
         let measured = self.chip.clone();
         let on_chip = self.on_chip.clone();
-        div().size_full().bg(tokens.accent.solid).child(
-            div()
-                .absolute()
-                .left(at(layout.chip.x, origin.0))
-                .top(at(layout.chip.y, origin.1))
-                .on_children_prepainted(move |bounds, window, cx| {
-                    let (Some(bounds), Some(on_chip)) = (bounds.first(), &on_chip) else {
-                        return;
-                    };
-                    if measured.get() == Some(*bounds) {
-                        return;
-                    }
-                    measured.set(Some(*bounds));
-                    let screen = |value: Pixels, origin: i32| {
-                        origin + (f32::from(value) * scale).round() as i32
-                    };
-                    on_chip(
-                        Rect {
-                            left: screen(bounds.left(), origin.0),
-                            top: screen(bounds.top(), origin.1),
-                            right: screen(bounds.right(), origin.0),
-                            bottom: screen(bounds.bottom(), origin.1),
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                // 窗口区域是矩形：状态条不能有圆角和投影，否则角上会露出强调色。
-                .child(
+        let outer = layout.outer;
+        div()
+            .size_full()
+            .when(cfg!(target_os = "windows"), |root| {
+                root.bg(tokens.accent.solid)
+            })
+            .when(cfg!(target_os = "macos"), |root| {
+                root.child(
                     div()
-                        .h(px(CHIP_HEIGHT))
-                        .flex()
-                        .items_center()
-                        .gap(space(1.5))
-                        .px(space(2.))
-                        .bg(tokens.surface.overlay)
-                        .kp_text(TextSize::Xs)
-                        .text_color(tokens.text.primary)
-                        .whitespace_nowrap()
-                        .children(
-                            dot.map(|color| {
+                        .absolute()
+                        .left(at(outer.left, origin.0))
+                        .top(at(outer.top, origin.1))
+                        .w(px(outer.width() as f32 / scale))
+                        .h(px(outer.height() as f32 / scale))
+                        .border(px(BORDER as f32 / scale))
+                        .border_color(tokens.accent.solid),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(at(layout.chip.x, origin.0))
+                    .top(at(layout.chip.y, origin.1))
+                    .on_children_prepainted(move |bounds, window, cx| {
+                        let (Some(bounds), Some(on_chip)) = (bounds.first(), &on_chip) else {
+                            return;
+                        };
+                        if measured.get() == Some(*bounds) {
+                            return;
+                        }
+                        measured.set(Some(*bounds));
+                        let screen = |value: Pixels, origin: i32| {
+                            origin + (f32::from(value) * scale).round() as i32
+                        };
+                        on_chip(
+                            Rect {
+                                left: screen(bounds.left(), origin.0),
+                                top: screen(bounds.top(), origin.1),
+                                right: screen(bounds.right(), origin.0),
+                                bottom: screen(bounds.bottom(), origin.1),
+                            },
+                            window,
+                            cx,
+                        );
+                    })
+                    // 窗口区域是矩形：状态条不能有圆角和投影，否则角上会露出强调色。
+                    .child(
+                        div()
+                            .h(px(CHIP_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .gap(space(1.5))
+                            .px(space(2.))
+                            .bg(tokens.surface.overlay)
+                            .kp_text(TextSize::Xs)
+                            .text_color(tokens.text.primary)
+                            .whitespace_nowrap()
+                            .children(dot.map(|color| {
                                 div().flex_none().size(px(6.)).rounded_full().bg(color)
-                            }),
-                        )
-                        .child(text),
-                ),
-        )
+                            }))
+                            .child(text),
+                    ),
+            )
     }
 }
 
@@ -146,12 +164,19 @@ fn status(session: &ScrollSession, cx: &App) -> (SharedString, Option<Hsla>) {
 
 pub struct ControlView {
     session: Entity<ScrollSession>,
+    focus: FocusHandle,
 }
 
 impl ControlView {
-    pub fn new(session: Entity<ScrollSession>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<ScrollSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { session, focus }
     }
 
     fn button(&self, command: Command, enabled: bool, cx: &App) -> impl IntoElement {
@@ -197,6 +222,19 @@ impl Render for ControlView {
 
         div()
             .size_full()
+            .track_focus(&self.focus)
+            // macOS 没有键盘钩子：控制窗口被点过、成为 key window 后按键从这里来，没点过只能用按钮。
+            // Windows 的控制窗口不激活，按键由钩子转发（`scroll::key`）。
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = match event.keystroke.key.as_str() {
+                    "escape" => Key::Escape,
+                    "enter" => Key::Enter,
+                    "space" => Key::Space,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.session.update(cx, |session, cx| session.key(key, cx));
+            }))
             .flex()
             .flex_col()
             .items_center()

@@ -4,7 +4,7 @@
 //! 每块屏的截图按它的物理像素存，[`Monitor`] 负责两者换算。
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
