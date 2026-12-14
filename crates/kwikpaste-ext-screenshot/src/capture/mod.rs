@@ -151,6 +151,24 @@ impl Monitor {
         }
         RgbImage::from_raw(rect.width() as u32, rect.height() as u32, rgb)
     }
+
+    /// 按像素裁出一块 BGRA（马赛克、模糊用）；`rect` 要整个在这块屏里。
+    pub fn bgra(&self, rect: Rect) -> Option<Vec<u8>> {
+        if rect.intersect(self.pixel_bounds()) != Some(rect) {
+            return None;
+        }
+        let bytes = self.image.as_bytes(0)?;
+        let stride = self.width as usize * 4;
+        let mut bgra = Vec::with_capacity(rect.width() as usize * rect.height() as usize * 4);
+        for y in rect.top as usize..rect.bottom as usize {
+            bgra.extend_from_slice(
+                bytes.get(
+                    y * stride + rect.left as usize * 4..y * stride + rect.right as usize * 4,
+                )?,
+            );
+        }
+        Some(bgra)
+    }
 }
 
 /// 光标下最上层的窗口与这块屏相交的部分（像素）。

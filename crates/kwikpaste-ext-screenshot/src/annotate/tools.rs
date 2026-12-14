@@ -1,6 +1,6 @@
 //! 工具和每个工具记住的变体、样式。
 
-use super::model::{Color, Filter, Level, Shape, Style, push_point, rect_from, snap45};
+use super::model::{Annotation, Color, Filter, Level, Shape, Style, push_point, rect_from, snap45};
 use crate::geometry::Point;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +37,23 @@ impl Tool {
     /// 会画出新标注的工具（Select、Eraser 不算）。
     pub fn draws(self) -> bool {
         !matches!(self, Tool::Select | Tool::Eraser)
+    }
+
+    /// 画出这种形状的工具。
+    pub fn for_shape(shape: &Shape) -> Tool {
+        match shape {
+            Shape::Rect { .. } => Tool::Shape,
+            Shape::Line { .. } => Tool::Line,
+            Shape::Pen {
+                highlighter: false, ..
+            } => Tool::Pen,
+            Shape::Pen {
+                highlighter: true, ..
+            } => Tool::Highlighter,
+            Shape::Text { .. } => Tool::Text,
+            Shape::Number { .. } => Tool::Number,
+            Shape::Filter { .. } => Tool::Filter,
+        }
     }
 
     fn index(self) -> usize {
@@ -129,6 +146,91 @@ impl Remembered {
                 rect: rect_from(from, to, false),
                 filter: self.filter,
             }),
+        }
+    }
+
+    /// 记下这个标注的变体和样式，当作画它的那种工具的，返回那种工具。
+    pub fn learn(&mut self, annotation: &Annotation) -> Tool {
+        let tool = Tool::for_shape(&annotation.shape);
+        self.set_style(tool, annotation.style);
+        match annotation.shape {
+            Shape::Rect {
+                ellipse, filled, ..
+            } => {
+                self.ellipse = ellipse;
+                self.filled = filled;
+            }
+            Shape::Line { arrow, .. } => self.arrow = arrow,
+            Shape::Filter { filter, .. } => self.filter = filter,
+            Shape::Pen { .. } | Shape::Text { .. } | Shape::Number { .. } => {}
+        }
+        tool
+    }
+
+    /// 按画它的那种工具记住的变体和样式改这个标注。
+    pub fn apply(&self, annotation: &mut Annotation) {
+        annotation.style = self.style(Tool::for_shape(&annotation.shape));
+        match &mut annotation.shape {
+            Shape::Rect {
+                ellipse, filled, ..
+            } => {
+                *ellipse = self.ellipse;
+                *filled = self.filled;
+            }
+            Shape::Line { arrow, .. } => *arrow = self.arrow,
+            Shape::Filter { filter, .. } => *filter = self.filter,
+            Shape::Pen { .. } | Shape::Text { .. } | Shape::Number { .. } => {}
+        }
+    }
+}
+
+/// 样式条第一段的变体按钮。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    Rect,
+    Ellipse,
+    Stroke,
+    Fill,
+    Arrow,
+    Line,
+    Mosaic,
+    Blur,
+}
+
+impl Variant {
+    /// 这个工具的变体，两个一组，一组里只有一个开着。
+    pub fn of(tool: Tool) -> &'static [[Variant; 2]] {
+        match tool {
+            Tool::Shape => &[
+                [Variant::Rect, Variant::Ellipse],
+                [Variant::Stroke, Variant::Fill],
+            ],
+            Tool::Line => &[[Variant::Arrow, Variant::Line]],
+            Tool::Filter => &[[Variant::Mosaic, Variant::Blur]],
+            _ => &[],
+        }
+    }
+
+    pub fn is_on(self, tools: &Remembered) -> bool {
+        match self {
+            Variant::Rect => !tools.ellipse,
+            Variant::Ellipse => tools.ellipse,
+            Variant::Stroke => !tools.filled,
+            Variant::Fill => tools.filled,
+            Variant::Arrow => tools.arrow,
+            Variant::Line => !tools.arrow,
+            Variant::Mosaic => tools.filter == Filter::Mosaic,
+            Variant::Blur => tools.filter == Filter::Blur,
+        }
+    }
+
+    pub fn apply(self, tools: &mut Remembered) {
+        match self {
+            Variant::Rect | Variant::Ellipse => tools.ellipse = self == Variant::Ellipse,
+            Variant::Stroke | Variant::Fill => tools.filled = self == Variant::Fill,
+            Variant::Arrow | Variant::Line => tools.arrow = self == Variant::Arrow,
+            Variant::Mosaic => tools.filter = Filter::Mosaic,
+            Variant::Blur => tools.filter = Filter::Blur,
         }
     }
 }
@@ -264,6 +366,56 @@ mod tests {
         for tool in Tool::ALL {
             if tool != Tool::Pen {
                 assert_eq!(tools.style(tool), Remembered::default().style(tool));
+            }
+        }
+    }
+
+    #[test]
+    fn a_selected_annotation_is_restyled_through_its_tool_memory() {
+        let green = Style {
+            color: Color::Green,
+            level: Level::Small,
+        };
+        let mut annotation = Annotation {
+            id: 0,
+            shape: Shape::Rect {
+                rect: Rect::default(),
+                ellipse: true,
+                filled: false,
+            },
+            style: green,
+        };
+        let mut tools = Remembered::default();
+        assert_eq!(tools.learn(&annotation), Tool::Shape);
+        assert_eq!(tools.style(Tool::Shape), green);
+        assert!(Variant::Ellipse.is_on(&tools) && Variant::Stroke.is_on(&tools));
+
+        Variant::Fill.apply(&mut tools);
+        Variant::Rect.apply(&mut tools);
+        tools.apply(&mut annotation);
+        assert_eq!(
+            annotation.shape,
+            Shape::Rect {
+                rect: Rect::default(),
+                ellipse: false,
+                filled: true,
+            }
+        );
+        assert_eq!(annotation.style, green);
+    }
+
+    #[test]
+    fn each_variant_pair_has_exactly_one_on() {
+        let mut tools = Remembered::default();
+        for tool in Tool::ALL {
+            for pair in Variant::of(tool) {
+                for variant in pair {
+                    variant.apply(&mut tools);
+                    assert_eq!(
+                        pair.map(|other| other.is_on(&tools)),
+                        pair.map(|other| other == *variant)
+                    );
+                }
             }
         }
     }

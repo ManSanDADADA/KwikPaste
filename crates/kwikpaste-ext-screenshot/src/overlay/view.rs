@@ -5,31 +5,43 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
-    Font, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _,
+    PathBuilder, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, TextRun, Window, canvas, div, img, point,
     prelude::FluentBuilder as _, px, size,
 };
-use kwikpaste_ui::theme::{self, TextSize, fonts, radius, space};
-use kwikpaste_ui::{Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, wrap_rows};
+use kwikpaste_ui::theme::{self, TextSize, radius, space};
+use kwikpaste_ui::{
+    Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, TooltipExt as _, wrap_rows,
+};
 
-use super::session::{Action, Drag, Session, Stage, Status, View};
+use super::session::{Action, Drag, Press, Restyle, Session, Stage, Status, View};
+use crate::annotate::model::{self, Color, Filter, Grip, Level, Shape};
+use crate::annotate::paint::{self, ui_font};
+use crate::annotate::pixels;
+use crate::annotate::tools::{Tool, Variant};
 use crate::capture::Monitor;
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::keys::{Key, arrow_step};
 use crate::layout::{self, Colors};
 use crate::paragraphs::Paragraph;
-use crate::strings::{LANGUAGES, PIN, RECOGNIZE, SAVE, TRANSLATE, language_name, strings};
+use crate::strings::{
+    LANGUAGES, PIN, RECOGNIZE, REDO, SAVE, TRANSLATE, UNDO, language_name, strings,
+};
 use crate::text_layer;
 
-/// 手柄的边长（逻辑像素）；判定半径大一些，好抓。
+/// 选区手柄的边长（逻辑像素）；选中标注的抓点小一号。判定半径见 `session::HANDLE_HIT`。
 const HANDLE_SIZE: f32 = 7.;
-const HANDLE_HIT: f32 = 8.;
+const GRIP_SIZE: f32 = 5.;
+/// 样式条的高度，与工具条的间距。
+const STYLE_BAR_HEIGHT: f32 = 36.;
+const STYLE_BAR_GAP: f32 = 4.;
 /// 放大镜：光标周围 15×15 像素，每像素 8 倍。
 const MAGNIFIER_CELLS: i32 = 15;
 const MAGNIFIER_ZOOM: f32 = 8.;
@@ -48,6 +60,9 @@ struct Patch {
     text: SharedString,
 }
 
+/// 马赛克、模糊结果图的缓存键：标注 id、区域、马赛克还是模糊、强度。
+type FilterKey = (u64, Rect, Filter, Level);
+
 pub struct OverlayView {
     session: Entity<Session>,
     monitor: usize,
@@ -58,6 +73,8 @@ pub struct OverlayView {
     card: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 排好的译文，按翻译的 id 缓存。
     patches: Option<(u64, Vec<Patch>)>,
+    /// 马赛克、模糊的结果图和它盖住的范围（区域在屏内的部分）。
+    filters: Vec<(FilterKey, (Rect, Arc<RenderImage>))>,
 }
 
 impl OverlayView {
@@ -77,12 +94,68 @@ impl OverlayView {
             toolbar: Rc::default(),
             card: Rc::default(),
             patches: None,
+            filters: Vec::new(),
+        }
+    }
+
+    /// 马赛克、模糊的结果图：区域、强度变了才重新生成，不再用的从窗口的图集里删掉。
+    fn update_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        let screen = session.monitors.get(self.monitor);
+        let here = session
+            .selection
+            .is_some_and(|selection| selection.monitor == self.monitor);
+        let wanted = session
+            .annotations
+            .items()
+            .iter()
+            .filter(|_| here)
+            .filter_map(|annotation| match annotation.shape {
+                Shape::Filter { rect, filter } => {
+                    Some((annotation.id, rect, filter, annotation.style.level))
+                }
+                _ => None,
+            });
+        let mut kept = Vec::new();
+        for key in wanted {
+            match self.filters.iter().position(|(cached, _)| *cached == key) {
+                Some(index) => kept.push(self.filters.swap_remove(index)),
+                None => {
+                    if let Some(patch) = screen.and_then(|screen| filter_image(screen, key)) {
+                        kept.push((key, patch));
+                    }
+                }
+            }
+        }
+        let stale = std::mem::replace(&mut self.filters, kept);
+        for (_, (_, image)) in stale {
+            cx.drop_image(image, Some(window));
         }
     }
 }
 
+/// 区域在屏内的部分打上马赛克或模糊，做成图片。
+fn filter_image(
+    screen: &Monitor,
+    (_, rect, filter, level): FilterKey,
+) -> Option<(Rect, Arc<RenderImage>)> {
+    let shown = rect.intersect(screen.pixel_bounds())?;
+    let bgra = screen.bgra(shown)?;
+    let (width, height) = (shown.width() as usize, shown.height() as usize);
+    let filtered = match filter {
+        Filter::Mosaic => pixels::mosaic(&bgra, width, height, level.mosaic_block()),
+        Filter::Blur => pixels::blur(&bgra, width, height, level.blur_radius()),
+    };
+    let image = image::RgbaImage::from_raw(width as u32, height as u32, filtered)?;
+    Some((
+        shown,
+        Arc::new(RenderImage::new(vec![image::Frame::new(image)])),
+    ))
+}
+
 impl Render for OverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_filters(window, cx);
         let viewport = window.viewport_size();
         let session = self.session.read(cx);
         let Some(screen) = session.monitors.get(self.monitor) else {
@@ -102,10 +175,17 @@ impl Render for OverlayView {
             .cursor
             .filter(|cursor| cursor.monitor == self.monitor)
             .map(|cursor| cursor.at);
-        let cursor_style = cursor_style(session, selection, cursor, k);
-        // 导出译图的那一帧只画截图、译文和遮罩。
+        let cursor_style = cursor_style(session, self.monitor, cursor, k);
+        // 导出的那一帧只画截图、标注或译文和遮罩。
         let chrome = !session.exporting;
-        let settled = selection.filter(|_| session.drag.is_none());
+        let settled = selection.filter(|_| !session.adjusting());
+        let shot = session.view == View::Shot;
+        let annotations = selection
+            .filter(|_| shot && !session.annotations.is_empty())
+            .map(|rect| self.annotation_layer(session, rect, k));
+        let selected_marks = selection
+            .filter(|_| shot)
+            .map(|_| selected_marks(session, k, cx));
 
         let text_marks = selection
             .and(session.text_layer())
@@ -174,8 +254,25 @@ impl Render for OverlayView {
         let chip = selection
             .or(hovered)
             .map(|rect| self.chip(session, rect, logical(rect, k), cx));
-        let toolbar = settled.map(|rect| self.toolbar(session, logical(rect, k), viewport, cx));
-        let handles = selection.map(|rect| handles(rect, k, cx));
+        let toolbar_bounds = settled.and_then(|rect| {
+            let measured = self.toolbar.get()?;
+            let origin = geometry::toolbar_origin(logical(rect, k), measured, viewport, px(GAP));
+            Some(Bounds::new(origin, measured))
+        });
+        let toolbar = settled.map(|_| self.toolbar(session, toolbar_bounds, cx));
+        let style_bar = settled
+            .zip(toolbar_bounds)
+            .filter(|_| shot)
+            .and_then(|(rect, toolbar)| {
+                let origin = style_bar_origin(logical(rect, k), toolbar, viewport);
+                self.style_bar(session, origin, cx)
+            });
+        let handles = selection.map(|rect| {
+            Handle::ALL
+                .into_iter()
+                .map(|handle| handle_mark(handle.anchor(rect), HANDLE_SIZE, k, cx))
+                .collect::<Vec<_>>()
+        });
 
         let monitor = self.monitor;
         let to_pixels = move |position: gpui::Point<Pixels>| Point {
@@ -212,7 +309,6 @@ impl Render for OverlayView {
         .absolute()
         .size_full();
 
-        let radius_px = (HANDLE_HIT * k).round() as i32;
         let hole = selection.or(hovered).map(|rect| logical(rect, k));
         div()
             .id("overlay")
@@ -237,7 +333,7 @@ impl Render for OverlayView {
                     let at = to_pixels(event.position);
                     let clicks = event.click_count;
                     this.session.update(cx, |session, cx| {
-                        session.press(monitor, at, clicks, radius_px, cx);
+                        session.press(monitor, at, clicks, k, cx);
                     });
                 }),
             )
@@ -254,6 +350,7 @@ impl Render for OverlayView {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
+            .children(annotations)
             .children(text_marks)
             .children(patches.into_iter().flatten())
             .children(mask(hole, viewport, cx))
@@ -263,11 +360,13 @@ impl Render for OverlayView {
                         hole.map(|rect| outline(rect, px(1.), theme::semantic(cx).accent.solid)),
                     )
                     .children(patch_outline)
+                    .children(selected_marks.into_iter().flatten())
                     .children(handles.into_iter().flatten())
                     .children(chip)
                     .children(hint_here.then(|| hint_bar(hints, cx)))
                     .children(magnifier)
                     .children(toolbar)
+                    .children(style_bar)
                     .children(card)
             })
             .child(listeners)
@@ -276,20 +375,12 @@ impl Render for OverlayView {
 }
 
 impl OverlayView {
-    /// 当前视图的按钮按段排开，段之间画分隔线；译文视图的目标语言放在「‹ 截图」那一段后面。
-    /// 按 [`geometry::toolbar_origin`] 摆放。
-    fn toolbar(
-        &self,
-        session: &Session,
-        selection: Bounds<Pixels>,
-        viewport: gpui::Size<Pixels>,
-        cx: &App,
-    ) -> AnyElement {
+    /// 当前视图的按钮按段排开，段之间画分隔线；截图视图前面是标注工具和撤销、重做两段，
+    /// 译文视图的目标语言放在「‹ 截图」那一段后面。`bounds` 是按上一帧量出的大小用
+    /// [`geometry::toolbar_origin`] 摆好的位置，量出来之前不显示。
+    fn toolbar(&self, session: &Session, bounds: Option<Bounds<Pixels>>, cx: &App) -> AnyElement {
         let tokens = theme::semantic(cx);
-        let measured = self.toolbar.get();
-        let origin = measured.map_or(point(px(0.), px(0.)), |toolbar| {
-            geometry::toolbar_origin(selection, toolbar, viewport, px(GAP))
-        });
+        let origin = bounds.map_or(point(px(0.), px(0.)), |bounds| bounds.origin);
 
         let mut groups: Vec<Vec<AnyElement>> = session
             .view
@@ -307,19 +398,29 @@ impl OverlayView {
         {
             group.insert(0, self.language(session, cx));
         }
-        let children = groups.into_iter().enumerate().flat_map(|(index, group)| {
-            (index > 0)
-                .then(|| kwikpaste_ui::separator(cx).into_any_element())
-                .into_iter()
-                .chain(group)
-        });
+        if session.view == View::Shot {
+            groups.splice(
+                0..0,
+                [
+                    Tool::ALL
+                        .into_iter()
+                        .map(|tool| self.tool_button(session, tool, cx))
+                        .collect(),
+                    vec![
+                        self.history_button(session, false, cx),
+                        self.history_button(session, true, cx),
+                    ],
+                ],
+            );
+        }
+        let children = separated(groups, cx);
 
         let toolbar = self.toolbar.clone();
         div()
             .absolute()
             .left(origin.x)
             .top(origin.y)
-            .when(measured.is_none(), |toolbar| toolbar.invisible())
+            .when(bounds.is_none(), |toolbar| toolbar.invisible())
             .on_children_prepainted(move |bounds, window, _| {
                 let size = bounds.first().map(|bounds| bounds.size);
                 // 绘制中 `refresh` 不生效，下一帧再按量出的大小摆放。
@@ -342,6 +443,234 @@ impl OverlayView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(children),
             )
+            .into_any_element()
+    }
+
+    /// 标注工具按钮，选中的高亮；悬停显示名称和数字键。
+    fn tool_button(&self, session: &Session, tool: Tool, cx: &App) -> AnyElement {
+        let strings = strings(cx);
+        let (icon, name) = match tool {
+            Tool::Select => (IconName::Pointer, strings.tool_select),
+            Tool::Shape => (IconName::Square, strings.tool_shape),
+            Tool::Line => (IconName::ArrowUpRight, strings.tool_line),
+            Tool::Pen => (IconName::PenLine, strings.tool_pen),
+            Tool::Highlighter => (IconName::Highlighter, strings.tool_highlighter),
+            Tool::Text => (IconName::Type, strings.tool_text),
+            Tool::Number => (IconName::NumberCircle, strings.tool_number),
+            Tool::Filter => (IconName::Mosaic, strings.tool_filter),
+            Tool::Eraser => (IconName::Eraser, strings.tool_eraser),
+        };
+        let index = Tool::ALL
+            .iter()
+            .position(|other| *other == tool)
+            .unwrap_or(0);
+        let key = if index == 0 {
+            "V".to_owned()
+        } else {
+            index.to_string()
+        };
+        let entity = self.session.clone();
+        Button::icon(("tool", index), icon, name)
+            .tooltip(format!("{name} {key}"))
+            .selected(session.tool == tool)
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |session, cx| session.set_tool(tool, cx));
+            })
+            .into_any_element()
+    }
+
+    /// 撤销（`redo` 为假）或重做，不能用时置灰。
+    fn history_button(&self, session: &Session, redo: bool, cx: &App) -> AnyElement {
+        let strings = strings(cx);
+        let (icon, name, key, enabled) = if redo {
+            (
+                IconName::Redo,
+                strings.redo,
+                REDO,
+                session.annotations.can_redo(),
+            )
+        } else {
+            (
+                IconName::Undo,
+                strings.undo,
+                UNDO,
+                session.annotations.can_undo(),
+            )
+        };
+        let entity = self.session.clone();
+        Button::icon(("history", usize::from(redo)), icon, name)
+            .tooltip(format!("{name} {key}"))
+            .disabled(!enabled)
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |session, cx| session.undo(redo, cx));
+            })
+            .into_any_element()
+    }
+
+    /// 样式条：变体、颜色（马赛克 / 模糊没有）、三档，作用于选中的标注或当前工具。
+    fn style_bar(
+        &self,
+        session: &Session,
+        origin: gpui::Point<Pixels>,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let (tool, tools) = session.styled()?;
+        let tokens = theme::semantic(cx);
+        let style = tools.style(tool);
+        let mut groups: Vec<Vec<AnyElement>> = Variant::of(tool)
+            .iter()
+            .map(|pair| {
+                pair.iter()
+                    .map(|&variant| self.variant_button(variant, variant.is_on(&tools), cx))
+                    .collect()
+            })
+            .collect();
+        if tool != Tool::Filter {
+            groups.push(
+                Color::ALL
+                    .into_iter()
+                    .map(|color| self.swatch(color, color == style.color, cx))
+                    .collect(),
+            );
+        }
+        groups.push(
+            Level::ALL
+                .into_iter()
+                .map(|level| self.level_button(level, level == style.level, cx))
+                .collect(),
+        );
+
+        Some(
+            div()
+                .id("style-bar")
+                .absolute()
+                .left(origin.x)
+                .top(origin.y)
+                .h(px(STYLE_BAR_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(space(0.5))
+                .px(space(1.))
+                .rounded(radius::MD)
+                .bg(tokens.surface.overlay)
+                .shadow(tight_shadow(cx))
+                .cursor(CursorStyle::Arrow)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(separated(groups, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn variant_button(&self, variant: Variant, on: bool, cx: &App) -> AnyElement {
+        let strings = strings(cx);
+        let (icon, name) = match variant {
+            Variant::Rect => (IconName::Square, strings.rect),
+            Variant::Ellipse => (IconName::Circle, strings.ellipse),
+            Variant::Stroke => (IconName::Square, strings.stroke),
+            Variant::Fill => (IconName::SquareFill, strings.fill),
+            Variant::Arrow => (IconName::ArrowUpRight, strings.arrow),
+            Variant::Line => (IconName::Minus, strings.line),
+            Variant::Mosaic => (IconName::Mosaic, strings.mosaic),
+            Variant::Blur => (IconName::Droplet, strings.blur),
+        };
+        let entity = self.session.clone();
+        Button::icon(("variant", variant as usize), icon, name)
+            .small()
+            .selected(on)
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |session, cx| {
+                    session.restyle(Restyle::Variant(variant), cx);
+                });
+            })
+            .into_any_element()
+    }
+
+    /// 色块：选中的外面套一圈。
+    fn swatch(&self, color: Color, on: bool, cx: &App) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let entity = self.session.clone();
+        div()
+            .id(("color", color as usize))
+            .flex_none()
+            .size(px(22.))
+            .p(px(2.))
+            .rounded_full()
+            .border_1()
+            .border_color(if on {
+                tokens.text.primary
+            } else {
+                theme::transparent()
+            })
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |session, cx| session.restyle(Restyle::Color(color), cx));
+            })
+            .child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(tokens.border.default)
+                    .bg(paint::color(color)),
+            )
+            .into_any_element()
+    }
+
+    /// 三档（粗细、字号、大小、强度）：大小不同的圆点。
+    fn level_button(&self, level: Level, on: bool, cx: &App) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let strings = strings(cx);
+        let (dot, name) = match level {
+            Level::Small => (4., strings.small),
+            Level::Medium => (7., strings.medium),
+            Level::Large => (11., strings.large),
+        };
+        let entity = self.session.clone();
+        div()
+            .id(("level", level as usize))
+            .flex_none()
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(radius::SM)
+            .cursor_pointer()
+            .when(on, |button| button.bg(tokens.fill.default))
+            .hover(|style| style.bg(tokens.fill.hover))
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |session, cx| session.restyle(Restyle::Level(level), cx));
+            })
+            .kp_tooltip(name)
+            .child(div().size(px(dot)).rounded_full().bg(if on {
+                tokens.text.primary
+            } else {
+                tokens.text.secondary
+            }))
+            .into_any_element()
+    }
+
+    /// 标注层：放在选区位置、裁掉选区外的部分，标注按先后叠放。
+    fn annotation_layer(&self, session: &Session, rect: Rect, k: f32) -> AnyElement {
+        let bounds = logical(rect, k);
+        let origin = Point {
+            x: rect.left,
+            y: rect.top,
+        };
+        div()
+            .absolute()
+            .left(bounds.left())
+            .top(bounds.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .overflow_hidden()
+            .children(session.annotations.items().iter().map(|annotation| {
+                let patch = self
+                    .filters
+                    .iter()
+                    .find(|((id, ..), _)| *id == annotation.id)
+                    .map(|(_, patch)| patch.clone());
+                paint::element(annotation, origin, k, patch)
+            }))
             .into_any_element()
     }
 
@@ -628,14 +957,6 @@ pub fn measure(text: &str, window: &Window) -> Vec<f32> {
         .collect()
 }
 
-/// 正文字体（常规字重）：译文排版和量宽都用它，和 [`wrap_rows`] 折行用的一致。
-fn ui_font() -> Font {
-    let mut font = gpui::font(fonts::UI_FAMILY);
-    font.fallbacks = Some(fonts::ui_fallbacks());
-    font.weight = FontWeight::NORMAL;
-    font
-}
-
 /// 每段译文：取色、按框宽折行、缩字号（逻辑像素）。`image` 是选区。
 fn lay_out(
     paragraphs: &[Paragraph],
@@ -802,44 +1123,108 @@ fn key(event: &KeyDownEvent) -> Option<Key> {
     })
 }
 
-fn cursor_style(
-    session: &Session,
-    selection: Option<Rect>,
-    cursor: Option<Point>,
-    k: f32,
-) -> CursorStyle {
-    let handle = match session.drag {
-        Some(Drag::Handle { handle, .. }) => Some(handle),
-        Some(Drag::Select { .. }) => None,
-        None => selection
-            .zip(cursor)
-            .and_then(|(rect, at)| geometry::handle_at(rect, at, (HANDLE_HIT * k).round() as i32)),
+/// 拖动中按拖的东西定；没在拖时按在光标处按下会做什么定（见 [`Session::route`]）。
+/// GPUI 在 Windows 上没有“移动”光标，张开 / 握住的手在那里显示成箭头。
+fn cursor_style(session: &Session, monitor: usize, cursor: Option<Point>, k: f32) -> CursorStyle {
+    match &session.drag {
+        Some(
+            Drag::Handle { handle, .. }
+            | Drag::Grip {
+                grip: Grip::Handle(handle),
+                ..
+            },
+        ) => return resize_cursor(*handle),
+        Some(Drag::Move { .. }) => return CursorStyle::ClosedHand,
+        Some(_) => return CursorStyle::Crosshair,
+        None => {}
+    }
+    let Some(at) = cursor else {
+        return CursorStyle::Crosshair;
     };
-    let on_text = |at: Point| {
-        session.text_layer().is_some_and(|layer| {
-            layer
-                .line_at((at.x as f32 + 0.5, at.y as f32 + 0.5))
-                .is_some()
-        })
-    };
-    match handle {
-        Some(Handle::TopLeft | Handle::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
-        Some(Handle::TopRight | Handle::BottomLeft) => CursorStyle::ResizeUpRightDownLeft,
-        Some(Handle::Top | Handle::Bottom) => CursorStyle::ResizeUpDown,
-        Some(Handle::Left | Handle::Right) => CursorStyle::ResizeLeftRight,
-        None if session.drag.is_none()
-            && selection
-                .zip(cursor)
-                .is_some_and(|(rect, at)| rect.contains(at)) =>
-        {
-            if cursor.is_some_and(on_text) {
+    match session.route(monitor, at, k) {
+        Press::Handle(handle) | Press::Grip(_, Grip::Handle(handle)) => resize_cursor(handle),
+        Press::Move(_) => CursorStyle::OpenHand,
+        Press::Inside => {
+            let on_text = session.text_layer().is_some_and(|layer| {
+                layer
+                    .line_at((at.x as f32 + 0.5, at.y as f32 + 0.5))
+                    .is_some()
+            });
+            if on_text {
                 CursorStyle::IBeam
             } else {
                 CursorStyle::Arrow
             }
         }
-        None => CursorStyle::Crosshair,
+        Press::Ignore => CursorStyle::Arrow,
+        Press::Grip(..) | Press::Erase | Press::Draw | Press::Reselect => CursorStyle::Crosshair,
     }
+}
+
+fn resize_cursor(handle: Handle) -> CursorStyle {
+    match handle {
+        Handle::TopLeft | Handle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        Handle::TopRight | Handle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        Handle::Top | Handle::Bottom => CursorStyle::ResizeUpDown,
+        Handle::Left | Handle::Right => CursorStyle::ResizeLeftRight,
+    }
+}
+
+/// 几段按钮，段之间画分隔线。
+fn separated(groups: Vec<Vec<AnyElement>>, cx: &App) -> impl Iterator<Item = AnyElement> + '_ {
+    groups
+        .into_iter()
+        .enumerate()
+        .flat_map(move |(index, group)| {
+            (index > 0)
+                .then(|| kwikpaste_ui::separator(cx).into_any_element())
+                .into_iter()
+                .chain(group)
+        })
+}
+
+/// 样式条左上角：左边与工具条对齐；工具条在选区下方时放在工具条下方，否则放在工具条上方；
+/// 这一边放不下就换另一边。
+fn style_bar_origin(
+    selection: Bounds<Pixels>,
+    toolbar: Bounds<Pixels>,
+    viewport: gpui::Size<Pixels>,
+) -> gpui::Point<Pixels> {
+    let height = px(STYLE_BAR_HEIGHT);
+    let below = toolbar.bottom() + px(STYLE_BAR_GAP);
+    let above = toolbar.top() - px(STYLE_BAR_GAP) - height;
+    let fits_below = below + height <= viewport.height;
+    let y = if (toolbar.top() >= selection.bottom() && fits_below) || above < px(0.) {
+        below
+    } else {
+        above
+    };
+    point(toolbar.left(), y)
+}
+
+/// 选中的标注：外框画 1 像素强调色框，矩形类、线的抓点比选区手柄小一号。
+fn selected_marks(session: &Session, k: f32, cx: &App) -> Vec<AnyElement> {
+    let Some(annotation) = session
+        .annotations
+        .selected
+        .and_then(|id| session.annotations.get(id))
+    else {
+        return Vec::new();
+    };
+    let frame = model::bounds(&annotation.shape, annotation.style, k);
+    std::iter::once(outline(
+        logical(frame, k),
+        px(1.),
+        theme::semantic(cx).accent.solid,
+    ))
+    .chain(
+        session
+            .annotations
+            .grips()
+            .into_iter()
+            .map(|(_, at)| handle_mark(at, GRIP_SIZE, k, cx)),
+    )
+    .collect()
 }
 
 /// 选区（或悬停的窗口）外压暗；没有时整屏压暗。
@@ -891,24 +1276,18 @@ fn outline(rect: Bounds<Pixels>, width: Pixels, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-fn handles(rect: Rect, k: f32, cx: &App) -> Vec<AnyElement> {
+/// 手柄、抓点：白底强调色边的小方块，中心在 `at`（像素），边长 `side`（逻辑像素）。
+fn handle_mark(at: Point, side: f32, k: f32, cx: &App) -> AnyElement {
     let tokens = theme::semantic(cx);
-    let half = HANDLE_SIZE / 2.;
-    Handle::ALL
-        .into_iter()
-        .map(|handle| {
-            let anchor = handle.anchor(rect);
-            div()
-                .absolute()
-                .left(px(anchor.x as f32 / k - half))
-                .top(px(anchor.y as f32 / k - half))
-                .size(px(HANDLE_SIZE))
-                .bg(tokens.white)
-                .border_1()
-                .border_color(tokens.accent.solid)
-                .into_any_element()
-        })
-        .collect()
+    div()
+        .absolute()
+        .left(px(at.x as f32 / k - side / 2.))
+        .top(px(at.y as f32 / k - side / 2.))
+        .size(px(side))
+        .bg(tokens.white)
+        .border_1()
+        .border_color(tokens.accent.solid)
+        .into_any_element()
 }
 
 fn hint_bar(hints: &'static [crate::strings::Hint], cx: &App) -> AnyElement {

@@ -120,7 +120,7 @@ fn open(capture: Capture, view: View, started: Instant, cx: &mut AsyncApp) {
             .iter()
             .map(|monitor| native::options(monitor.display))
             .collect();
-        let session = cx.new(|cx| Session::new(capture, view, host::context(cx), false));
+        let session = cx.new(|cx| Session::new(capture, view, false, cx));
         let mut shown = Vec::new();
         for (index, (bounds, options)) in bounds.into_iter().zip(options).enumerate() {
             let mut native = None;
@@ -172,7 +172,7 @@ pub fn open_selftest(capture: Capture, cx: &mut App) -> Option<(AnyWindowHandle,
         let fit = (1000. / width).min(700. / height).min(1.);
         gpui::size(gpui::px(width * fit), gpui::px(height * fit))
     })?;
-    let session = cx.new(|cx| Session::new(capture, View::Shot, host::context(cx), true));
+    let session = cx.new(|cx| Session::new(capture, View::Shot, true, cx));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size, cx)),
         focus: false,

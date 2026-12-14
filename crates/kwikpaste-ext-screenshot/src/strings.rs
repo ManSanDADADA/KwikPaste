@@ -26,7 +26,7 @@ pub struct Strings {
     pub offline: &'static str,
     /// 选区没能裁出图片（工具条操作失败，留在覆盖层上）。
     pub capture_failed: &'static str,
-    /// 没能画出译图（复制译图、贴到屏幕失败，留在覆盖层上）。
+    /// 没能画出带标注的截图或译图（导出失败，留在覆盖层上）。
     pub export_failed: &'static str,
     /// 状态条。
     pub recognizing: &'static str,
@@ -88,7 +88,6 @@ pub struct Strings {
 
 /// 快捷键的显示写法，工具条悬停提示和提示条用。
 #[cfg(target_os = "macos")]
-#[allow(dead_code)]
 mod shortcut {
     pub const SELECT_ALL: &str = "⌘A";
     pub const COPY: &str = "⌘C";
@@ -100,7 +99,6 @@ mod shortcut {
     pub const REDO: &str = "⇧⌘Z";
 }
 #[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
 mod shortcut {
     pub const SELECT_ALL: &str = "Ctrl+A";
     pub const COPY: &str = "Ctrl+C";
@@ -142,7 +140,7 @@ static ZH_CN: Strings = Strings {
     needs_translate: "需要「翻译」扩展，可在偏好设置 → 扩展里安装",
     offline: "离线模式下不能翻译",
     capture_failed: "没能截取选区",
-    export_failed: "没能生成译图",
+    export_failed: "没能生成图片",
     recognizing: "识别中…",
     recognized: |lines, engine, ms| format!("识别到 {lines} 行 · {engine} · {ms} ms"),
     no_text: "没有识别到文字",
@@ -235,7 +233,7 @@ static EN_US: Strings = Strings {
     needs_translate: "Requires the Translate extension (Preferences → Extensions)",
     offline: "Translation is unavailable in offline mode",
     capture_failed: "Could not capture the selection",
-    export_failed: "Could not render the translated image",
+    export_failed: "Could not render the image",
     recognizing: "Recognizing…",
     recognized: |lines, engine, ms| {
         let noun = if lines == 1 { "line" } else { "lines" };

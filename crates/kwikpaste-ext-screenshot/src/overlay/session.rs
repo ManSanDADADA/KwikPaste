@@ -7,14 +7,16 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, App, Context, SharedString};
+use gpui::{AnyWindowHandle, App, Context, Global, SharedString};
 use image::{RgbImage, RgbaImage, buffer::ConvertBuffer as _, imageops};
 use kwikpaste_ext_protocol::{
-    ScreenshotContent, ScreenshotContext, ScreenshotEvent, ScreenshotMode, ScreenshotReply,
-    TextLine, TranslateAvailability,
+    ScreenshotContent, ScreenshotEvent, ScreenshotMode, ScreenshotReply, TextLine,
+    TranslateAvailability,
 };
 
 use super::view;
+use crate::annotate::model::{self, Annotations, Color, Grip, Level, Shape};
+use crate::annotate::tools::{Remembered, Tool, Variant};
 use crate::capture::{self, Capture, Monitor};
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::host;
@@ -26,6 +28,14 @@ use crate::text_layer::{self, TextLayer};
 
 /// 选区定下来之后等这么久再识别：连按方向键微调时只识别最后一次。
 const SETTLE: Duration = Duration::from_millis(150);
+/// 手柄、抓点的判定半径（逻辑像素），比画出来的大一些，好抓。
+pub const HANDLE_HIT: f32 = 8.;
+
+/// 每个工具记住的变体和样式：截图之间保留，直到快贴退出（扩展常驻）。
+#[derive(Default)]
+struct RememberedTools(Remembered);
+
+impl Global for RememberedTools {}
 
 /// 选区定下后的视图：截图视图，或识字、翻译之后的文字视图、译文视图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +124,40 @@ pub enum Action {
     CopyTranslatedImage,
 }
 
+/// 导出的画面：带标注的截图，或译图。
+enum Rendered {
+    Annotated(RgbImage),
+    Translated(RgbImage),
+}
+
+/// 样式条上的一次修改。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restyle {
+    Variant(Variant),
+    Color(Color),
+    Level(Level),
+}
+
+/// 在某处按下左键会做什么（光标形状也按它定）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// 拖选区手柄改范围。
+    Handle(Handle),
+    /// 拖选中标注的抓点。
+    Grip(u64, Grip),
+    /// 选中并拖动这个标注。
+    Move(u64),
+    Erase,
+    /// 用当前工具画新标注。
+    Draw,
+    /// 选区里其余的地方：截图视图取消选中标注（双击复制），文字视图选文字。
+    Inside,
+    /// 丢掉选区重新框选。
+    Reselect,
+    /// 有标注时在选区外按下：什么都不做，免得误丢标注。
+    Ignore,
+}
+
 /// 工具条操作失败的原因，显示在状态条上。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -175,7 +219,7 @@ pub struct Cursor {
     pub at: Point,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Drag {
     /// 左键按下：移动不到 4 像素松开是单击（选中窗口），否则是拖动框选。
     Select { monitor: usize, from: Point },
@@ -185,6 +229,19 @@ pub enum Drag {
         from: Point,
         start: Rect,
     },
+    /// 画新标注 `id`。
+    Draw { id: u64, from: Point },
+    /// 拖动标注。
+    Move { id: u64, from: Point, start: Shape },
+    /// 拖选中标注的抓点。
+    Grip {
+        id: u64,
+        grip: Grip,
+        from: Point,
+        start: Shape,
+    },
+    /// 橡皮擦拖过；`k` 是像素 / 逻辑像素（命中的宽容度按逻辑像素算）。
+    Erase { k: f32 },
 }
 
 pub struct Session {
@@ -210,8 +267,13 @@ pub struct Session {
     pub hovered_paragraph: Option<usize>,
     /// 下拉里手动选的目标语言；`None` 时按翻译设置的方向。只影响这一次截图。
     pub target: Option<String>,
-    /// 导出译图的那一帧：不画悬停框、选区边框、手柄、工具条这些。
+    /// 导出画面的那一帧：不画悬停框、选区边框、手柄、工具条这些。
     pub exporting: bool,
+    /// 标注都在选区所在的屏上，选区丢掉时一起清空。
+    pub annotations: Annotations,
+    pub tool: Tool,
+    /// 打开时从 [`RememberedTools`] 拷进来，改样式时写回去。
+    tools: Remembered,
     /// 选区每变一次加一：旧选区的识别、翻译回复到了也不用。
     generation: u64,
     /// 每发一次翻译加一：换目标语言后旧的回复不用。
@@ -224,7 +286,8 @@ pub struct Session {
 
 impl Session {
     /// 想要的视图不能用（没装识别、翻译）时退回截图视图。
-    pub fn new(capture: Capture, view: View, context: &ScreenshotContext, selftest: bool) -> Self {
+    pub fn new(capture: Capture, view: View, selftest: bool, cx: &App) -> Self {
+        let context = host::context(cx);
         let view = match view {
             View::Text if !context.ocr => View::Shot,
             View::Translate
@@ -251,6 +314,12 @@ impl Session {
             hovered_paragraph: None,
             target: None,
             exporting: false,
+            annotations: Annotations::default(),
+            tool: Tool::Select,
+            tools: cx
+                .try_global::<RememberedTools>()
+                .map(|tools| tools.0.clone())
+                .unwrap_or_default(),
             generation: 0,
             translations: 0,
             handles: Vec::new(),
@@ -295,6 +364,11 @@ impl Session {
         self.status = Status::Empty;
     }
 
+    /// 正在框选或拖选区手柄（这时显示放大镜、不显示工具条）。
+    pub fn adjusting(&self) -> bool {
+        matches!(self.drag, Some(Drag::Select { .. } | Drag::Handle { .. }))
+    }
+
     /// 还没有选区时光标下的窗口（与当前屏相交）：高亮它，单击就选中它。
     pub fn hovered(&self) -> Option<Selection> {
         if self.selection.is_some() || matches!(self.drag, Some(Drag::Handle { .. })) {
@@ -314,9 +388,9 @@ impl Session {
         capture::window_at(&self.windows, screen, at).or(Some(screen.pixel_bounds()))
     }
 
-    /// 放大镜：框选过程中（还没有选区或正在拖动）显示在光标旁。
+    /// 放大镜：框选过程中（还没有选区或正在框选、拖手柄）显示在光标旁。
     pub fn magnifier(&self) -> Option<Cursor> {
-        (self.selection.is_none() || self.drag.is_some())
+        (self.selection.is_none() || self.adjusting())
             .then_some(self.cursor)
             .flatten()
     }
@@ -329,53 +403,189 @@ impl Session {
             .map(|recognition| &recognition.layer)
     }
 
+    /// 在 `monitor` 的 `at` 按下左键会做什么；`k` 是这块屏的像素 / 逻辑像素。
+    pub fn route(&self, monitor: usize, at: Point, k: f32) -> Press {
+        match self
+            .selection
+            .filter(|selection| selection.monitor == monitor)
+        {
+            Some(selection) => route(
+                at,
+                selection.rect,
+                (HANDLE_HIT * k).round() as i32,
+                &self.annotations,
+                self.tool,
+                self.view,
+                k,
+            ),
+            None if self.can_reselect() => Press::Reselect,
+            None => Press::Ignore,
+        }
+    }
+
     /// 左键按下；`clicks` 是连击次数（截图视图双击复制，文字视图双击选一行）。
     pub fn press(
         &mut self,
         monitor: usize,
         at: Point,
         clicks: usize,
-        handle_radius: i32,
+        k: f32,
         cx: &mut Context<Self>,
     ) {
         self.cursor = Some(Cursor { monitor, at });
-        if let Some(selection) = self
-            .selection
-            .filter(|selection| selection.monitor == monitor)
-        {
-            if let Some(handle) = geometry::handle_at(selection.rect, at, handle_radius) {
-                self.drag = Some(Drag::Handle {
-                    handle,
-                    from: at,
-                    start: selection.rect,
-                });
-                cx.notify();
-                return;
-            }
-            if selection.rect.contains(at) {
-                match self.view {
-                    View::Shot if clicks >= 2 => self.run(Action::Copy, cx),
-                    View::Shot | View::Translate => {}
-                    View::Text => self.press_text(at, clicks, cx),
+        match self.route(monitor, at, k) {
+            Press::Handle(handle) => {
+                if let Some(selection) = self.selection {
+                    self.drag = Some(Drag::Handle {
+                        handle,
+                        from: at,
+                        start: selection.rect,
+                    });
                 }
-                return;
             }
+            Press::Grip(id, grip) => {
+                if let Some(start) = self.annotations.get(id).map(|item| item.shape.clone()) {
+                    self.annotations.begin();
+                    self.drag = Some(Drag::Grip {
+                        id,
+                        grip,
+                        from: at,
+                        start,
+                    });
+                }
+            }
+            Press::Move(id) => {
+                self.annotations.selected = Some(id);
+                if let Some(start) = self.annotations.get(id).map(|item| item.shape.clone()) {
+                    self.annotations.begin();
+                    self.drag = Some(Drag::Move {
+                        id,
+                        from: at,
+                        start,
+                    });
+                }
+            }
+            Press::Erase => {
+                self.annotations.begin();
+                self.annotations.erase_at(at, k);
+                self.drag = Some(Drag::Erase { k });
+            }
+            Press::Draw => self.draw(at),
+            Press::Inside => match self.view {
+                View::Shot => {
+                    self.annotations.selected = None;
+                    if clicks >= 2 {
+                        self.run(Action::Copy, cx);
+                    }
+                }
+                View::Text => self.press_text(at, clicks),
+                View::Translate => {}
+            },
+            Press::Reselect => {
+                self.drag = Some(Drag::Select { monitor, from: at });
+                self.drop_selection();
+            }
+            Press::Ignore => {}
         }
-        if self.selection.is_some() && !self.can_reselect() {
-            return;
-        }
-        self.drag = Some(Drag::Select { monitor, from: at });
-        self.select(None);
         cx.notify();
     }
 
-    /// 选区外按下、右键时能不能丢掉选区重新框选。
+    /// 用当前工具在 `at` 开始画：序号直接放下，其余加上初始形状再跟着拖动。
+    fn draw(&mut self, at: Point) {
+        let number = self.annotations.next_number();
+        let Some(shape) = self.tools.shape(self.tool, at, at, self.shift, number) else {
+            return;
+        };
+        let style = self.tools.style(self.tool);
+        match self.tool {
+            Tool::Text => {}
+            Tool::Number => {
+                self.annotations.begin();
+                self.annotations.add(shape, style);
+                self.annotations.end();
+            }
+            _ => {
+                self.annotations.begin();
+                let id = self.annotations.add(shape, style);
+                self.drag = Some(Drag::Draw { id, from: at });
+            }
+        }
+    }
+
+    /// 选区外按下、右键时能不能丢掉选区重新框选：有标注时不能，免得误丢。
     fn can_reselect(&self) -> bool {
-        true
+        self.annotations.is_empty()
+    }
+
+    /// 丢掉选区回到框选；这时已没有标注，剩下的撤销记录跟着选区一起清掉。
+    fn drop_selection(&mut self) {
+        self.annotations = Annotations::default();
+        self.select(None);
+    }
+
+    /// 换工具（工具条、数字键、右键），同时取消选中标注。拖动中不换。
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        self.tool = tool;
+        self.annotations.selected = None;
+        cx.notify();
+    }
+
+    /// 样式条作用的对象和它现在的变体、样式：有选中的标注时是它自己的，
+    /// 否则是当前画图工具记住的。不显示样式条时为 `None`。
+    pub fn styled(&self) -> Option<(Tool, Remembered)> {
+        let mut tools = self.tools.clone();
+        match self
+            .annotations
+            .selected
+            .and_then(|id| self.annotations.get(id))
+        {
+            Some(annotation) => Some((tools.learn(annotation), tools)),
+            None => self.tool.draws().then_some((self.tool, tools)),
+        }
+    }
+
+    /// 改样式条：作用于选中的标注（算一步撤销），并记成这种工具下次的变体和样式。
+    pub fn restyle(&mut self, change: Restyle, cx: &mut Context<Self>) {
+        let Some((tool, mut tools)) = self.styled() else {
+            return;
+        };
+        let style = tools.style(tool);
+        match change {
+            Restyle::Variant(variant) => variant.apply(&mut tools),
+            Restyle::Color(color) => tools.set_style(tool, model::Style { color, ..style }),
+            Restyle::Level(level) => tools.set_style(tool, model::Style { level, ..style }),
+        }
+        if let Some(id) = self.annotations.selected {
+            self.annotations.begin();
+            self.annotations
+                .update(id, |annotation| tools.apply(annotation));
+            self.annotations.end();
+        }
+        cx.set_global(RememberedTools(tools.clone()));
+        self.tools = tools;
+        cx.notify();
+    }
+
+    /// 撤销、重做；拖动中不做。
+    pub fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        let changed = if redo {
+            self.annotations.redo()
+        } else {
+            self.annotations.undo()
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     /// 文字层：单击定插入点开始拖选，双击选一行，按在文字外取消选择。
-    fn press_text(&mut self, at: Point, clicks: usize, cx: &mut Context<Self>) {
+    fn press_text(&mut self, at: Point, clicks: usize) {
         let Some(layer) = self.text_layer() else {
             return;
         };
@@ -390,14 +600,13 @@ impl Session {
             (None, Some(caret)) => (Some((caret, caret)), true),
             (None, None) => (None, false),
         };
-        cx.notify();
     }
 
     /// 光标移动。拖动中窗口捕获了鼠标，光标可能已在别的屏上，坐标仍按起点屏算，选区夹在屏内。
     /// `over_card` 是光标在原文卡片上（悬停的段落保持不变）。
     pub fn moved(&mut self, monitor: usize, at: Point, over_card: bool, cx: &mut Context<Self>) {
         self.cursor = Some(Cursor { monitor, at });
-        match self.drag {
+        match self.drag.clone() {
             // 拖出过 4 像素后就一直是框选，哪怕又拖回起点附近。
             Some(Drag::Select { monitor, from })
                 if self.selection.is_some() || !geometry::is_click(from, at) =>
@@ -418,10 +627,41 @@ impl Session {
                         at.y - from.y,
                         self.bounds(selection.monitor),
                     );
-                    self.select(Some(Selection { rect, ..selection }));
+                    // 拖过对边的那一下宽或高是 0：留着上一个选区，不然选区没了，有标注时也不能重新框选。
+                    if !rect.is_empty() {
+                        self.select(Some(Selection { rect, ..selection }));
+                    }
                 }
             }
-            _ => {}
+            Some(Drag::Draw { id, from }) => {
+                let next = self.tools.shape(self.tool, from, at, self.shift, 0);
+                self.annotations
+                    .update(id, |annotation| match (&mut annotation.shape, next) {
+                        (Shape::Pen { points, .. }, _) => model::push_point(points, at),
+                        (shape, Some(next)) => *shape = next,
+                        (_, None) => {}
+                    });
+            }
+            Some(Drag::Move { id, from, start }) => {
+                let shape = model::translate(&start, at.x - from.x, at.y - from.y);
+                self.annotations
+                    .update(id, |annotation| annotation.shape = shape);
+            }
+            Some(Drag::Grip {
+                id,
+                grip,
+                from,
+                start,
+            }) => {
+                let shape =
+                    model::drag_grip(&start, grip, at.x - from.x, at.y - from.y, self.shift);
+                self.annotations
+                    .update(id, |annotation| annotation.shape = shape);
+            }
+            Some(Drag::Erase { k }) => {
+                self.annotations.erase_at(at, k);
+            }
+            Some(Drag::Select { .. }) | None => {}
         }
         if self.selecting
             && let Some(caret) = self
@@ -458,20 +698,38 @@ impl Session {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        if let Drag::Select { monitor, from } = drag {
-            let rect = if self.selection.is_none() && geometry::is_click(from, at) {
-                self.window_under(monitor, from)
-            } else {
-                Some(geometry::span(from, at, self.bounds(monitor)))
-            };
-            self.select(rect.map(|rect| Selection { monitor, rect }));
+        match drag {
+            Drag::Select { monitor, from } => {
+                let rect = if self.selection.is_none() && geometry::is_click(from, at) {
+                    self.window_under(monitor, from)
+                } else {
+                    Some(geometry::span(from, at, self.bounds(monitor)))
+                };
+                self.select(rect.map(|rect| Selection { monitor, rect }));
+            }
+            Drag::Draw { id, .. } => {
+                if self
+                    .annotations
+                    .get(id)
+                    .is_some_and(|annotation| too_small(&annotation.shape))
+                {
+                    self.annotations.remove(id);
+                }
+                self.annotations.end();
+            }
+            Drag::Move { .. } | Drag::Grip { .. } | Drag::Erase { .. } => self.annotations.end(),
+            Drag::Handle { .. } => {}
         }
         self.schedule(cx);
         cx.notify();
     }
 
-    /// 右键：有选区时取消选区回到框选，没有时退出。
+    /// 右键：截图视图里拿着标注工具时先放下工具；否则有选区时取消选区回到框选，没有时退出。
     pub fn right_click(&mut self, cx: &mut Context<Self>) {
+        if self.view == View::Shot && self.tool != Tool::Select && self.selection.is_some() {
+            self.set_tool(Tool::Select, cx);
+            return;
+        }
         if self.selection.is_none() && self.drag.is_none() {
             self.close(cx);
             return;
@@ -480,7 +738,7 @@ impl Session {
             return;
         }
         self.drag = None;
-        self.select(None);
+        self.drop_selection();
         cx.notify();
     }
 
@@ -489,8 +747,20 @@ impl Session {
         match key {
             Key::Escape => self.close(cx),
             Key::Enter => self.run(self.view.main_action(), cx),
+            Key::Arrow { .. } if self.drag.is_some() => {}
+            // 有选中的标注时移动它，每按一下算一步撤销。
+            Key::Arrow { dx, dy } if shot && self.annotations.selected.is_some() => {
+                if let Some(id) = self.annotations.selected {
+                    self.annotations.begin();
+                    self.annotations.update(id, |annotation| {
+                        annotation.shape = model::translate(&annotation.shape, dx, dy);
+                    });
+                    self.annotations.end();
+                    cx.notify();
+                }
+            }
             Key::Arrow { dx, dy } => {
-                if let (Some(selection), None) = (self.selection, self.drag) {
+                if let Some(selection) = self.selection {
                     let rect =
                         geometry::nudge(selection.rect, dx, dy, self.bounds(selection.monitor));
                     self.select(Some(Selection { rect, ..selection }));
@@ -528,6 +798,21 @@ impl Session {
             Key::Recognize if shot => self.run(Action::Recognize, cx),
             Key::Translate if shot => self.run(Action::Translate, cx),
             Key::LongShot if shot => self.run(Action::LongShot, cx),
+            Key::Undo if shot => self.undo(false, cx),
+            Key::Redo if shot => self.undo(true, cx),
+            Key::Delete if shot && self.drag.is_none() => {
+                if let Some(id) = self.annotations.selected {
+                    self.annotations.begin();
+                    self.annotations.remove(id);
+                    self.annotations.end();
+                    cx.notify();
+                }
+            }
+            Key::Tool(n) if shot => {
+                if let Some(tool) = Tool::from_key(n) {
+                    self.set_tool(tool, cx);
+                }
+            }
             Key::Save
             | Key::Pin
             | Key::Recognize
@@ -844,11 +1129,15 @@ impl Session {
         }
     }
 
-    /// 按钮不能用的原因（悬停提示）：识字、翻译要的扩展不可用。没有原因时为 `None`。
+    /// 按钮不能用的原因（悬停提示）：识字、翻译要的扩展不可用，长截图不带标注。
+    /// 没有原因时为 `None`。
     pub fn unavailable(&self, action: Action, cx: &App) -> Option<&'static str> {
         match action {
             Action::Recognize => View::Text.unavailable(cx),
             Action::Translate => View::Translate.unavailable(cx),
+            Action::LongShot if !self.annotations.is_empty() => {
+                Some(strings(cx).long_shot_disabled)
+            }
             _ => None,
         }
     }
@@ -886,6 +1175,11 @@ impl Session {
             Action::LongShot => self.long_shot(cx),
             Action::CopyTranslatedImage => self.export(action, cx),
             Action::Pin if self.view == View::Translate => self.export(action, cx),
+            Action::Copy | Action::Save | Action::Pin
+                if self.view == View::Shot && !self.annotations.is_empty() =>
+            {
+                self.export(action, cx);
+            }
             Action::Copy
             | Action::Save
             | Action::Pin
@@ -928,7 +1222,8 @@ impl Session {
         self.finish(None, None, cx);
     }
 
-    /// 复制译图、贴译图：先把这一帧画成导出状态，下一帧从窗口取图，按选区裁下来再继续。
+    /// 带标注的复制、保存、贴图和复制译图、贴译图：先把这一帧画成导出状态，下一帧从窗口取图，
+    /// 按选区裁下来再继续。
     fn export(&mut self, action: Action, cx: &mut Context<Self>) {
         let Some(selection) = self.selection else {
             return;
@@ -951,7 +1246,7 @@ impl Session {
                     window.on_next_frame(move |window, cx| {
                         let image = window.render_to_image();
                         log::info!(
-                            "the translated image was rendered in {} ms",
+                            "the overlay was rendered for export in {} ms",
                             started.elapsed().as_millis()
                         );
                         let _ = session.update(cx, |session, cx| {
@@ -978,12 +1273,18 @@ impl Session {
             .monitors
             .get(selection.monitor)
             .map_or(0, |monitor| monitor.width);
-        let translated = image
-            .inspect_err(|err| log::error!("the translated image could not be rendered: {err:#}"))
+        let cropped = image
+            .inspect_err(|err| log::error!("the overlay could not be rendered: {err:#}"))
             .ok()
             .and_then(|image| crop_rendered(&image, selection.rect, width));
-        match translated {
-            Some(translated) => self.finish(Some(action), Some(translated), cx),
+        match cropped {
+            Some(image) => {
+                let rendered = match self.view {
+                    View::Shot => Rendered::Annotated(image),
+                    View::Text | View::Translate => Rendered::Translated(image),
+                };
+                self.finish(Some(action), Some(rendered), cx);
+            }
             None => {
                 self.status = Status::Failed(strings(cx).export_failed.into());
                 cx.notify();
@@ -991,13 +1292,13 @@ impl Session {
         }
     }
 
-    /// 关闭覆盖层；`action` 是关闭前要做的操作，`translated` 是导出的译图。打开了存入历史且有过
-    /// 选区时同时发 `Store`，带上已识别的行。先取出要交出去的内容（截图随覆盖层一起释放），
-    /// 编码和交给主程序在关闭之后进行。
+    /// 关闭覆盖层；`action` 是关闭前要做的操作，`rendered` 是导出的画面：带标注的截图代替从截图
+    /// 裁出的原图（复制、保存、贴图、存入历史都用它）。打开了存入历史且有过选区时同时发 `Store`，
+    /// 带上已识别的行。先取出要交出去的内容（截图随覆盖层一起释放），编码和交给主程序在关闭之后进行。
     fn finish(
         &mut self,
         action: Option<Action>,
-        translated: Option<RgbImage>,
+        rendered: Option<Rendered>,
         cx: &mut Context<Self>,
     ) {
         if self.closed {
@@ -1009,11 +1310,18 @@ impl Session {
             Some(Action::CopyTranslation) => self.translated_text(),
             _ => None,
         };
+        let (annotated, translated) = match rendered {
+            Some(Rendered::Annotated(image)) => (Some(image), None),
+            Some(Rendered::Translated(image)) => (None, Some(image)),
+            None => (None, None),
+        };
         let needs_original = matches!(action, Some(Action::Copy | Action::Save | Action::Pin));
-        let original = (needs_original || store)
-            .then_some(self.last)
-            .flatten()
-            .and_then(|selection| self.monitors.get(selection.monitor)?.crop(selection.rect));
+        let original = annotated.or_else(|| {
+            (needs_original || store)
+                .then_some(self.last)
+                .flatten()
+                .and_then(|selection| self.monitors.get(selection.monitor)?.crop(selection.rect))
+        });
         if needs_original && original.is_none() {
             self.status = Status::Failed(strings(cx).capture_failed.into());
             cx.notify();
@@ -1102,6 +1410,65 @@ impl Session {
             }
             super::closed(cx);
         });
+    }
+}
+
+/// 有选区的屏上按下时按顺序判断：选区手柄（优先于画图）→ 选中标注的抓点 → 标注
+/// （「选择」工具点哪个是哪个，画图工具只抓已选中的）→ 橡皮擦 → 在选区里画新标注 →
+/// 选区里其余的地方 → 选区外。文字、译文视图不显示标注，只有手柄、选区里、选区外。
+fn route(
+    at: Point,
+    selection: Rect,
+    radius: i32,
+    annotations: &Annotations,
+    tool: Tool,
+    view: View,
+    k: f32,
+) -> Press {
+    if let Some(handle) = geometry::handle_at(selection, at, radius) {
+        return Press::Handle(handle);
+    }
+    if view == View::Shot {
+        if let Some(id) = annotations.selected
+            && let Some(grip) = annotations.grip_at(at, radius)
+        {
+            return Press::Grip(id, grip);
+        }
+        if let Some(id) = annotations.hit(at, k)
+            && (tool == Tool::Select || annotations.selected == Some(id))
+        {
+            return Press::Move(id);
+        }
+        if tool == Tool::Eraser {
+            return Press::Erase;
+        }
+    }
+    if selection.contains(at) {
+        return if view == View::Shot && tool.draws() {
+            Press::Draw
+        } else {
+            Press::Inside
+        };
+    }
+    if annotations.is_empty() {
+        Press::Reselect
+    } else {
+        Press::Ignore
+    }
+}
+
+/// 松开时太小的新标注不留：矩形、马赛克的宽或高不到 2 像素，线短于 2 像素，画笔不到 2 个点。
+fn too_small(shape: &Shape) -> bool {
+    match shape {
+        Shape::Rect { rect, .. } | Shape::Filter { rect, .. } => {
+            rect.width() < 2 || rect.height() < 2
+        }
+        Shape::Line { from, to, .. } => {
+            let (dx, dy) = (to.x - from.x, to.y - from.y);
+            dx * dx + dy * dy < 4
+        }
+        Shape::Pen { points, .. } => points.len() < 2,
+        Shape::Text { .. } | Shape::Number { .. } => false,
     }
 }
 
@@ -1285,6 +1652,139 @@ mod tests {
         for view in [View::Shot, View::Text, View::Translate] {
             assert_eq!(flat(view).last(), Some(&view.main_action()));
         }
+    }
+
+    const SELECTION: Rect = Rect {
+        left: 100,
+        top: 100,
+        right: 500,
+        bottom: 400,
+    };
+
+    fn p(x: i32, y: i32) -> Point {
+        Point { x, y }
+    }
+
+    /// 选区里一个描边矩形 (200, 200)–(300, 300)，按 `selected` 选中或不选中。
+    fn one_rect(selected: bool) -> (Annotations, u64) {
+        let mut annotations = Annotations::default();
+        let id = annotations.add(
+            Shape::Rect {
+                rect: Rect {
+                    left: 200,
+                    top: 200,
+                    right: 300,
+                    bottom: 300,
+                },
+                ellipse: false,
+                filled: false,
+            },
+            model::Style {
+                color: Color::Red,
+                level: Level::Medium,
+            },
+        );
+        if !selected {
+            annotations.selected = None;
+        }
+        (annotations, id)
+    }
+
+    fn shot(at: Point, annotations: &Annotations, tool: Tool) -> Press {
+        route(at, SELECTION, 8, annotations, tool, View::Shot, 1.)
+    }
+
+    #[test]
+    fn selection_handles_win_over_drawing() {
+        let (annotations, _) = one_rect(false);
+        assert_eq!(
+            shot(p(102, 99), &annotations, Tool::Pen),
+            Press::Handle(Handle::TopLeft)
+        );
+    }
+
+    #[test]
+    fn the_selected_annotation_offers_its_grips() {
+        let (annotations, id) = one_rect(true);
+        assert_eq!(
+            shot(p(301, 299), &annotations, Tool::Shape),
+            Press::Grip(id, Grip::Handle(Handle::BottomRight))
+        );
+    }
+
+    #[test]
+    fn select_picks_any_annotation_and_drawing_tools_only_the_selected_one() {
+        let (unselected, id) = one_rect(false);
+        assert_eq!(
+            shot(p(200, 225), &unselected, Tool::Select),
+            Press::Move(id)
+        );
+        assert_eq!(shot(p(200, 225), &unselected, Tool::Shape), Press::Draw);
+        let (selected, id) = one_rect(true);
+        assert_eq!(shot(p(200, 225), &selected, Tool::Shape), Press::Move(id));
+    }
+
+    #[test]
+    fn the_eraser_erases() {
+        let (annotations, _) = one_rect(false);
+        assert_eq!(shot(p(150, 150), &annotations, Tool::Eraser), Press::Erase);
+    }
+
+    #[test]
+    fn drawing_tools_draw_inside_the_selection() {
+        let empty = Annotations::default();
+        assert_eq!(shot(p(150, 150), &empty, Tool::Number), Press::Draw);
+    }
+
+    #[test]
+    fn select_on_nothing_is_a_plain_press_inside() {
+        let (annotations, _) = one_rect(true);
+        assert_eq!(shot(p(150, 150), &annotations, Tool::Select), Press::Inside);
+        // 文字视图不显示标注：画图工具、标注都不算。
+        assert_eq!(
+            route(
+                p(200, 250),
+                SELECTION,
+                8,
+                &annotations,
+                Tool::Pen,
+                View::Text,
+                1.
+            ),
+            Press::Inside
+        );
+    }
+
+    #[test]
+    fn outside_the_selection_reselects_only_without_annotations() {
+        let empty = Annotations::default();
+        assert_eq!(shot(p(20, 20), &empty, Tool::Shape), Press::Reselect);
+        let (annotations, _) = one_rect(false);
+        assert_eq!(shot(p(20, 20), &annotations, Tool::Select), Press::Ignore);
+    }
+
+    #[test]
+    fn tiny_new_shapes_are_dropped() {
+        let line = |to: Point| Shape::Line {
+            from: p(0, 0),
+            to,
+            arrow: true,
+        };
+        assert!(too_small(&line(p(1, 1))));
+        assert!(!too_small(&line(p(2, 0))));
+        assert!(too_small(&Shape::Pen {
+            points: vec![p(0, 0)],
+            highlighter: false,
+        }));
+        assert!(too_small(&Shape::Filter {
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 30,
+                bottom: 1,
+            },
+            filter: model::Filter::Blur,
+        }));
     }
 
     #[test]

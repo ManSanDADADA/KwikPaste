@@ -1,7 +1,8 @@
 //! 自测，都要同时有环境变量 `KWIKPASTE_SELFTEST=1`：
 //!
 //! - `--selftest-screenshot <png>`：图片当作一块屏，放进普通窗口（不置顶、不全屏、不装键盘钩子），
-//!   自动框选一块，进译文视图，导出译图，各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
+//!   自动框选一块，先画每种标注各一个、带标注复制，再开一次进译文视图、导出译图，
+//!   各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
 //!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
 //!   排版和导出。结果只写日志，不复制、不贴图。开窗口之前先把图片当长页面切帧，走一遍长截图拼接。
 //! - `--selftest-scroll <left> <top> <right> <bottom>`：对这个矩形（屏幕坐标：Windows 物理像素，
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, AsyncApp, Entity};
 use kwikpaste_ext_protocol::{ScreenshotReply, TextLine};
 
+use crate::annotate::model::{Color, Filter, Level, Shape, Style};
 use crate::capture::{self, Capture, Frame, Monitor};
 use crate::geometry::{Point, Rect};
 use crate::host;
@@ -105,14 +107,41 @@ fn scroll(selection: Rect, cx: &mut App) {
     .detach();
 }
 
+/// 两轮：先在截图视图里画标注再复制（带标注导出），再开一次走译文流程。复制会关掉覆盖层，
+/// 所以各开一次。
 fn screenshot(path: &Path, cx: &mut App) {
     let started = Instant::now();
+    let path = path.to_owned();
+    cx.spawn(async move |cx| {
+        if let Some(session) = cx.update(|cx| open(&path, started, cx)) {
+            annotate(&session, cx).await;
+            closed(cx).await;
+        }
+        if let Some(session) = cx.update(|cx| open(&path, started, cx)) {
+            drive(&session, cx).await;
+            closed(cx).await;
+        }
+        log::info!("selftest: done after {} ms", started.elapsed().as_millis());
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// 关闭后才编码和写日志；等覆盖层关掉、日志写完。
+async fn closed(cx: &mut AsyncApp) {
+    while cx.update(|cx| overlay::is_open(cx)) {
+        cx.background_executor().timer(POLL).await;
+    }
+    cx.background_executor().timer(Duration::from_secs(1)).await;
+}
+
+/// 打开自测窗口并自动框选一块。
+fn open(path: &Path, started: Instant, cx: &mut App) -> Option<Entity<Session>> {
     let monitor = match load(path) {
         Ok(monitor) => monitor,
         Err(err) => {
             log::error!("selftest: {} could not be loaded: {err:#}", path.display());
-            cx.quit();
-            return;
+            return None;
         }
     };
     log::info!(
@@ -134,10 +163,7 @@ fn screenshot(path: &Path, cx: &mut App) {
         monitors: vec![monitor],
         windows: vec![window],
     };
-    let Some((handle, session)) = overlay::open_selftest(capture, cx) else {
-        cx.quit();
-        return;
-    };
+    let (handle, session) = overlay::open_selftest(capture, cx)?;
     let _ = handle.update(cx, |_, window, _| {
         window.on_next_frame(move |_, _| {
             log::info!("selftest: first frame {} ms", started.elapsed().as_millis());
@@ -153,7 +179,7 @@ fn screenshot(path: &Path, cx: &mut App) {
         y: bounds.height() * 3 / 5,
     };
     let selected = session.update(cx, |session, cx| {
-        session.press(0, from, 1, 8, cx);
+        session.press(0, from, 1, 1., cx);
         session.moved(0, to, false, cx);
         session.released(to, cx);
         session.selection
@@ -174,18 +200,119 @@ fn screenshot(path: &Path, cx: &mut App) {
         Some(Err(err)) => log::error!("selftest: png encoding failed: {err}"),
         None => log::error!("selftest: nothing was selected"),
     }
+    Some(session)
+}
 
-    cx.spawn(async move |cx| {
-        drive(&session, cx).await;
-        // 导出后关闭覆盖层，编码和日志在关闭之后；等它写完再退出。
-        while cx.update(|cx| overlay::is_open(cx)) {
-            cx.background_executor().timer(POLL).await;
+/// 在选区里画每种标注各一个，停留一会儿再复制；导出耗时和 PNG 大小写在日志里。
+async fn annotate(session: &Entity<Session>, cx: &mut AsyncApp) {
+    session.update(cx, |session, cx| {
+        let Some(selection) = session.selection else {
+            return;
+        };
+        for (shape, color) in samples(selection.rect) {
+            session.annotations.add(
+                shape,
+                Style {
+                    color,
+                    level: Level::Medium,
+                },
+            );
         }
-        cx.background_executor().timer(Duration::from_secs(1)).await;
-        log::info!("selftest: done after {} ms", started.elapsed().as_millis());
-        cx.update(|cx| cx.quit());
-    })
-    .detach();
+        log::info!(
+            "selftest: drew {} annotations",
+            session.annotations.items().len()
+        );
+        cx.notify();
+    });
+    cx.background_executor().timer(SHOW_FOR).await;
+    session.update(cx, |session, cx| session.run(Action::Copy, cx));
+}
+
+/// 选区分成 4 × 2 格，每格一种标注。
+fn samples(rect: Rect) -> Vec<(Shape, Color)> {
+    let (width, height) = (rect.width() / 4, rect.height() / 2);
+    let cell = |index: i32| {
+        let (left, top) = (rect.left + index % 4 * width, rect.top + index / 4 * height);
+        Rect {
+            left: left + width / 8,
+            top: top + height / 8,
+            right: left + width * 7 / 8,
+            bottom: top + height * 7 / 8,
+        }
+    };
+    let corner = |rect: Rect, right: bool, bottom: bool| Point {
+        x: if right { rect.right } else { rect.left },
+        y: if bottom { rect.bottom } else { rect.top },
+    };
+    let zigzag = |rect: Rect| -> Vec<Point> {
+        (0..=8)
+            .map(|step| Point {
+                x: rect.left + rect.width() * step / 8,
+                y: if step % 2 == 0 { rect.top } else { rect.bottom },
+            })
+            .collect()
+    };
+    vec![
+        (
+            Shape::Rect {
+                rect: cell(0),
+                ellipse: false,
+                filled: false,
+            },
+            Color::Red,
+        ),
+        (
+            Shape::Rect {
+                rect: cell(1),
+                ellipse: true,
+                filled: false,
+            },
+            Color::Orange,
+        ),
+        (
+            Shape::Line {
+                from: corner(cell(2), false, true),
+                to: corner(cell(2), true, false),
+                arrow: true,
+            },
+            Color::Green,
+        ),
+        (
+            Shape::Pen {
+                points: zigzag(cell(3)),
+                highlighter: false,
+            },
+            Color::Blue,
+        ),
+        (
+            Shape::Pen {
+                points: zigzag(cell(4)),
+                highlighter: true,
+            },
+            Color::Orange,
+        ),
+        (
+            Shape::Number {
+                center: corner(cell(5), false, false),
+                value: 1,
+            },
+            Color::Red,
+        ),
+        (
+            Shape::Filter {
+                rect: cell(6),
+                filter: Filter::Mosaic,
+            },
+            Color::Red,
+        ),
+        (
+            Shape::Filter {
+                rect: cell(7),
+                filter: Filter::Blur,
+            },
+            Color::Red,
+        ),
+    ]
 }
 
 /// 进译文视图，等识别和翻译，停留一会儿再导出译图（没有译文时直接关闭）。
