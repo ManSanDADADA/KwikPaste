@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Font,
-    FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, App, Bounds, BoxShadow, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
+    Font, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     ParentElement as _, PathBuilder, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledImage as _, TextRun, Window, canvas, div, img, point,
@@ -389,7 +389,7 @@ impl OverlayView {
                     .p(space(1.))
                     .rounded(radius::MD)
                     .bg(tokens.surface.overlay)
-                    .shadow(tokens.shadow.float())
+                    .shadow(tight_shadow(cx))
                     .cursor(CursorStyle::Arrow)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -527,7 +527,7 @@ impl OverlayView {
             .px(space(2.))
             .rounded(radius::XS)
             .bg(tokens.surface.overlay)
-            .shadow(tokens.shadow.float())
+            .shadow(tight_shadow(cx))
             .kp_text(TextSize::Xs)
             .text_color(tokens.text.primary)
             .whitespace_nowrap()
@@ -602,7 +602,7 @@ impl OverlayView {
                     .p(space(3.))
                     .rounded(radius::MD)
                     .bg(tokens.surface.overlay)
-                    .shadow(tokens.shadow.float())
+                    .shadow(tight_shadow(cx))
                     .cursor(CursorStyle::Arrow)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -855,6 +855,17 @@ fn mask(hole: Option<Bounds<Pixels>>, viewport: gpui::Size<Pixels>, cx: &App) ->
         quad(px(0.), top, left, hole.size.height),
         quad(right, top, viewport.width - right, hole.size.height),
     ]
+}
+
+/// 贴着选区的工具条、标签和原文卡片只留描边和最近一层投影：菜单那种长投影会落进选区，
+/// 把截图压出一片灰。
+fn tight_shadow(cx: &App) -> Vec<BoxShadow> {
+    theme::semantic(cx)
+        .shadow
+        .float()
+        .into_iter()
+        .take(2)
+        .collect()
 }
 
 fn outline(rect: Bounds<Pixels>, width: Pixels, color: Hsla) -> AnyElement {
