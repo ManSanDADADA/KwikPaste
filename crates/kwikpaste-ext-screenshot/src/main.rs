@@ -13,6 +13,8 @@ mod overlay;
 mod paragraphs;
 mod scroll;
 mod selftest;
+#[allow(dead_code)]
+mod stitch;
 mod strings;
 mod text_layer;
 
