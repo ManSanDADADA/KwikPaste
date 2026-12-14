@@ -1,9 +1,9 @@
 //! 译文排版：每段译文盖在原文的段落框上，背景色和文字色取自截图，字号缩到放得下。
 //!
 //! - 背景色：段落框外侧 2 像素一圈的中位色（只取截图内的部分；一圈都在截图外时取框内的中位色）。
-//! - 文字色：框内与背景色 RGB 距离大于 60 的像素的中位色；取不到或与背景对比度低于 3:1 时，
-//!   按背景用黑色或白色。
-//! - 字号：从行高中位数的 0.78 倍开始，行距 1.25，按框宽折行；放不下每次减 0.5，最小 9；
+//! - 文字色：框内与背景色 RGB 距离大于 60 的像素里，离背景最远的四分之一的中位色（抗锯齿的笔画边缘
+//!   比笔画本身多，全取会偏向底色）；取不到或与背景对比度低于 3:1 时，按背景用黑色或白色。
+//! - 字号：从行高中位数的 0.95 倍开始（识字框贴着笔画，高度约等于原文字号），行距 1.25，按框宽折行；放不下每次减 0.5，最小 9；
 //!   最小字号还放不下时框向下延伸。
 
 use crate::geometry::{Point, Rect};
@@ -14,7 +14,7 @@ const RING: i32 = 2;
 const TEXT_DISTANCE: u32 = 60;
 const MIN_CONTRAST: f32 = 3.;
 
-pub const START_RATIO: f32 = 0.78;
+pub const START_RATIO: f32 = 0.95;
 pub const LINE_HEIGHT: f32 = 1.25;
 const STEP: f32 = 0.5;
 const MIN_SIZE: f32 = 9.;
@@ -60,9 +60,30 @@ pub fn sample(area: Rect, image: Rect, pixel: impl Fn(Point) -> Option<Rgb>) -> 
         all.get().unwrap_or([255; 3])
     });
 
+    let mut by_distance = [0u32; 442];
+    for rgb in inside() {
+        let d = distance(rgb, background);
+        if d > TEXT_DISTANCE
+            && let Some(count) = by_distance.get_mut(d as usize)
+        {
+            *count += 1;
+        }
+    }
+    let total: u32 = by_distance.iter().sum();
+    let mut seen = 0;
+    let cut = by_distance
+        .iter()
+        .position(|count| {
+            seen += count;
+            seen > 0 && seen >= total - total / 4
+        })
+        .unwrap_or(0) as u32;
     let mut text = Median::default();
     inside()
-        .filter(|rgb| distance(*rgb, background) > TEXT_DISTANCE)
+        .filter(|rgb| {
+            let d = distance(*rgb, background);
+            d > TEXT_DISTANCE && d >= cut
+        })
         .for_each(|rgb| text.add(rgb));
     let text = text
         .get()
@@ -209,6 +230,20 @@ mod tests {
                 text: [40; 3],
             }
         );
+    }
+
+    #[test]
+    fn antialiased_edges_do_not_lighten_the_text() {
+        // 每道笔画一列实色、两列半灰的边缘：取笔画本身的颜色，不取边缘的灰。
+        let soft = |at: Point| {
+            let inside = (10..30).contains(&at.x) && (5..15).contains(&at.y);
+            IMAGE.contains(at).then_some(match at.x % 4 {
+                0 if inside => [30, 30, 30],
+                1 | 2 if inside => [150, 150, 150],
+                _ => [255, 255, 255],
+            })
+        };
+        assert_eq!(sample(area(10, 5, 30, 15), IMAGE, soft).text, [30; 3]);
     }
 
     #[test]
