@@ -3,7 +3,7 @@
 //! 打开顺序：后台线程截屏 → 建好隐藏的窗口 → 在 GPUI 借用之外原生地铺满整块屏、不激活地显示
 //! （Windows 首帧画好之前窗口是 cloak 的）。同时只有一个覆盖层；开着或正在截屏时再收到 `Start` 忽略。
 
-mod native;
+pub mod native;
 mod session;
 mod view;
 
@@ -115,7 +115,11 @@ fn open(capture: Capture, view: View, started: Instant, cx: &mut AsyncApp) {
             .iter()
             .map(|monitor| monitor.bounds)
             .collect();
-        let options: Vec<WindowOptions> = capture.monitors.iter().map(native::options).collect();
+        let options: Vec<WindowOptions> = capture
+            .monitors
+            .iter()
+            .map(|monitor| native::options(monitor.display))
+            .collect();
         let session = cx.new(|cx| Session::new(capture, view, host::context(cx), false));
         let mut shown = Vec::new();
         for (index, (bounds, options)) in bounds.into_iter().zip(options).enumerate() {

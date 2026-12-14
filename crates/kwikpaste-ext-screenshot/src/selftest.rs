@@ -1,8 +1,11 @@
-//! 自测：`--selftest-screenshot <png>` 且 `KWIKPASTE_SELFTEST=1`。图片当作一块屏，放进普通窗口
-//! （不置顶、不全屏、不装键盘钩子），自动框选一块，进译文视图，导出译图，各阶段耗时写到 stderr。
+//! 自测，都要同时有环境变量 `KWIKPASTE_SELFTEST=1`：
 //!
-//! 主程序接着 stdin / stdout 时（它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的
-//! 识别行和译文，只走段落合并、排版和导出。结果只写日志，不复制、不贴图。
+//! - `--selftest-screenshot <png>`：图片当作一块屏，放进普通窗口（不置顶、不全屏、不装键盘钩子），
+//!   自动框选一块，进译文视图，导出译图，各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
+//!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
+//!   排版和导出。结果只写日志，不复制、不贴图。
+//! - `--selftest-scroll-border <left> <top> <right> <bottom>`（Windows）：在这个矩形（屏幕物理像素）
+//!   外沿打开长截图的边框窗口，留 60 秒供实机确认滚轮能穿过选区，然后退出。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -16,6 +19,10 @@ use crate::host;
 use crate::overlay::{self, Action, Session, Stage, View};
 
 const FLAG: &str = "--selftest-screenshot";
+#[cfg(target_os = "windows")]
+const SCROLL_BORDER_FLAG: &str = "--selftest-scroll-border";
+#[cfg(target_os = "windows")]
+const SCROLL_BORDER_FOR: Duration = Duration::from_secs(60);
 /// 主程序启动扩展后立刻发 `Context`，等这么久没收到就当没有主程序。
 const HOST_WAIT: Duration = Duration::from_millis(500);
 /// 识别加翻译最多等这么久。
@@ -24,21 +31,77 @@ const JOBS_TIMEOUT: Duration = Duration::from_secs(30);
 const SHOW_FOR: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
 
-/// 要自测的图片；没要求自测时为 `None`。
-pub fn requested() -> Option<PathBuf> {
-    let mut args = std::env::args_os().skip(1);
-    if args.next()? != FLAG {
-        return None;
-    }
-    let path = args.next()?;
-    if std::env::var_os("KWIKPASTE_SELFTEST").is_none_or(|value| value != "1") {
-        log::warn!("{FLAG} needs KWIKPASTE_SELFTEST=1");
-        return None;
-    }
-    Some(path.into())
+pub enum Request {
+    Screenshot(PathBuf),
+    /// 选区，屏幕物理像素。
+    #[cfg(target_os = "windows")]
+    ScrollBorder(Rect),
 }
 
-pub fn run(path: &Path, cx: &mut App) {
+/// 要做的自测；没要求自测时为 `None`。
+pub fn requested() -> Option<Request> {
+    let mut args = std::env::args_os().skip(1);
+    let flag = args.next()?;
+    let request = match flag.to_str()? {
+        FLAG => Request::Screenshot(args.next()?.into()),
+        #[cfg(target_os = "windows")]
+        SCROLL_BORDER_FLAG => {
+            let values: Option<Vec<i32>> =
+                args.take(4).map(|arg| arg.to_str()?.parse().ok()).collect();
+            let selection = match values.as_deref() {
+                Some(&[left, top, right, bottom]) => Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                _ => Rect::default(),
+            };
+            if selection.is_empty() {
+                log::warn!("{SCROLL_BORDER_FLAG} needs <left> <top> <right> <bottom>");
+                return None;
+            }
+            Request::ScrollBorder(selection)
+        }
+        _ => return None,
+    };
+    if std::env::var_os("KWIKPASTE_SELFTEST").is_none_or(|value| value != "1") {
+        log::warn!("{} needs KWIKPASTE_SELFTEST=1", flag.to_string_lossy());
+        return None;
+    }
+    Some(request)
+}
+
+pub fn run(request: Request, cx: &mut App) {
+    match request {
+        Request::Screenshot(path) => screenshot(&path, cx),
+        #[cfg(target_os = "windows")]
+        Request::ScrollBorder(selection) => scroll_border(selection, cx),
+    }
+}
+
+/// 打开边框窗口，到时关掉并退出。
+#[cfg(target_os = "windows")]
+fn scroll_border(selection: Rect, cx: &mut App) {
+    log::info!(
+        "selftest: a scrolling capture border around {selection:?} for {} s",
+        SCROLL_BORDER_FOR.as_secs()
+    );
+    cx.spawn(async move |cx| {
+        match crate::scroll::border::Border::open(selection, 0, cx) {
+            Ok(border) => {
+                cx.background_executor().timer(SCROLL_BORDER_FOR).await;
+                cx.update(|cx| border.close(cx));
+                log::info!("selftest: the border window was closed");
+            }
+            Err(err) => log::error!("selftest: the border window could not open: {err:#}"),
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+fn screenshot(path: &Path, cx: &mut App) {
     let started = Instant::now();
     let monitor = match load(path) {
         Ok(monitor) => monitor,

@@ -1,7 +1,7 @@
 //! 截图扩展：常驻的 GPUI 子进程。主程序经 stdin / stdout 的长度前缀帧发命令、收请求，stdin 关闭时退出；
 //! 日志写到 stderr，由主程序转进它的日志。空闲时没有窗口。
 //!
-//! 自测：`--selftest-screenshot <png>` 加环境变量 `KWIKPASTE_SELFTEST=1`，不接主程序，用图片代替截屏。
+//! 自测：`--selftest-*` 参数加环境变量 `KWIKPASTE_SELFTEST=1`，见 `selftest.rs`。
 
 mod annotate;
 mod capture;
@@ -40,8 +40,8 @@ fn main() -> anyhow::Result<()> {
             #[cfg(target_os = "macos")]
             overlay::set_accessory();
             host::serve(selftest.is_some(), cx);
-            if let Some(path) = selftest {
-                selftest::run(&path, cx);
+            if let Some(request) = selftest {
+                selftest::run(request, cx);
             }
         });
     Ok(())

@@ -1,18 +1,18 @@
 //! 覆盖窗口的原生部分：GPUI 的 `PopUp` 建成隐藏窗口，这里把它铺满一块屏、不激活地显示。
+//! 长截图的边框窗口也这样建，只是铺在选区外沿。
 
 use gpui::{
     Bounds, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
-
-use crate::capture::Monitor;
 
 #[cfg(target_os = "macos")]
 pub use self::macos::{Native, set_accessory};
 #[cfg(target_os = "windows")]
 pub use self::windows::{Native, trim_working_set};
 
-/// 覆盖窗口的创建参数。位置和大小由 [`Native::show`] 原生地设，这里只给个占位。
-pub fn options(monitor: &Monitor) -> WindowOptions {
+/// 不激活的置顶窗口的创建参数，`display` 同 [`crate::capture::Monitor::display`]。
+/// 位置和大小由 [`Native::show`] 原生地设，这里只给个占位。
+pub fn options(display: u64) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)),
@@ -25,7 +25,7 @@ pub fn options(monitor: &Monitor) -> WindowOptions {
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        display_id: (monitor.display != 0).then(|| gpui::DisplayId::new(monitor.display)),
+        display_id: (display != 0).then(|| gpui::DisplayId::new(display)),
         window_background: WindowBackgroundAppearance::Opaque,
         // 默认不活动的窗口降到 30 fps；覆盖窗口从不激活，拖选要跟手。
         inactive_frame_interval: None,
@@ -102,6 +102,10 @@ mod windows {
                 })
                 .detach();
             Ok(Self { hwnd, bounds })
+        }
+
+        pub fn hwnd(&self) -> HWND {
+            self.hwnd
         }
 
         /// 铺满这块屏并置顶显示。先挪到目标屏（跨 DPI 时 GPUI 按 `WM_DPICHANGED` 改尺寸），

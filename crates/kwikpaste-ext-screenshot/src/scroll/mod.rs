@@ -1,5 +1,10 @@
 //! 长截图：屏幕解除定格，边框窗口标出选区，控制窗口显示拼好的长图；滚动下面的窗口时截帧拼接。
 
+#[cfg(target_os = "windows")]
+pub mod border;
+#[cfg(target_os = "windows")]
+mod windows;
+
 use gpui::App;
 
 use crate::capture::Monitor;
