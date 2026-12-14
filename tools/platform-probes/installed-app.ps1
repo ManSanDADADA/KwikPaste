@@ -67,7 +67,7 @@ $runBackup = Join-Path $env:TEMP 'kwikpaste-probe-run-value.txt'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 # Exit menu item of the tray (kwikpaste-core's tray strings, same as 1.x) in zh-CN and en-US; zh-CN as
 # code points so the script stays ASCII.
-$exitLabels = @(([string][char]0x9000 + [char]0x51FA + [char]0x5E94 + [char]0x7528), 'Exit')
+$exitLabels = @(([string][char]0x9000 + [char]0x51FA + [char]0x5FEB + [char]0x8D34), ([string][char]0x9000 + [char]0x51FA + [char]0x5E94 + [char]0x7528), 'Exit')
 $lock = Join-Path $env:TEMP 'kwikpaste-installed-app.lock'
 if (Test-Path $lock) { throw "$lock exists: the installed app is being installed or checked by another session; try again later." }
 
@@ -121,7 +121,9 @@ if ($Action -eq 'Prepare') {
         [void][InstalledTray]::PostMessageW($menu, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)
         throw 'No exit item in the tray menu.'
     }
-    for ($i = 0; $i -le $index; $i++) { [void][InstalledTray]::PostMessageW($menu, 0x0100, [IntPtr]0x28, [IntPtr]::Zero); Start-Sleep -Milliseconds 80 }
+    # Down skips separators (empty labels), so count only the items it stops on.
+    $steps = @($items[0..$index] | Where-Object { $_ -ne '' }).Count
+    for ($i = 0; $i -lt $steps; $i++) { [void][InstalledTray]::PostMessageW($menu, 0x0100, [IntPtr]0x28, [IntPtr]::Zero); Start-Sleep -Milliseconds 80 }
     [void][InstalledTray]::PostMessageW($menu, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero)
     foreach ($candidate in $running) { if (-not $candidate.WaitForExit(10000)) { throw 'The installed app did not exit.' } }
     if ($userForeground -ne [IntPtr]::Zero) { [void][Probe]::SetForegroundWindow($userForeground) }
