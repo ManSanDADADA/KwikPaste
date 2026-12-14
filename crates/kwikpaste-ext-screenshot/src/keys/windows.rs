@@ -4,6 +4,9 @@
 //! 放行的有：修饰键本身（吞掉的话系统组合键就凑不成了）、按住 Win 的组合，以及系统组合
 //! Alt+Tab、Alt+Esc、Ctrl+Esc、Ctrl+Shift+Esc。吞掉的键松开时一并吞掉；钩子装上之前就按着的键
 //! （比如触发截图的快捷键）松开时放行，否则系统会以为它一直按着。
+//! 修饰键放行后，跟着它的键又被吞了，系统和输入法会以为修饰键是单独按的：单按 Shift 切输入法
+//! 中英文、Alt+Shift 切输入语言、单按 Alt 激活菜单。所以修饰键松开前补发一次遮罩键 `MASK`：
+//! 钩子里同步发出的键排在当前这个事件前面，按下时发会落在修饰键按下之前，不起作用。
 //! 回调只查表、读按键状态、往 channel 里放一个值。
 
 use std::io;
@@ -14,9 +17,10 @@ use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LCONTROL,
-    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU,
-    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_ESCAPE,
+    VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW,
@@ -29,6 +33,8 @@ use super::{Key, arrow_step};
 static SINK: OnceLock<async_channel::Sender<Key>> = OnceLock::new();
 /// 按下时被吞、还没松开的键。
 static SWALLOWED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+/// 键盘上没有的虚拟键（AutoHotkey 的菜单遮罩键也用它），应用不认识，钩子放行。
+const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// 钩子线程 id。
 static THREAD: Mutex<Option<u32>> = Mutex::new(None);
 
@@ -103,14 +109,21 @@ fn handle(message: u32, vk: u32) -> bool {
         return false;
     };
     let vk = VIRTUAL_KEY(vk as u16);
+    if vk == MASK {
+        return false;
+    }
     let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
     match vk {
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
             forward(Key::Shift(down));
+            mask_release(down);
             return false;
         }
         VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN
-        | VK_RWIN => return false,
+        | VK_RWIN => {
+            mask_release(down);
+            return false;
+        }
         _ => {}
     }
     if !down {
@@ -151,6 +164,29 @@ fn key_for(vk: VIRTUAL_KEY, control: bool, shift: bool) -> Option<Key> {
 fn forward(key: Key) {
     if let Some(sink) = SINK.get() {
         let _ = sink.try_send(key);
+    }
+}
+
+/// 修饰键松开时，先补发一次遮罩键。
+fn mask_release(down: bool) {
+    if down {
+        return;
+    }
+    let input = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: MASK,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [input(KEYBD_EVENT_FLAGS(0)), input(KEYEVENTF_KEYUP)];
+    if unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) } != inputs.len() as u32 {
+        log::warn!("the mask key could not be sent");
     }
 }
 
