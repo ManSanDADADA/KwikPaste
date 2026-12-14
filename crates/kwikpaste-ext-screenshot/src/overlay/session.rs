@@ -1,8 +1,8 @@
-//! 覆盖层会话：所有屏的截图、窗口列表、选区、拖动、模式、识别和翻译结果、状态条。
+//! 覆盖层会话：所有屏的截图、窗口列表、选区、拖动、视图、识别和翻译结果、状态条。
 //! 各屏的窗口都观察它。
 //!
 //! 选区只在一块屏里（起点所在的屏），坐标是这块屏的截图像素。识别、翻译结果属于当前选区，
-//! 选区一变就作废，按当前模式重新来。
+//! 选区一变就作废，按当前视图重新来。
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -20,65 +20,76 @@ use crate::geometry::{self, Handle, Point, Rect};
 use crate::host;
 use crate::keys::Key;
 use crate::paragraphs::{self, Area, Paragraph};
+use crate::scroll;
 use crate::strings::strings;
 use crate::text_layer::{self, TextLayer};
 
 /// 选区定下来之后等这么久再识别：连按方向键微调时只识别最后一次。
 const SETTLE: Duration = Duration::from_millis(150);
 
-/// 工具条的三段。
+/// 选区定下后的视图：截图视图，或识字、翻译之后的文字视图、译文视图。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Image,
+pub enum View {
+    Shot,
     Text,
     Translate,
 }
 
-impl From<ScreenshotMode> for Mode {
+impl From<ScreenshotMode> for View {
     fn from(mode: ScreenshotMode) -> Self {
         match mode {
-            ScreenshotMode::Capture => Mode::Image,
-            ScreenshotMode::Ocr => Mode::Text,
-            ScreenshotMode::Translate => Mode::Translate,
+            ScreenshotMode::Capture => View::Shot,
+            ScreenshotMode::Ocr => View::Text,
+            ScreenshotMode::Translate => View::Translate,
         }
     }
 }
 
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Image, Mode::Text, Mode::Translate];
-
-    /// 工具条上这个模式的按钮，顺序即显示顺序。
-    pub fn actions(self) -> &'static [Action] {
+impl View {
+    /// 工具条上这个视图的按钮，按段分开（段之间画分隔线），顺序即显示顺序；最后一个是主按钮。
+    pub fn actions(self) -> &'static [&'static [Action]] {
         match self {
-            Mode::Image => &[Action::CopyImage, Action::Pin, Action::Save, Action::Close],
-            Mode::Text => &[Action::CopyText, Action::Pin, Action::Close],
-            Mode::Translate => &[
-                Action::CopyTranslation,
-                Action::CopyTranslatedImage,
-                Action::Pin,
-                Action::Close,
+            View::Shot => &[
+                &[
+                    Action::LongShot,
+                    Action::Pin,
+                    Action::Recognize,
+                    Action::Translate,
+                    Action::Save,
+                ],
+                &[Action::Close, Action::Copy],
+            ],
+            View::Text => &[
+                &[Action::Back],
+                &[Action::Translate, Action::Pin],
+                &[Action::Close, Action::CopyText],
+            ],
+            View::Translate => &[
+                &[Action::Back],
+                &[Action::CopyTranslatedImage, Action::Pin],
+                &[Action::Close, Action::CopyTranslation],
             ],
         }
     }
 
     /// `Enter` 执行的主操作。
-    fn main_action(self) -> Action {
+    pub fn main_action(self) -> Action {
         match self {
-            Mode::Image => Action::CopyImage,
-            Mode::Text => Action::CopyText,
-            Mode::Translate => Action::CopyTranslation,
+            View::Shot => Action::Copy,
+            View::Text => Action::CopyText,
+            View::Translate => Action::CopyTranslation,
         }
     }
 
-    /// 这个模式现在不能用的原因（悬停提示）；能用时为 `None`。
-    pub fn unavailable(self, cx: &App) -> Option<&'static str> {
+    /// 这个视图现在不能用的原因（悬停提示）；能用时为 `None`。
+    fn unavailable(self, cx: &App) -> Option<&'static str> {
         let context = host::context(cx);
         let strings = strings(cx);
         match self {
-            Mode::Image => None,
+            View::Shot => None,
             _ if !context.ocr => Some(strings.needs_ocr),
-            Mode::Text => None,
-            Mode::Translate => match context.translate {
+            View::Text => None,
+            View::Translate => match context.translate {
                 TranslateAvailability::Ready => None,
                 TranslateAvailability::NotInstalled => Some(strings.needs_translate),
                 TranslateAvailability::Offline => Some(strings.offline),
@@ -87,13 +98,17 @@ impl Mode {
     }
 }
 
-/// 工具条按钮。执行后都会关闭覆盖层。
+/// 工具条按钮。识字、翻译、返回只换视图，长截图换成长截图窗口，其余执行后关闭覆盖层。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    CopyImage,
-    Pin,
+    Copy,
     Save,
+    Pin,
     Close,
+    Recognize,
+    Translate,
+    LongShot,
+    Back,
     CopyText,
     CopyTranslation,
     CopyTranslatedImage,
@@ -176,22 +191,22 @@ pub struct Session {
     pub monitors: Vec<Monitor>,
     /// 截屏那一刻的顶层窗口（屏幕坐标），按 Z 序从上到下。
     windows: Vec<Rect>,
-    pub mode: Mode,
+    pub view: View,
     pub selection: Option<Selection>,
     /// 最近一次非空的选区：存入历史用（“有过选区”）。
     last: Option<Selection>,
     pub drag: Option<Drag>,
     pub cursor: Option<Cursor>,
-    /// Shift 按着（译文模式按住看原图）。
+    /// Shift 按着（译文视图按住看原图）。
     pub shift: bool,
     pub status: Status,
     pub recognition: Stage<Recognition>,
     pub translation: Stage<Translation>,
-    /// 文字模式的选区：锚点和焦点（整段文字里的字符序号）。
+    /// 文字视图的选区：锚点和焦点（整段文字里的字符序号）。
     pub text_selection: Option<(usize, usize)>,
     /// 正在拖选文字。
     selecting: bool,
-    /// 译文模式下光标所在的段落。
+    /// 译文视图下光标所在的段落。
     pub hovered_paragraph: Option<usize>,
     /// 下拉里手动选的目标语言；`None` 时按翻译设置的方向。只影响这一次截图。
     pub target: Option<String>,
@@ -208,21 +223,21 @@ pub struct Session {
 }
 
 impl Session {
-    /// 想要的模式不能用（没装识别、翻译）时退回原图。
-    pub fn new(capture: Capture, mode: Mode, context: &ScreenshotContext, selftest: bool) -> Self {
-        let mode = match mode {
-            Mode::Text if !context.ocr => Mode::Image,
-            Mode::Translate
+    /// 想要的视图不能用（没装识别、翻译）时退回截图视图。
+    pub fn new(capture: Capture, view: View, context: &ScreenshotContext, selftest: bool) -> Self {
+        let view = match view {
+            View::Text if !context.ocr => View::Shot,
+            View::Translate
                 if !context.ocr || context.translate != TranslateAvailability::Ready =>
             {
-                Mode::Image
+                View::Shot
             }
-            mode => mode,
+            view => view,
         };
         Self {
             monitors: capture.monitors,
             windows: capture.windows,
-            mode,
+            view,
             selection: None,
             last: None,
             drag: None,
@@ -306,15 +321,15 @@ impl Session {
             .flatten()
     }
 
-    /// 文字模式的识别结果（有选区、识别完成时）。
+    /// 文字视图的识别结果（有选区、识别完成时）。
     pub fn text_layer(&self) -> Option<&TextLayer> {
-        (self.mode == Mode::Text)
+        (self.view == View::Text)
             .then(|| self.recognition.done())
             .flatten()
             .map(|recognition| &recognition.layer)
     }
 
-    /// 左键按下；`clicks` 是连击次数（双击选一行）。
+    /// 左键按下；`clicks` 是连击次数（截图视图双击复制，文字视图双击选一行）。
     pub fn press(
         &mut self,
         monitor: usize,
@@ -337,15 +352,26 @@ impl Session {
                 cx.notify();
                 return;
             }
-            // 选区里的按下留给文字层。
             if selection.rect.contains(at) {
-                self.press_text(at, clicks, cx);
+                match self.view {
+                    View::Shot if clicks >= 2 => self.run(Action::Copy, cx),
+                    View::Shot | View::Translate => {}
+                    View::Text => self.press_text(at, clicks, cx),
+                }
                 return;
             }
+        }
+        if self.selection.is_some() && !self.can_reselect() {
+            return;
         }
         self.drag = Some(Drag::Select { monitor, from: at });
         self.select(None);
         cx.notify();
+    }
+
+    /// 选区外按下、右键时能不能丢掉选区重新框选。
+    fn can_reselect(&self) -> bool {
+        true
     }
 
     /// 文字层：单击定插入点开始拖选，双击选一行，按在文字外取消选择。
@@ -411,9 +437,9 @@ impl Session {
         cx.notify();
     }
 
-    /// 译文模式下 `at` 所在的段落。
+    /// 译文视图下 `at` 所在的段落。
     fn paragraph_at(&self, monitor: usize, at: Point) -> Option<usize> {
-        if self.mode != Mode::Translate
+        if self.view != View::Translate
             || self.drag.is_some()
             || self.selection?.monitor != monitor
             || self.translation.done().is_none()
@@ -450,15 +476,19 @@ impl Session {
             self.close(cx);
             return;
         }
+        if !self.can_reselect() {
+            return;
+        }
         self.drag = None;
         self.select(None);
         cx.notify();
     }
 
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
+        let shot = self.view == View::Shot;
         match key {
             Key::Escape => self.close(cx),
-            Key::Enter => self.run(self.mode.main_action(), cx),
+            Key::Enter => self.run(self.view.main_action(), cx),
             Key::Arrow { dx, dy } => {
                 if let (Some(selection), None) = (self.selection, self.drag) {
                     let rect =
@@ -481,33 +511,40 @@ impl Session {
                     cx.notify();
                 }
             }
-            // 文字模式复制所选文字，译文模式复制译文；覆盖层都不关。
+            Key::Copy if shot => self.run(Action::Copy, cx),
+            // 文字视图复制所选文字，译文视图复制译文；覆盖层都不关。
             Key::Copy => {
-                let text = match self.mode {
-                    Mode::Text => self.selected_text(),
-                    Mode::Translate => self.translated_text(),
-                    Mode::Image => None,
+                let text = match self.view {
+                    View::Text => self.selected_text(),
+                    View::Translate => self.translated_text(),
+                    View::Shot => None,
                 };
                 if let Some(text) = text {
                     copy_text(text, cx);
                 }
             }
+            Key::Save if shot => self.run(Action::Save, cx),
+            Key::Pin if shot => self.run(Action::Pin, cx),
+            Key::Recognize if shot => self.run(Action::Recognize, cx),
+            Key::Translate if shot => self.run(Action::Translate, cx),
+            Key::LongShot if shot => self.run(Action::LongShot, cx),
             Key::Save
             | Key::Pin
             | Key::Recognize
             | Key::Translate
+            | Key::LongShot
             | Key::Undo
             | Key::Redo
             | Key::Delete
-            | Key::LongShot
             | Key::Tool(_)
             | Key::Space => {}
         }
     }
 
-    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.mode != mode && mode.unavailable(cx).is_none() {
-            self.mode = mode;
+    /// 换视图：识字、翻译、返回截图。识别、翻译结果留着，切回来不用重做。
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
             self.hovered_paragraph = None;
             self.run_jobs(cx);
             cx.notify();
@@ -535,7 +572,7 @@ impl Session {
         cx.notify();
     }
 
-    /// 稍等一下再按当前模式识别、翻译（选区定下来之后调用）。
+    /// 稍等一下再按当前视图识别、翻译（选区定下来之后调用）。
     fn schedule(&mut self, cx: &mut Context<Self>) {
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
@@ -549,9 +586,9 @@ impl Session {
         .detach();
     }
 
-    /// 按当前模式补上还没做的识别、翻译。
+    /// 按当前视图补上还没做的识别、翻译；截图视图不识别。
     pub fn run_jobs(&mut self, cx: &mut Context<Self>) {
-        if self.closed || self.drag.is_some() || self.mode == Mode::Image {
+        if self.closed || self.drag.is_some() || self.view == View::Shot {
             return;
         }
         let Some(selection) = self.selection else {
@@ -560,7 +597,7 @@ impl Session {
         match &self.recognition {
             Stage::Idle => self.recognize(selection, cx),
             Stage::Done(recognition)
-                if self.mode == Mode::Translate
+                if self.view == View::Translate
                     && matches!(self.translation, Stage::Idle)
                     && !recognition.paragraphs.is_empty() =>
             {
@@ -612,7 +649,7 @@ impl Session {
         .detach();
     }
 
-    /// 识别结果到了（或自测伪造的结果）：排出文字层、并好段落，译文模式接着翻译。
+    /// 识别结果到了（或自测伪造的结果）：排出文字层、并好段落，译文视图接着翻译。
     pub fn recognized(
         &mut self,
         reply: ScreenshotReply,
@@ -770,7 +807,7 @@ impl Session {
         cx.notify();
     }
 
-    /// 文字模式里选中的文字。
+    /// 文字视图里选中的文字。
     fn selected_text(&self) -> Option<String> {
         let (anchor, focus) = self.text_selection?;
         let text = self
@@ -807,14 +844,30 @@ impl Session {
         }
     }
 
+    /// 按钮不能用的原因（悬停提示）：识字、翻译要的扩展不可用。没有原因时为 `None`。
+    pub fn unavailable(&self, action: Action, cx: &App) -> Option<&'static str> {
+        match action {
+            Action::Recognize => View::Text.unavailable(cx),
+            Action::Translate => View::Translate.unavailable(cx),
+            _ => None,
+        }
+    }
+
     /// 按钮现在能不能点。
-    pub fn enabled(&self, action: Action) -> bool {
+    pub fn enabled(&self, action: Action, cx: &App) -> bool {
+        if self.unavailable(action, cx).is_some() {
+            return false;
+        }
         let selected = self.selection.is_some();
         let translated = selected && self.translation.done().is_some();
         match action {
-            Action::Close => true,
-            Action::CopyImage | Action::Save => selected,
-            Action::Pin if self.mode == Mode::Translate => translated,
+            Action::Close | Action::Back => true,
+            Action::Copy
+            | Action::Save
+            | Action::Recognize
+            | Action::Translate
+            | Action::LongShot => selected,
+            Action::Pin if self.view == View::Translate => translated,
             Action::Pin => selected,
             Action::CopyText => selected && self.all_text().is_some(),
             Action::CopyTranslation | Action::CopyTranslatedImage => translated,
@@ -822,15 +875,36 @@ impl Session {
     }
 
     pub fn run(&mut self, action: Action, cx: &mut Context<Self>) {
-        if !self.enabled(action) {
+        if !self.enabled(action, cx) {
             return;
         }
         match action {
             Action::Close => self.close(cx),
+            Action::Recognize => self.set_view(View::Text, cx),
+            Action::Translate => self.set_view(View::Translate, cx),
+            Action::Back => self.set_view(View::Shot, cx),
+            Action::LongShot => self.long_shot(cx),
             Action::CopyTranslatedImage => self.export(action, cx),
-            Action::Pin if self.mode == Mode::Translate => self.export(action, cx),
-            _ => self.finish(Some(action), None, cx),
+            Action::Pin if self.view == View::Translate => self.export(action, cx),
+            Action::Copy
+            | Action::Save
+            | Action::Pin
+            | Action::CopyText
+            | Action::CopyTranslation => self.finish(Some(action), None, cx),
         }
+    }
+
+    /// 长截图：关掉覆盖层，屏幕解除定格，再按选区打开长截图窗口。
+    fn long_shot(&mut self, cx: &mut Context<Self>) {
+        let Some(area) = self.selection.and_then(|selection| {
+            let monitor = self.monitors.get(selection.monitor)?;
+            Some(scroll::Area::new(monitor, selection.rect))
+        }) else {
+            return;
+        };
+        self.close_windows(cx);
+        // 覆盖窗口在 defer 里关，长截图排在它后面。
+        cx.defer(move |cx| scroll::start(area, cx));
     }
 
     /// `C`：把放大镜下的颜色值（`#RRGGBB`）复制出去，然后退出。
@@ -935,7 +1009,7 @@ impl Session {
             Some(Action::CopyTranslation) => self.translated_text(),
             _ => None,
         };
-        let needs_original = matches!(action, Some(Action::CopyImage | Action::Save | Action::Pin));
+        let needs_original = matches!(action, Some(Action::Copy | Action::Save | Action::Pin));
         let original = (needs_original || store)
             .then_some(self.last)
             .flatten()
@@ -1081,8 +1155,7 @@ fn deliver(
     cx: &mut App,
 ) {
     match (action, original, translated) {
-        (Some(Action::CopyImage), Some(png), _)
-        | (Some(Action::CopyTranslatedImage), _, Some(png)) => {
+        (Some(Action::Copy), Some(png), _) | (Some(Action::CopyTranslatedImage), _, Some(png)) => {
             host::deliver_png(
                 [png],
                 "copy",
@@ -1166,6 +1239,53 @@ fn png_path(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_hotkey_opens_its_view() {
+        assert_eq!(View::from(ScreenshotMode::Capture), View::Shot);
+        assert_eq!(View::from(ScreenshotMode::Ocr), View::Text);
+        assert_eq!(View::from(ScreenshotMode::Translate), View::Translate);
+    }
+
+    #[test]
+    fn each_view_lists_its_actions_in_order_and_ends_with_the_main_one() {
+        let flat = |view: View| -> Vec<Action> { view.actions().concat() };
+        assert_eq!(
+            flat(View::Shot),
+            [
+                Action::LongShot,
+                Action::Pin,
+                Action::Recognize,
+                Action::Translate,
+                Action::Save,
+                Action::Close,
+                Action::Copy,
+            ]
+        );
+        assert_eq!(
+            flat(View::Text),
+            [
+                Action::Back,
+                Action::Translate,
+                Action::Pin,
+                Action::Close,
+                Action::CopyText,
+            ]
+        );
+        assert_eq!(
+            flat(View::Translate),
+            [
+                Action::Back,
+                Action::CopyTranslatedImage,
+                Action::Pin,
+                Action::Close,
+                Action::CopyTranslation,
+            ]
+        );
+        for view in [View::Shot, View::Text, View::Translate] {
+            assert_eq!(flat(view).last(), Some(&view.main_action()));
+        }
+    }
 
     #[test]
     fn saved_files_always_end_in_png() {

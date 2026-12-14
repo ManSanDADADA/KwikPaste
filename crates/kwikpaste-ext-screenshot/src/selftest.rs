@@ -1,5 +1,5 @@
 //! 自测：`--selftest-screenshot <png>` 且 `KWIKPASTE_SELFTEST=1`。图片当作一块屏，放进普通窗口
-//! （不置顶、不全屏、不装键盘钩子），自动框选一块，进译文模式，导出译图，各阶段耗时写到 stderr。
+//! （不置顶、不全屏、不装键盘钩子），自动框选一块，进译文视图，导出译图，各阶段耗时写到 stderr。
 //!
 //! 主程序接着 stdin / stdout 时（它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的
 //! 识别行和译文，只走段落合并、排版和导出。结果只写日志，不复制、不贴图。
@@ -13,7 +13,7 @@ use kwikpaste_ext_protocol::{ScreenshotReply, TextLine};
 use crate::capture::{self, Capture, Frame, Monitor};
 use crate::geometry::{Point, Rect};
 use crate::host;
-use crate::overlay::{self, Action, Mode, Session, Stage};
+use crate::overlay::{self, Action, Session, Stage, View};
 
 const FLAG: &str = "--selftest-screenshot";
 /// 主程序启动扩展后立刻发 `Context`，等这么久没收到就当没有主程序。
@@ -120,16 +120,16 @@ pub fn run(path: &Path, cx: &mut App) {
     .detach();
 }
 
-/// 进译文模式，等识别和翻译，停留一会儿再导出译图（没有译文时直接关闭）。
+/// 进译文视图，等识别和翻译，停留一会儿再导出译图（没有译文时直接关闭）。
 async fn drive(session: &Entity<Session>, cx: &mut AsyncApp) {
     cx.background_executor().timer(HOST_WAIT).await;
     let attached = host::attached();
     session.update(cx, |session, cx| {
         if attached {
             log::info!("selftest: the host is attached; recognizing and translating through it");
-            session.set_mode(Mode::Translate, cx);
-            if session.mode != Mode::Translate {
-                session.set_mode(Mode::Text, cx);
+            session.run(Action::Translate, cx);
+            if session.view != View::Translate {
+                session.run(Action::Recognize, cx);
             }
             return;
         }
@@ -137,7 +137,7 @@ async fn drive(session: &Entity<Session>, cx: &mut AsyncApp) {
         let Some(selection) = session.selection else {
             return;
         };
-        session.mode = Mode::Translate;
+        session.view = View::Translate;
         let lines = fake_lines(selection.rect);
         session.recognized(
             ScreenshotReply::Recognized {
@@ -176,7 +176,7 @@ async fn drive(session: &Entity<Session>, cx: &mut AsyncApp) {
                 (_, Stage::Done(_)) => Some(true),
                 (Stage::Failed(_), _) | (_, Stage::Failed(_)) => Some(false),
                 (Stage::Done(recognition), _)
-                    if recognition.paragraphs.is_empty() || session.mode != Mode::Translate =>
+                    if recognition.paragraphs.is_empty() || session.view != View::Translate =>
                 {
                     Some(false)
                 }

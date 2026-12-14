@@ -9,11 +9,6 @@ pub type Hint = (&'static str, &'static str);
 
 #[allow(dead_code)]
 pub struct Strings {
-    /// 工具条三段：原图 / 文字 / 译文。
-    pub mode_image: &'static str,
-    pub mode_text: &'static str,
-    pub mode_translate: &'static str,
-    pub copy_image: &'static str,
     pub pin: &'static str,
     pub save: &'static str,
     pub close: &'static str,
@@ -119,10 +114,6 @@ mod shortcut {
 pub use shortcut::*;
 
 static ZH_CN: Strings = Strings {
-    mode_image: "原图",
-    mode_text: "文字",
-    mode_translate: "译文",
-    copy_image: "复制图片",
     pin: "贴到屏幕",
     save: "保存",
     close: "取消",
@@ -216,10 +207,6 @@ static ZH_CN: Strings = Strings {
 };
 
 static EN_US: Strings = Strings {
-    mode_image: "Image",
-    mode_text: "Text",
-    mode_translate: "Translation",
-    copy_image: "Copy image",
     pin: "Pin to screen",
     save: "Save",
     close: "Cancel",

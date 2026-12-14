@@ -16,17 +16,15 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 use kwikpaste_ui::theme::{self, TextSize, fonts, radius, space};
-use kwikpaste_ui::{
-    Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, TooltipExt as _, wrap_rows,
-};
+use kwikpaste_ui::{Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, wrap_rows};
 
-use super::session::{Action, Drag, Mode, Session, Stage, Status};
+use super::session::{Action, Drag, Session, Stage, Status, View};
 use crate::capture::Monitor;
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::keys::{Key, arrow_step};
 use crate::layout::{self, Colors};
 use crate::paragraphs::Paragraph;
-use crate::strings::{LANGUAGES, language_name, strings};
+use crate::strings::{LANGUAGES, PIN, RECOGNIZE, SAVE, TRANSLATE, language_name, strings};
 use crate::text_layer;
 
 /// 手柄的边长（逻辑像素）；判定半径大一些，好抓。
@@ -113,7 +111,7 @@ impl Render for OverlayView {
             .and(session.text_layer())
             .map(|layer| text_marks(layer, session.text_selection, k, cx));
         let translation = settled
-            .filter(|_| session.mode == Mode::Translate && !session.shift)
+            .filter(|_| session.view == View::Translate && !session.shift)
             .and(session.recognition.done().zip(session.translation.done()));
         let patches = match translation {
             Some((recognition, translation)) => {
@@ -163,10 +161,11 @@ impl Render for OverlayView {
         let hint_here = session
             .cursor
             .map_or(self.monitor == 0, |cursor| cursor.monitor == self.monitor);
-        let hints = match (settled, session.mode) {
-            (Some(_), Mode::Text) => strings(cx).text_hints,
-            (Some(_), Mode::Translate) => strings(cx).translate_hints,
-            _ => strings(cx).hints,
+        let hints = match (settled, session.view) {
+            (Some(_), View::Shot) => strings(cx).shot_hints,
+            (Some(_), View::Text) => strings(cx).text_hints,
+            (Some(_), View::Translate) => strings(cx).translate_hints,
+            (None, _) => strings(cx).hints,
         };
         let magnifier = session
             .magnifier()
@@ -277,7 +276,8 @@ impl Render for OverlayView {
 }
 
 impl OverlayView {
-    /// 三段切换、译文模式的目标语言，加上当前模式的按钮，按 [`geometry::toolbar_origin`] 摆放。
+    /// 当前视图的按钮按段排开，段之间画分隔线；译文视图的目标语言放在「‹ 截图」那一段后面。
+    /// 按 [`geometry::toolbar_origin`] 摆放。
     fn toolbar(
         &self,
         session: &Session,
@@ -286,85 +286,33 @@ impl OverlayView {
         cx: &App,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
-        let strings = strings(cx);
         let measured = self.toolbar.get();
         let origin = measured.map_or(point(px(0.), px(0.)), |toolbar| {
             geometry::toolbar_origin(selection, toolbar, viewport, px(GAP))
         });
-        let thumb = match theme::appearance(cx) {
-            theme::Appearance::Light => tokens.surface.panel,
-            theme::Appearance::Dark => tokens.fill.default,
-        };
 
-        let segments = Mode::ALL.into_iter().map(|mode| {
-            let selected = session.mode == mode;
-            let unavailable = mode.unavailable(cx);
-            let label = match mode {
-                Mode::Image => strings.mode_image,
-                Mode::Text => strings.mode_text,
-                Mode::Translate => strings.mode_translate,
-            };
-            let session = self.session.clone();
-            div()
-                .id(("mode", mode as usize))
-                .flex()
-                .items_center()
-                .h(space(5.))
-                .px(space(2.))
-                .rounded(radius::XS)
-                .kp_text(TextSize::Xs)
-                .map(|segment| match (selected, unavailable) {
-                    (true, _) => segment
-                        .bg(thumb)
-                        .shadow(tokens.shadow.card.to_vec())
-                        .text_color(tokens.text.primary),
-                    (false, Some(_)) => segment.text_color(tokens.text.disabled),
-                    (false, None) => segment
-                        .cursor_pointer()
-                        .text_color(tokens.text.secondary)
-                        .hover(|style| style.text_color(tokens.text.primary)),
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    session.update(cx, |session, cx| session.set_mode(mode, cx));
-                })
-                .when_some(unavailable, |segment, reason| segment.kp_tooltip(reason))
-                .child(label)
-        });
-        let language = (session.mode == Mode::Translate).then(|| self.language(session, cx));
-        let actions = session
-            .mode
+        let mut groups: Vec<Vec<AnyElement>> = session
+            .view
             .actions()
             .iter()
-            .enumerate()
-            .map(|(index, &action)| {
-                let (icon, label) = match action {
-                    Action::CopyImage => (IconName::Copy, strings.copy_image),
-                    Action::Pin => (IconName::PushPin, strings.pin),
-                    Action::Save => (IconName::Download, strings.save),
-                    Action::Close => (IconName::Close, strings.close),
-                    Action::CopyText => (IconName::Copy, strings.copy_all_text),
-                    Action::CopyTranslation => (IconName::Copy, strings.copy_translation),
-                    Action::CopyTranslatedImage => {
-                        (IconName::GroupImage, strings.copy_translated_image)
-                    }
-                };
-                // 第一个是 `Enter` 对应的主操作，带文字；其余是图标按钮。
-                let button = if index == 0 {
-                    Button::new(("action", index), label)
-                        .primary()
-                        .with_icon(icon)
-                } else {
-                    Button::icon(("action", index), icon, label)
-                };
-                let session = self.session.clone();
-                button
-                    .small()
-                    .disabled(!session.read(cx).enabled(action))
-                    .on_click(move |_, _, cx| {
-                        session.update(cx, |session, cx| session.run(action, cx));
-                    })
-            });
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|&action| self.action_button(session, action, cx))
+                    .collect()
+            })
+            .collect();
+        if session.view == View::Translate
+            && let Some(group) = groups.get_mut(1)
+        {
+            group.insert(0, self.language(session, cx));
+        }
+        let children = groups.into_iter().enumerate().flat_map(|(index, group)| {
+            (index > 0)
+                .then(|| kwikpaste_ui::separator(cx).into_any_element())
+                .into_iter()
+                .chain(group)
+        });
 
         let toolbar = self.toolbar.clone();
         div()
@@ -385,26 +333,58 @@ impl OverlayView {
                     .id("toolbar")
                     .flex()
                     .items_center()
-                    .gap(space(1.))
+                    .gap(space(0.5))
                     .p(space(1.))
                     .rounded(radius::MD)
                     .bg(tokens.surface.overlay)
                     .shadow(tight_shadow(cx))
                     .cursor(CursorStyle::Arrow)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space(0.5))
-                            .p(space(0.5))
-                            .rounded(radius::SM)
-                            .bg(tokens.fill.subtle)
-                            .children(segments),
-                    )
-                    .children(language)
-                    .child(kwikpaste_ui::separator(cx))
-                    .children(actions),
+                    .children(children),
             )
+            .into_any_element()
+    }
+
+    /// 工具条上的一个按钮：主按钮带图标和文字，「‹ 截图」是文字按钮，其余是图标按钮。
+    /// 悬停显示名称和快捷键，不能用时显示原因。
+    fn action_button(&self, session: &Session, action: Action, cx: &App) -> AnyElement {
+        let strings = strings(cx);
+        let view = session.view;
+        let (icon, name) = match action {
+            Action::Copy => (IconName::Copy, strings.copy),
+            Action::Save => (IconName::Download, strings.save),
+            Action::Pin => (IconName::PushPin, strings.pin),
+            Action::Close => (IconName::Close, strings.close),
+            Action::Recognize => (IconName::ScanText, strings.recognize),
+            Action::Translate => (IconName::Languages, strings.translate),
+            Action::LongShot => (IconName::ScrollText, strings.long_shot),
+            Action::Back => (IconName::ChevronLeft, strings.back),
+            Action::CopyText => (IconName::Copy, strings.copy_all_text),
+            Action::CopyTranslation => (IconName::Copy, strings.copy_translation),
+            Action::CopyTranslatedImage => (IconName::GroupImage, strings.copy_translated_image),
+        };
+        let id = ("action", action as usize);
+        let button = if action == view.main_action() {
+            Button::new(id, name).primary().with_icon(icon)
+        } else if action == Action::Back {
+            Button::new(id, name).ghost().with_icon(icon)
+        } else {
+            Button::icon(id, icon, name)
+        };
+        let tooltip = session
+            .unavailable(action, cx)
+            .map(SharedString::from)
+            .or_else(|| shortcut(view, action).map(|key| format!("{name} {key}").into()));
+        let button = match tooltip {
+            Some(tooltip) => button.tooltip(tooltip),
+            None => button,
+        };
+        let entity = self.session.clone();
+        button
+            .disabled(!session.enabled(action, cx))
+            .on_click(move |_, _, cx| {
+                entity.update(cx, |session, cx| session.run(action, cx));
+            })
             .into_any_element()
     }
 
@@ -425,7 +405,7 @@ impl OverlayView {
             .flex()
             .items_center()
             .gap(space(1.))
-            .h(space(6.))
+            .h(space(7.))
             .px(space(2.))
             .rounded(radius::SM)
             .bg(tokens.fill.subtle)
@@ -453,7 +433,7 @@ impl OverlayView {
             })
     }
 
-    /// 选区左上角外侧的状态条：框选时是尺寸，文字、译文模式是识别、翻译的进度和结果，
+    /// 选区左上角外侧的状态条：框选时和截图视图里是尺寸，文字、译文视图是识别、翻译的进度和结果，
     /// 失败时带「重试」。上方放不下时放进选区内。
     fn chip(&self, session: &Session, rect: Rect, bounds: Bounds<Pixels>, cx: &App) -> AnyElement {
         let tokens = theme::semantic(cx);
@@ -472,7 +452,7 @@ impl OverlayView {
             Status::Empty
                 if session.selection.is_none()
                     || session.drag.is_some()
-                    || session.mode == Mode::Image =>
+                    || session.view == View::Shot =>
             {
                 size()
             }
@@ -482,7 +462,7 @@ impl OverlayView {
                 Stage::Done(recognition) if recognition.paragraphs.is_empty() => {
                     (strings.no_text.into(), None, false)
                 }
-                Stage::Done(recognition) if session.mode == Mode::Text => (
+                Stage::Done(recognition) if session.view == View::Text => (
                     (strings.recognized)(
                         recognition.lines.len(),
                         strings.engine(&recognition.engine),
@@ -771,6 +751,22 @@ fn logical(rect: Rect, k: f32) -> Bounds<Pixels> {
         point(px(rect.left as f32 / k), px(rect.top as f32 / k)),
         size(px(rect.width() as f32 / k), px(rect.height() as f32 / k)),
     )
+}
+
+/// 悬停提示里的快捷键：只写在这个视图里有效的（见 `Session::key`）。
+fn shortcut(view: View, action: Action) -> Option<&'static str> {
+    if action == view.main_action() {
+        return Some("Enter");
+    }
+    match (view, action) {
+        (_, Action::Close) => Some("Esc"),
+        (View::Shot, Action::Save) => Some(SAVE),
+        (View::Shot, Action::Pin) => Some(PIN),
+        (View::Shot, Action::Recognize) => Some(RECOGNIZE),
+        (View::Shot, Action::Translate) => Some(TRANSLATE),
+        (View::Shot, Action::LongShot) => Some("L"),
+        _ => None,
+    }
 }
 
 fn key(event: &KeyDownEvent) -> Option<Key> {

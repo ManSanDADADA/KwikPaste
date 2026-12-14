@@ -14,7 +14,7 @@ use gpui::{
 };
 use kwikpaste_ext_protocol::{ScreenshotEvent, ScreenshotMode};
 
-pub use session::{Action, Mode, Session, Stage};
+pub use session::{Action, Session, Stage, View};
 
 use crate::capture::{self, Capture};
 use crate::geometry::Rect;
@@ -93,7 +93,7 @@ pub fn start(mode: ScreenshotMode, cx: &mut App) {
                     capture.monitors.len(),
                     started.elapsed().as_millis()
                 );
-                open(capture, Mode::from(mode), started, cx);
+                open(capture, View::from(mode), started, cx);
             }
             Err(reason) => {
                 log::warn!("capture failed: {reason:?}");
@@ -108,7 +108,7 @@ pub fn start(mode: ScreenshotMode, cx: &mut App) {
 }
 
 /// 每块屏建一个隐藏的覆盖窗口，再在借用之外原生地显示出来。
-fn open(capture: Capture, mode: Mode, started: Instant, cx: &mut AsyncApp) {
+fn open(capture: Capture, view: View, started: Instant, cx: &mut AsyncApp) {
     let shown = cx.update(|cx| {
         let bounds: Vec<Rect> = capture
             .monitors
@@ -116,7 +116,7 @@ fn open(capture: Capture, mode: Mode, started: Instant, cx: &mut AsyncApp) {
             .map(|monitor| monitor.bounds)
             .collect();
         let options: Vec<WindowOptions> = capture.monitors.iter().map(native::options).collect();
-        let session = cx.new(|cx| Session::new(capture, mode, host::context(cx), false));
+        let session = cx.new(|cx| Session::new(capture, view, host::context(cx), false));
         let mut shown = Vec::new();
         for (index, (bounds, options)) in bounds.into_iter().zip(options).enumerate() {
             let mut native = None;
@@ -168,7 +168,7 @@ pub fn open_selftest(capture: Capture, cx: &mut App) -> Option<(AnyWindowHandle,
         let fit = (1000. / width).min(700. / height).min(1.);
         gpui::size(gpui::px(width * fit), gpui::px(height * fit))
     })?;
-    let session = cx.new(|cx| Session::new(capture, Mode::Image, host::context(cx), true));
+    let session = cx.new(|cx| Session::new(capture, View::Shot, host::context(cx), true));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size, cx)),
         focus: false,

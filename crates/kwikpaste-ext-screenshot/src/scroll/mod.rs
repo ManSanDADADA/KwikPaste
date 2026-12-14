@@ -20,7 +20,6 @@ pub struct Area {
 }
 
 impl Area {
-    #[allow(dead_code)]
     pub fn new(monitor: &Monitor, selection: Rect) -> Self {
         Self {
             bounds: monitor.bounds,
@@ -33,7 +32,6 @@ impl Area {
 }
 
 /// 进入长截图。调用前覆盖层已经关掉。
-#[allow(dead_code)]
 pub fn start(area: Area, _cx: &mut App) {
     log::info!("scrolling capture is not available yet: {area:?}");
 }
