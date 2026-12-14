@@ -787,6 +787,21 @@ fn key(event: &KeyDownEvent) -> Option<Key> {
         "c" if secondary => Key::Copy,
         "c" => Key::C,
         "a" if secondary => Key::SelectAll,
+        "s" if secondary => Key::Save,
+        "f" if secondary => Key::Pin,
+        "d" if secondary => Key::Recognize,
+        "t" if secondary => Key::Translate,
+        "z" if secondary && keystroke.modifiers.shift => Key::Redo,
+        "z" if secondary => Key::Undo,
+        "y" if secondary => Key::Redo,
+        "delete" | "backspace" => Key::Delete,
+        "l" if !secondary => Key::LongShot,
+        "v" if !secondary => Key::Tool(0),
+        "space" => Key::Space,
+        digit if !secondary => match digit.parse::<u8>() {
+            Ok(n @ 1..=8) => Key::Tool(n),
+            _ => return None,
+        },
         _ => return None,
     })
 }

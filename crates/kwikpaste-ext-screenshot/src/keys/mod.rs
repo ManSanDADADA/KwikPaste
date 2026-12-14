@@ -21,6 +21,26 @@ pub enum Key {
     SelectAll,
     /// `Ctrl+C`（macOS `Cmd+C`）。
     Copy,
+    /// `Ctrl+S`：保存。
+    Save,
+    /// `Ctrl+F`：贴图。
+    Pin,
+    /// `Ctrl+D`：识字。
+    Recognize,
+    /// `Ctrl+T`：翻译。
+    Translate,
+    /// `Ctrl+Z`。
+    Undo,
+    /// `Ctrl+Y`、`Ctrl+Shift+Z`（macOS `Cmd+Shift+Z`）。
+    Redo,
+    /// `Delete`、`Backspace`：删除选中的标注。
+    Delete,
+    /// `L`：长截图。
+    LongShot,
+    /// `V` 是 0，`1`–`8` 是各标注工具。
+    Tool(u8),
+    /// 空格：只在长截图自动滚动时转发。
+    Space,
 }
 
 /// 方向键一下移动的像素。

@@ -8,9 +8,11 @@
 //! 中英文、Alt+Shift 切输入语言、单按 Alt 激活菜单。所以修饰键松开前补发一次遮罩键 `MASK`：
 //! 钩子里同步发出的键排在当前这个事件前面，按下时发会落在修饰键按下之前，不起作用。
 //! 回调只查表、读按键状态、往 channel 里放一个值。
+//!
+//! 标注文字和长截图时换成别的模式，见 [`HookMode`]。
 
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -18,9 +20,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_ESCAPE,
-    VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_D, VK_DELETE,
+    VK_DOWN, VK_ESCAPE, VK_F, VK_L, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_S, VK_SHIFT, VK_SPACE, VK_T,
+    VK_TAB, VK_UP, VK_V, VK_Y, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW,
@@ -37,6 +40,38 @@ static SWALLOWED: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// 钩子线程 id。
 static THREAD: Mutex<Option<u32>> = Mutex::new(None);
+/// 当前的 [`HookMode`]。
+static MODE: AtomicU8 = AtomicU8::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookMode {
+    /// 覆盖层：吞掉所有非系统键，能识别的转发。
+    Overlay,
+    /// 正在标注文字：覆盖窗口在前台，键全部放行，修饰键单按也照常（切输入法要用）。
+    Typing,
+    /// 长截图：只吞 `Esc`、`Enter`，`space` 为真时再吞空格，其余放给下面的应用。
+    Scroll { space: bool },
+}
+
+/// 换模式；卸下钩子时回到 [`HookMode::Overlay`]。
+pub fn set_mode(mode: HookMode) {
+    let value = match mode {
+        HookMode::Overlay => 0,
+        HookMode::Typing => 1,
+        HookMode::Scroll { space: false } => 2,
+        HookMode::Scroll { space: true } => 3,
+    };
+    MODE.store(value, Ordering::SeqCst);
+}
+
+fn mode() -> HookMode {
+    match MODE.load(Ordering::SeqCst) {
+        1 => HookMode::Typing,
+        2 => HookMode::Scroll { space: false },
+        3 => HookMode::Scroll { space: true },
+        _ => HookMode::Overlay,
+    }
+}
 
 /// 设置按键出口，进程内一次。
 pub fn set_sink(sink: async_channel::Sender<Key>) {
@@ -66,6 +101,7 @@ pub fn start() -> io::Result<()> {
 
 /// 卸载钩子。
 pub fn stop() {
+    set_mode(HookMode::Overlay);
     let thread = THREAD.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(id) = thread
         && let Err(err) = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) }
@@ -113,15 +149,22 @@ fn handle(message: u32, vk: u32) -> bool {
         return false;
     }
     let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let mode = mode();
+    // 只有覆盖层模式会吞掉跟在修饰键后面的键，才需要遮罩键。
+    let masked = mode == HookMode::Overlay;
     match vk {
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
             forward(Key::Shift(down));
-            mask_release(down);
+            if masked {
+                mask_release(down);
+            }
             return false;
         }
         VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_LWIN
         | VK_RWIN => {
-            mask_release(down);
+            if masked {
+                mask_release(down);
+            }
             return false;
         }
         _ => {}
@@ -138,8 +181,18 @@ fn handle(message: u32, vk: u32) -> bool {
     if system {
         return false;
     }
+    let key = match mode {
+        HookMode::Typing => return false,
+        HookMode::Overlay => key_for(vk, control, key_down(VK_SHIFT)),
+        HookMode::Scroll { space } => match vk {
+            VK_ESCAPE => Some(Key::Escape),
+            VK_RETURN => Some(Key::Enter),
+            VK_SPACE if space => Some(Key::Space),
+            _ => return false,
+        },
+    };
     swallowed.store(true, Ordering::SeqCst);
-    if let Some(key) = key_for(vk, control, key_down(VK_SHIFT)) {
+    if let Some(key) = key {
         forward(key);
     }
     true
@@ -157,6 +210,17 @@ fn key_for(vk: VIRTUAL_KEY, control: bool, shift: bool) -> Option<Key> {
         VK_C if control => Key::Copy,
         VK_C => Key::C,
         VK_A if control => Key::SelectAll,
+        VK_S if control => Key::Save,
+        VK_F if control => Key::Pin,
+        VK_D if control => Key::Recognize,
+        VK_T if control => Key::Translate,
+        VK_Z if control && shift => Key::Redo,
+        VK_Z if control => Key::Undo,
+        VK_Y if control => Key::Redo,
+        VK_DELETE | VK_BACK => Key::Delete,
+        VK_L if !control => Key::LongShot,
+        VK_V if !control => Key::Tool(0),
+        VIRTUAL_KEY(code @ 0x31..=0x38) if !control => Key::Tool((code - 0x30) as u8),
         _ => return None,
     })
 }
@@ -212,5 +276,38 @@ mod tests {
         assert_eq!(key_for(VK_C, true, false), Some(Key::Copy));
         assert_eq!(key_for(VK_C, false, false), Some(Key::C));
         assert_eq!(key_for(VK_A, false, false), None);
+    }
+
+    #[test]
+    fn shot_view_keys_map_like_snow_shot() {
+        assert_eq!(key_for(VK_S, true, false), Some(Key::Save));
+        assert_eq!(key_for(VK_S, false, false), None);
+        assert_eq!(key_for(VK_F, true, false), Some(Key::Pin));
+        assert_eq!(key_for(VK_D, true, false), Some(Key::Recognize));
+        assert_eq!(key_for(VK_T, true, false), Some(Key::Translate));
+        assert_eq!(key_for(VK_Z, true, false), Some(Key::Undo));
+        assert_eq!(key_for(VK_Z, true, true), Some(Key::Redo));
+        assert_eq!(key_for(VK_Y, true, false), Some(Key::Redo));
+        assert_eq!(key_for(VK_BACK, false, false), Some(Key::Delete));
+        assert_eq!(key_for(VK_DELETE, false, false), Some(Key::Delete));
+        assert_eq!(key_for(VK_L, false, false), Some(Key::LongShot));
+        assert_eq!(key_for(VK_V, false, false), Some(Key::Tool(0)));
+        assert_eq!(key_for(VIRTUAL_KEY(0x31), false, false), Some(Key::Tool(1)));
+        assert_eq!(key_for(VIRTUAL_KEY(0x38), false, false), Some(Key::Tool(8)));
+        assert_eq!(key_for(VIRTUAL_KEY(0x39), false, false), None);
+        assert_eq!(key_for(VK_SPACE, false, false), None);
+    }
+
+    #[test]
+    fn hook_modes_round_trip() {
+        for mode in [
+            HookMode::Typing,
+            HookMode::Scroll { space: false },
+            HookMode::Scroll { space: true },
+            HookMode::Overlay,
+        ] {
+            set_mode(mode);
+            assert_eq!(super::mode(), mode);
+        }
     }
 }

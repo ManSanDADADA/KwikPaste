@@ -10,6 +10,7 @@ mod keys;
 mod layout;
 mod overlay;
 mod paragraphs;
+mod scroll;
 mod selftest;
 mod strings;
 mod text_layer;

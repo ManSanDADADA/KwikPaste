@@ -7,6 +7,7 @@ use crate::host;
 /// 底部提示条的一项：（按键，说明），按键用正文色。
 pub type Hint = (&'static str, &'static str);
 
+#[allow(dead_code)]
 pub struct Strings {
     /// 工具条三段：原图 / 文字 / 译文。
     pub mode_image: &'static str,
@@ -43,19 +44,79 @@ pub struct Strings {
     pub original: &'static str,
     pub copy_original: &'static str,
     pub copy_paragraph: &'static str,
+    /// 截图视图的工具条：标注工具。
+    pub tool_select: &'static str,
+    pub tool_shape: &'static str,
+    pub tool_line: &'static str,
+    pub tool_pen: &'static str,
+    pub tool_highlighter: &'static str,
+    pub tool_text: &'static str,
+    pub tool_number: &'static str,
+    pub tool_filter: &'static str,
+    pub tool_eraser: &'static str,
+    /// 样式条：变体和三档（粗细、字号、大小、强度共用）。
+    pub rect: &'static str,
+    pub ellipse: &'static str,
+    pub stroke: &'static str,
+    pub fill: &'static str,
+    pub arrow: &'static str,
+    pub line: &'static str,
+    pub mosaic: &'static str,
+    pub blur: &'static str,
+    pub small: &'static str,
+    pub medium: &'static str,
+    pub large: &'static str,
+    /// 截图视图的动作。`back` 是文字、译文视图里「‹ 截图」的文字。
+    pub copy: &'static str,
+    pub undo: &'static str,
+    pub redo: &'static str,
+    pub long_shot: &'static str,
+    pub recognize: &'static str,
+    pub translate: &'static str,
+    pub back: &'static str,
+    /// 截图视图选区定下后的提示条。
+    pub shot_hints: &'static [Hint],
+    /// 有标注时「长截图」不可用的原因。
+    pub long_shot_disabled: &'static str,
+    /// 文字工具拿不到键盘时的状态。
+    pub cannot_type: &'static str,
+    /// 长截图的控制窗口和状态。
+    pub auto_scroll: &'static str,
+    pub stop: &'static str,
+    pub scroll_status: fn(frames: usize) -> String,
+    pub scroll_too_fast: &'static str,
+    pub scroll_full: &'static str,
     /// 识别引擎（扩展 id）和翻译服务的显示名。
     engines: [(&'static str, &'static str); 4],
     providers: [(&'static str, &'static str); 4],
 }
 
+/// 快捷键的显示写法，工具条悬停提示和提示条用。
 #[cfg(target_os = "macos")]
-const SELECT_ALL: &str = "⌘A";
-#[cfg(target_os = "macos")]
-const COPY: &str = "⌘C";
+#[allow(dead_code)]
+mod shortcut {
+    pub const SELECT_ALL: &str = "⌘A";
+    pub const COPY: &str = "⌘C";
+    pub const SAVE: &str = "⌘S";
+    pub const PIN: &str = "⌘F";
+    pub const RECOGNIZE: &str = "⌘D";
+    pub const TRANSLATE: &str = "⌘T";
+    pub const UNDO: &str = "⌘Z";
+    pub const REDO: &str = "⇧⌘Z";
+}
 #[cfg(not(target_os = "macos"))]
-const SELECT_ALL: &str = "Ctrl+A";
-#[cfg(not(target_os = "macos"))]
-const COPY: &str = "Ctrl+C";
+#[allow(dead_code)]
+mod shortcut {
+    pub const SELECT_ALL: &str = "Ctrl+A";
+    pub const COPY: &str = "Ctrl+C";
+    pub const SAVE: &str = "Ctrl+S";
+    pub const PIN: &str = "Ctrl+F";
+    pub const RECOGNIZE: &str = "Ctrl+D";
+    pub const TRANSLATE: &str = "Ctrl+T";
+    pub const UNDO: &str = "Ctrl+Z";
+    pub const REDO: &str = "Ctrl+Y";
+}
+pub use shortcut::*;
 
 static ZH_CN: Strings = Strings {
     mode_image: "原图",
@@ -64,7 +125,7 @@ static ZH_CN: Strings = Strings {
     copy_image: "复制图片",
     pin: "贴到屏幕",
     save: "保存",
-    close: "关闭",
+    close: "取消",
     copy_all_text: "复制全部文字",
     copy_translation: "复制译文",
     copy_translated_image: "复制译图",
@@ -100,6 +161,46 @@ static ZH_CN: Strings = Strings {
     original: "原文",
     copy_original: "复制原文",
     copy_paragraph: "复制本段译文",
+    tool_select: "选择",
+    tool_shape: "矩形 / 椭圆",
+    tool_line: "箭头 / 直线",
+    tool_pen: "画笔",
+    tool_highlighter: "荧光笔",
+    tool_text: "文字",
+    tool_number: "序号",
+    tool_filter: "马赛克 / 模糊",
+    tool_eraser: "橡皮擦",
+    rect: "矩形",
+    ellipse: "椭圆",
+    stroke: "描边",
+    fill: "填充",
+    arrow: "箭头",
+    line: "直线",
+    mosaic: "马赛克",
+    blur: "模糊",
+    small: "小",
+    medium: "中",
+    large: "大",
+    copy: "复制",
+    undo: "撤销",
+    redo: "重做",
+    long_shot: "长截图",
+    recognize: "识字",
+    translate: "翻译",
+    back: "截图",
+    shot_hints: &[
+        ("Enter / 双击选区", "复制并关闭"),
+        (SAVE, "保存"),
+        ("1–8", "标注工具"),
+        ("Esc", "退出"),
+    ],
+    long_shot_disabled: "长截图不带标注",
+    cannot_type: "现在不能输入文字",
+    auto_scroll: "自动滚动",
+    stop: "停止",
+    scroll_status: |frames| format!("长截图 · 已拼接 {frames} 帧"),
+    scroll_too_fast: "滚动太快，往回滚一点",
+    scroll_full: "已到长度上限",
     engines: [
         ("ocr", "系统识别"),
         ("ocr-tiny", "PP-OCRv6 轻量"),
@@ -121,7 +222,7 @@ static EN_US: Strings = Strings {
     copy_image: "Copy image",
     pin: "Pin to screen",
     save: "Save",
-    close: "Close",
+    close: "Cancel",
     copy_all_text: "Copy all text",
     copy_translation: "Copy translation",
     copy_translated_image: "Copy translated image",
@@ -167,6 +268,49 @@ static EN_US: Strings = Strings {
     original: "Original",
     copy_original: "Copy original",
     copy_paragraph: "Copy translation",
+    tool_select: "Select",
+    tool_shape: "Rectangle / ellipse",
+    tool_line: "Arrow / line",
+    tool_pen: "Pen",
+    tool_highlighter: "Highlighter",
+    tool_text: "Text",
+    tool_number: "Number",
+    tool_filter: "Mosaic / blur",
+    tool_eraser: "Eraser",
+    rect: "Rectangle",
+    ellipse: "Ellipse",
+    stroke: "Outline",
+    fill: "Fill",
+    arrow: "Arrow",
+    line: "Line",
+    mosaic: "Mosaic",
+    blur: "Blur",
+    small: "Small",
+    medium: "Medium",
+    large: "Large",
+    copy: "Copy",
+    undo: "Undo",
+    redo: "Redo",
+    long_shot: "Scrolling capture",
+    recognize: "Recognize text",
+    translate: "Translate",
+    back: "Screenshot",
+    shot_hints: &[
+        ("Enter / double-click", "copy and close"),
+        (SAVE, "save"),
+        ("1–8", "annotation tools"),
+        ("Esc", "exit"),
+    ],
+    long_shot_disabled: "Scrolling capture can't keep annotations",
+    cannot_type: "Can't type text right now",
+    auto_scroll: "Auto-scroll",
+    stop: "Stop",
+    scroll_status: |frames| {
+        let noun = if frames == 1 { "frame" } else { "frames" };
+        format!("Scrolling capture · {frames} {noun} stitched")
+    },
+    scroll_too_fast: "Scrolled too fast, scroll back a little",
+    scroll_full: "Reached the length limit",
     engines: [
         ("ocr", "System OCR"),
         ("ocr-tiny", "PP-OCRv6 Tiny"),

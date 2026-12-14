@@ -70,6 +70,10 @@ fn open_session(cx: &App) -> Option<Entity<Session>> {
 
 /// 快捷键按下：截所有屏，打开覆盖层；全部失败时告诉主程序。
 pub fn start(mode: ScreenshotMode, cx: &mut App) {
+    if crate::scroll::is_open(cx) {
+        log::info!("Start ignored: a scrolling capture is open");
+        return;
+    }
     let overlay = cx.default_global::<Overlay>();
     if !matches!(overlay.0, State::Idle) {
         log::info!("Start ignored: the overlay is already open");

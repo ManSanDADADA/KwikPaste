@@ -492,6 +492,16 @@ impl Session {
                     copy_text(text, cx);
                 }
             }
+            Key::Save
+            | Key::Pin
+            | Key::Recognize
+            | Key::Translate
+            | Key::Undo
+            | Key::Redo
+            | Key::Delete
+            | Key::LongShot
+            | Key::Tool(_)
+            | Key::Space => {}
         }
     }
 
