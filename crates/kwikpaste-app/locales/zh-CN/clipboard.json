@@ -7,10 +7,36 @@
     "empty": "内容不能为空",
     "richWarning": "保存后将变为纯文本，原有的 HTML/RTF 格式会被去掉。",
     "tools": {
-      "mergeLines": "合并换行",
-      "mergeLinesTip": "段落内的换行合并成一行，空行分隔的段落会保留。",
-      "removeBlankLines": "删除空行",
-      "trim": "去除首尾空白"
+      "find": "查找",
+      "group": {
+        "case": "大小写转换",
+        "lineEnding": "换行符转换",
+        "lines": "行编辑",
+        "whitespace": "空白符操作"
+      },
+      "lowercase": "转为小写",
+      "mergeLines": "合并换行（保留空行分段）",
+      "redo": "重做",
+      "removeBlankLines": "删除空行（包括空白字符）",
+      "removeEmptyLines": "删除空行",
+      "replace": "替换",
+      "reverseLines": "反向排序",
+      "sortAscending": "升序排列文本行",
+      "sortAscendingIgnoreCase": "升序排列文本行（不区分大小写）",
+      "sortDescending": "降序排列文本行",
+      "sortDescendingIgnoreCase": "降序排列文本行（不区分大小写）",
+      "tabsToSpaces": "Tab 转空格",
+      "title": "文本操作",
+      "titleCase": "每个单词首字母大写",
+      "toCr": "转为 Mac 格式（CR）",
+      "toCrlf": "转为 Windows 格式（CRLF）",
+      "toLf": "转为 Unix 格式（LF）",
+      "trim": "去除全文首尾空白",
+      "trimBoth": "去行首行尾空格",
+      "trimLeading": "去行首空格",
+      "trimTrailing": "去行尾空格",
+      "undo": "撤销",
+      "uppercase": "转为大写"
     }
   },
   "empty": {
