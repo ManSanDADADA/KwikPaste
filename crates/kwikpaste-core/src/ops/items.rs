@@ -756,29 +756,37 @@ impl Core {
             let _publication = core.0.cleanup.image_publication().await;
             let source = core.0.platform().frontmost_app();
             let settings = core.0.settings.snapshot();
-            let item = {
+            let (item, formats) = {
                 let backend = core.0.clipboard()?;
-                let payload = ClipboardReader::with_backend(&*backend)
-                    .read_with_capture(&settings.clipboard.capture)?;
-                match payload {
-                    Some(payload) => build_item_with_settings(
-                        &core.0.images,
-                        &clipboard::merge_lines_for_app(
-                            payload,
-                            &settings.clipboard.capture.merge_lines_app_ids,
-                            source.as_ref().map(|src| src.id.as_str()),
-                        ),
-                        &settings.clipboard.capture,
-                        &settings.clipboard.sensitive,
-                        settings.clipboard.content.copy_plain,
-                        settings.clipboard.compiled_rules(),
-                    )?,
-                    None => None,
+                let reader = ClipboardReader::with_backend(&*backend);
+                match reader.read_with_capture(&settings.clipboard.capture)? {
+                    Some(payload) => {
+                        let formats = reader.read_private_formats(
+                            &payload,
+                            &settings.clipboard.capture,
+                            None,
+                        );
+                        let item = build_item_with_settings(
+                            &core.0.images,
+                            &clipboard::merge_lines_for_app(
+                                payload,
+                                &settings.clipboard.capture.merge_lines_app_ids,
+                                source.as_ref().map(|src| src.id.as_str()),
+                            ),
+                            &settings.clipboard.capture,
+                            &settings.clipboard.sensitive,
+                            settings.clipboard.content.copy_plain,
+                            settings.clipboard.compiled_rules(),
+                        )?;
+                        (item, formats)
+                    }
+                    None => (None, Vec::new()),
                 }
             };
             let Some(mut item) = item else {
                 return Ok(None);
             };
+            clipboard::watcher::store_formats(&core.0, &item, &formats);
 
             let source_app =
                 source.map(|src| materialize_source(&core.0.app_icons, Some(&core.0.apps), src));

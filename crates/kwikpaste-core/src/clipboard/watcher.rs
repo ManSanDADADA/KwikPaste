@@ -19,10 +19,11 @@ use tokio::sync::OwnedRwLockReadGuard;
 
 use super::apps_registry::materialize_source;
 use super::backend::{ClipboardBackend, SystemClipboard};
+use super::formats::PrivateFormat;
 use super::ingest::build_item_with_settings;
 use super::read::ClipboardReader;
 use crate::app_ids::contains_app;
-use crate::db::models::{ClipboardApp, ClipboardItem};
+use crate::db::models::{ClipboardApp, ClipboardItem, ClipboardKind};
 use crate::error::{AppError, Result};
 use crate::root::CoreInner;
 
@@ -200,6 +201,13 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
         return None;
     }
 
+    // 源应用常在有人读时才现场渲染私有格式，渲染会改序号，所以放在上面的核对之后读。
+    #[cfg(target_os = "windows")]
+    let checked = sequence.map(|seq| seq.get());
+    #[cfg(not(target_os = "windows"))]
+    let checked = None;
+    let formats = reader.read_private_formats(&payload, &settings.clipboard.capture, checked);
+
     let payload = super::merge_lines_for_app(
         payload,
         &settings.clipboard.capture.merge_lines_app_ids,
@@ -234,6 +242,7 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
     if crate::wetype::written_by_official_client(core, owner.as_deref()) {
         return None;
     }
+    store_formats(core, &item, &formats);
 
     let source_app = source.map(|src| materialize_source(&core.app_icons, Some(&core.apps), src));
     if let Some(src) = &source_app {
@@ -241,6 +250,16 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
     }
 
     Some((item, source_app, publication))
+}
+
+/// 图片记录存下随图的私有格式；失败只记日志，图片照样入库。
+pub(crate) fn store_formats(core: &CoreInner, item: &ClipboardItem, formats: &[PrivateFormat]) {
+    if item.kind != ClipboardKind::Image {
+        return;
+    }
+    if let Err(err) = core.images.store_formats(&item.content, formats) {
+        log::warn!("store clipboard formats for {} failed: {err}", item.content);
+    }
 }
 
 /// 把 [`capture_change`] 的结果交给 core runtime 入库并通知宿主；失败只记日志（监听场景无人接收结果）。

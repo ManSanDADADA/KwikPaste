@@ -7,8 +7,10 @@
 //!   thumbnails/<hash[..2]>/<hash>.png   缩略图（PNG，最长边 <= THUMBNAIL_MAX），首次预览时按需生成
 //!   file-thumbnails/<key[..2]>/<key>.png 单图文件记录（复制的是一个图片文件）的缩略图，按需生成；
 //!                                       key 由文件路径、大小和修改时间算出，文件改了就换一张
+//!   formats/<hash[..2]>/<hash>.formats   随图保存的源应用私有剪贴板格式（见 `formats` 模块），可能没有
 //! ```
 //! `file-thumbnails` 是可以随时重建的缓存：清理缓存时整个清掉，也不进备份。
+//! `formats` 只在本机粘回时用，不进备份，也不同步。
 //! 文件名取「PNG 字节的 blake3」：同一张图重复复制 → 同字节 → 同文件名，落盘幂等，
 //! 且与去重指纹同源（image 的 `content_hash` 即对 PNG 字节哈希）。
 //! 按 hash 前 2 位 hex 分 256 个子目录，避免重度使用下单目录文件爆量。
@@ -26,6 +28,7 @@ use blake3::Hasher;
 use clipboard_rs::common::{RustImage, RustImageData};
 use tokio::sync::Semaphore;
 
+use super::formats::{self, PrivateFormat};
 use super::payload::ImagePayload;
 use crate::error::{AppError, Result};
 use crate::paths::CorePaths;
@@ -39,6 +42,10 @@ const ORIGIN_DIR: &str = "origin";
 const THUMBNAILS_DIR: &str = "thumbnails";
 /// 单图文件记录的缩略图缓存目录名，挂在图片根目录下。
 pub(crate) const FILE_THUMBNAILS_DIR: &str = "file-thumbnails";
+/// 随图保存的私有剪贴板格式的目录名，挂在图片根目录下。
+pub(crate) const FORMATS_DIR: &str = "formats";
+/// 私有格式旁挂文件的扩展名。
+pub(crate) const FORMATS_EXTENSION: &str = "formats";
 /// 图片文件超过这个大小就不生成缩略图：解码一张几百 MB 的 TIFF 只为一个几十像素高的卡片不值得。
 const FILE_THUMBNAIL_SOURCE_MAX: u64 = 64 * 1024 * 1024;
 
@@ -205,30 +212,67 @@ impl ImageStore {
             .map_err(|err| AppError::Clipboard(format!("thumbnail task join failed: {err}")))?
     }
 
-    /// 删除一张图片的原图与缩略图。缩略图懒生成、可能不存在，缺失文件视作成功（幂等）。
-    /// 删后顺手清理变空的分片目录（`origin/<ab>`、`thumbnails/<ab>`）。
+    /// 存下这张图随附的私有格式：没有就删掉旧的，旁挂文件总是对应最近一次复制。
+    pub fn store_formats(&self, file_name: &str, formats: &[PrivateFormat]) -> Result<()> {
+        let path = self.formats_path(file_name);
+        if formats.is_empty() {
+            remove_if_present(&path)?;
+            remove_dir_if_empty(path.parent());
+            return Ok(());
+        }
+        write_atomic(&path, &formats::encode(formats))
+    }
+
+    /// 读这张图随附的私有格式；没有或读不出来时返回空，照样能按图粘贴。
+    pub fn load_formats(&self, file_name: &str) -> Vec<PrivateFormat> {
+        let path = self.formats_path(file_name);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(err) => {
+                log::warn!("read clipboard formats {path:?} failed: {err}");
+                return Vec::new();
+            }
+        };
+        formats::decode(&bytes).unwrap_or_else(|| {
+            log::warn!("clipboard formats {path:?} are unreadable");
+            Vec::new()
+        })
+    }
+
+    /// 删除一张图片的原图、缩略图和私有格式。缩略图懒生成、可能不存在，缺失文件视作成功（幂等）。
+    /// 删后顺手清理变空的分片目录（`origin/<ab>`、`thumbnails/<ab>`、`formats/<ab>`）。
     ///
     /// 调用前提：库里该图至多一行（image 去重指纹源自 PNG 字节，落盘文件名即字节哈希），
     /// 故删行后该文件必为孤儿，可直接删，无需引用计数。其余 IO 错误上抛由调用方记日志。
     pub fn remove(&self, file_name: &str) -> Result<()> {
-        let origin = self.origin_path(file_name);
-        let thumb = self.thumbnail_path(file_name);
-        remove_if_present(&origin)?;
-        remove_if_present(&thumb)?;
+        let paths = [
+            self.origin_path(file_name),
+            self.thumbnail_path(file_name),
+            self.formats_path(file_name),
+        ];
+        for path in &paths {
+            remove_if_present(path)?;
+        }
         // 分片目录可能被同前缀的其他图共享，非空时保留——remove_dir 只删空目录，
         // 非空 / 不存在都返回 Err，一并忽略；目录清理是尽力而为，不影响删图结果。
-        remove_dir_if_empty(origin.parent());
-        remove_dir_if_empty(thumb.parent());
+        for path in &paths {
+            remove_dir_if_empty(path.parent());
+        }
         Ok(())
     }
 
-    /// 一张图片在磁盘上的占用：原图 + 已生成的缩略图；读不到的文件按 0 计。
+    /// 一张图片在磁盘上的占用：原图 + 已生成的缩略图 + 私有格式；读不到的文件按 0 计。
     pub fn stored_bytes(&self, file_name: &str) -> u64 {
-        [self.origin_path(file_name), self.thumbnail_path(file_name)]
-            .iter()
-            .filter_map(|path| std::fs::metadata(path).ok())
-            .map(|metadata| metadata.len())
-            .sum()
+        [
+            self.origin_path(file_name),
+            self.thumbnail_path(file_name),
+            self.formats_path(file_name),
+        ]
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .sum()
     }
 
     /// 由文件名解析原图绝对路径（分片目录从文件名前 2 位推导）。供写回/粘贴使用。
@@ -239,6 +283,12 @@ impl ImageStore {
     /// 由文件名解析缩略图绝对路径。供前端预览取图。
     pub fn thumbnail_path(&self, file_name: &str) -> PathBuf {
         self.shard_path(THUMBNAILS_DIR, shard_key(file_name), file_name)
+    }
+
+    /// 由文件名解析私有格式旁挂文件的绝对路径：`<hash>.png` → `formats/<ab>/<hash>.formats`。
+    pub fn formats_path(&self, file_name: &str) -> PathBuf {
+        self.shard_path(FORMATS_DIR, shard_key(file_name), file_name)
+            .with_extension(FORMATS_EXTENSION)
     }
 
     /// 拼图片路径。文件名多半来自记录的 `content`（可能是同步或导入来的任意字符串）：
@@ -318,6 +368,11 @@ fn write_if_absent(path: &Path, bytes: &[u8]) -> Result<()> {
     {
         return Ok(());
     }
+    write_atomic(path, bytes)
+}
+
+/// 写到同目录临时文件再原子替换，读的一方不会看到写了一半的文件。
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create image dir {parent:?}"))?;

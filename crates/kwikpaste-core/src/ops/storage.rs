@@ -646,6 +646,21 @@ async fn sweep_resource_cache(
         sweep,
         &mut stats,
     )?;
+    let formats_files = image_files
+        .iter()
+        .map(|name| {
+            Path::new(name)
+                .with_extension(crate::clipboard::FORMATS_EXTENSION)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    clean_sharded_files(
+        &images_dir.join(crate::clipboard::FORMATS_DIR),
+        &formats_files,
+        sweep,
+        &mut stats,
+    )?;
     // 单图文件记录的缩略图是随时能重建的缓存，整个算作可清理。
     clean_sharded_files(
         &images_dir.join(crate::clipboard::FILE_THUMBNAILS_DIR),

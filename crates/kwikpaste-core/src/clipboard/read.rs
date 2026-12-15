@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::backend::{ClipboardBackend, ClipboardFormat, SystemClipboard};
+use super::formats::PrivateFormat;
 use super::payload::{ClipboardPayload, ImagePayload, TextPayload};
 use crate::error::Result;
 use crate::presenter::is_image_path;
@@ -84,6 +85,32 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
         }
 
         files_error.map_or(Ok(None), Err)
+    }
+
+    /// 收录成图片时随图保存的源应用私有格式（见 [`super::formats`]），与图片合计计入图片大小上限，
+    /// 超了就只存图。图片取自文件时不要：那时剪贴板上的是文件的附带格式。读不出来只记日志。
+    /// `sequence` 见 [`ClipboardBackend::get_private_formats`]。
+    pub fn read_private_formats(
+        &self,
+        payload: &ClipboardPayload,
+        capture: &Capture,
+        sequence: Option<u32>,
+    ) -> Vec<PrivateFormat> {
+        let ClipboardPayload::Image(image) = payload else {
+            return Vec::new();
+        };
+        if self.backend.has(ClipboardFormat::Files) {
+            return Vec::new();
+        }
+        let budget = capture
+            .max_image_bytes()
+            .map(|limit| limit.saturating_sub(image.bytes.len() as u64));
+        self.backend
+            .get_private_formats(budget, sequence)
+            .unwrap_or_else(|err| {
+                log::warn!("read private clipboard formats failed: {err}");
+                Vec::new()
+            })
     }
 
     /// 读取当前剪贴板而不受采集设置影响，供一次性的全局纯文本粘贴使用。

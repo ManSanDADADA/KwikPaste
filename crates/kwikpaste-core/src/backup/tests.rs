@@ -329,6 +329,13 @@ fn payload_zip_contains_only_backup_whitelist() {
         b"cache",
     )
     .unwrap();
+    // 随图保存的私有剪贴板格式只在本机粘回时用，也不进备份。
+    fs::create_dir_all(resources.join("clipboard-images/formats/de")).unwrap();
+    fs::write(
+        resources.join("clipboard-images/formats/de/demo.formats"),
+        b"{}",
+    )
+    .unwrap();
 
     let payload = root.join("payload.zip");
     let target = root.join("backup.kwikpastebak");

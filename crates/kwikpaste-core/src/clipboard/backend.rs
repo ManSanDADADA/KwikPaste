@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use clipboard_rs::common::{RustImage, RustImageData};
 use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, ContentFormat};
 
+use super::formats::{self, PrivateFormat};
 use super::read::png_dimensions;
 use crate::error::{AppError, Result};
 
@@ -60,6 +61,21 @@ pub trait ClipboardBackend {
     fn set_files(&self, files: Vec<String>) -> Result<()>;
     /// 把 PNG 字节原样放上剪贴板；Windows 另附一份 `CF_DIB` 给只认位图的应用。
     fn set_png(&self, png: Vec<u8>) -> Result<()>;
+    /// 剪贴板上源应用自己的格式（见 [`super::formats`]），合计超过 `budget` 字节时返回空。
+    /// 给了 `sequence`（Windows 剪贴板序号）时，打开剪贴板后序号已经不是它就返回空：内容换了。
+    fn get_private_formats(
+        &self,
+        budget: Option<u64>,
+        sequence: Option<u32>,
+    ) -> Result<Vec<PrivateFormat>> {
+        let _ = (budget, sequence);
+        Ok(Vec::new())
+    }
+    /// 同 [`Self::set_png`]，同一次写入里先放上这些私有格式。
+    fn set_png_with_formats(&self, png: Vec<u8>, formats: Vec<PrivateFormat>) -> Result<()> {
+        let _ = formats;
+        self.set_png(png)
+    }
     /// 系统临时目录（已规范化）：别的应用放上剪贴板的这里的单个图片文件按图片收录。
     /// 只有 Windows 的系统剪贴板给出；测试用的内存后端只在状态里指定时才有。
     fn temp_dir(&self) -> Option<PathBuf> {
@@ -113,6 +129,18 @@ impl<T: ClipboardBackend + ?Sized> ClipboardBackend for &T {
         (**self).set_png(png)
     }
 
+    fn get_private_formats(
+        &self,
+        budget: Option<u64>,
+        sequence: Option<u32>,
+    ) -> Result<Vec<PrivateFormat>> {
+        (**self).get_private_formats(budget, sequence)
+    }
+
+    fn set_png_with_formats(&self, png: Vec<u8>, formats: Vec<PrivateFormat>) -> Result<()> {
+        (**self).set_png_with_formats(png, formats)
+    }
+
     fn temp_dir(&self) -> Option<PathBuf> {
         (**self).temp_dir()
     }
@@ -157,6 +185,7 @@ impl SystemClipboard {
     }
 }
 
+// TODO: macOS 还没保存源应用的私有 pasteboard 类型，用的是 trait 里的空实现。
 impl ClipboardBackend for SystemClipboard {
     fn has(&self, format: ClipboardFormat) -> bool {
         self.ctx.has(match format {
@@ -271,17 +300,32 @@ impl ClipboardBackend for SystemClipboard {
             .map_err(clip_err)
     }
 
-    /// 解码放在打开剪贴板之前，占用剪贴板只做两次拷贝；系统会按需从 `CF_DIB`
-    /// 合成 `CF_BITMAP` / `CF_DIBV5`。
     #[cfg(target_os = "windows")]
     fn set_png(&self, png: Vec<u8>) -> Result<()> {
+        self.set_png_with_formats(png, Vec::new())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn get_private_formats(
+        &self,
+        budget: Option<u64>,
+        sequence: Option<u32>,
+    ) -> Result<Vec<PrivateFormat>> {
+        windows_png::read_private_formats(budget, sequence)
+    }
+
+    /// 解码放在打开剪贴板之前，占用剪贴板只做拷贝；系统会按需从 `CF_DIB`
+    /// 合成 `CF_BITMAP` / `CF_DIBV5`。私有格式按复制时的顺序排在图片前面。
+    #[cfg(target_os = "windows")]
+    fn set_png_with_formats(&self, png: Vec<u8>, formats: Vec<PrivateFormat>) -> Result<()> {
         let dib = windows_png::png_to_dib(&png)?;
 
         let _clipboard = windows_png::open_clipboard()?;
         clipboard_win::empty().map_err(clip_err)?;
-        let png_format = clipboard_win::register_format(PNG_FORMAT)
-            .ok_or_else(|| AppError::Clipboard("PNG clipboard format unavailable".to_owned()))?;
-        clipboard_win::raw::set_without_clear(png_format.get(), &png).map_err(clip_err)?;
+        for format in &formats {
+            windows_png::set_registered(&format.name, &format.data)?;
+        }
+        windows_png::set_registered(PNG_FORMAT, &png)?;
         clipboard_win::raw::set_without_clear(clipboard_win::formats::CF_DIB, &dib)
             .map_err(clip_err)?;
         Ok(())
@@ -404,8 +448,42 @@ mod windows_html {
 mod windows_png {
     use clipboard_rs::common::{RustImage, RustImageData};
 
-    use super::clip_err;
+    use super::{clip_err, formats, PrivateFormat};
     use crate::error::{AppError, Result};
+
+    /// 注册格式（`RegisterClipboardFormat` 得到的）从这个编号开始，再往下是系统标准格式。
+    const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
+
+    /// 剪贴板上源应用的注册格式，按 [`formats::is_kept`] 先看名字再读数据。打开期间别人改不了剪贴板，
+    /// 序号只会因源应用现场渲染（延迟渲染）而变，所以只在打开时核对一次。
+    pub(super) fn read_private_formats(
+        budget: Option<u64>,
+        sequence: Option<u32>,
+    ) -> Result<Vec<PrivateFormat>> {
+        let _clipboard = open_clipboard()?;
+        if sequence.is_some() && clipboard_win::seq_num().map(|seq| seq.get()) != sequence {
+            return Ok(Vec::new());
+        }
+        let found = clipboard_win::raw::EnumFormats::new()
+            .filter(|&id| id >= FIRST_REGISTERED_FORMAT)
+            .filter_map(|id| {
+                let name = clipboard_win::raw::format_name_big(id)?;
+                if !formats::is_kept(&name) {
+                    return None;
+                }
+                let mut data = Vec::new();
+                clipboard_win::raw::get_vec(id, &mut data).ok()?;
+                Some(PrivateFormat { name, data })
+            });
+        Ok(formats::within_budget(found, budget))
+    }
+
+    /// 按名字放一种注册格式，不清空剪贴板；调用方已打开剪贴板。
+    pub(super) fn set_registered(name: &str, data: &[u8]) -> Result<()> {
+        let format = clipboard_win::register_format(name)
+            .ok_or_else(|| AppError::Clipboard(format!("clipboard format {name:?} unavailable")))?;
+        clipboard_win::raw::set_without_clear(format.get(), data).map_err(clip_err)
+    }
 
     /// 打开剪贴板失败后的退避间隔。别的剪贴板监听程序可能正读着上一份（大图）内容，
     /// `new_attempts` 自带的重试只让出时间片、几微秒就耗尽，与读取侧一样给一段有界的等待。
@@ -682,7 +760,7 @@ impl ClipboardProvider for SystemClipboardProvider {
 
 /// 内存里的假剪贴板：自动测试和自测入口用它代替本机剪贴板。
 ///
-/// 行为按真实剪贴板建模：每次写入先清空，再放入这次给出的表示；图片只保存 PNG 字节，
+/// 行为按真实剪贴板建模：每次写入先清空，再放入这次给出的表示；图片只保存 PNG 字节和随图的私有格式，
 /// `get_png` 原样返回，`get_image_as_png` 从 PNG 头读出宽高。克隆出的实例共享同一份内容，
 /// 所以它本身也是一个 [`ClipboardProvider`]。
 #[derive(Debug, Default, Clone)]
@@ -703,6 +781,8 @@ pub struct MemoryState {
     pub rtf: Option<String>,
     pub files: Option<Vec<String>>,
     pub png: Option<Vec<u8>>,
+    /// 源应用的私有格式，见 [`ClipboardBackend::get_private_formats`]。
+    pub formats: Vec<PrivateFormat>,
     /// 剪贴板声明有文件格式，但读取时报错（模拟被占用或格式损坏）。
     pub files_unreadable: bool,
     /// 模拟的系统临时目录，见 [`ClipboardBackend::temp_dir`]。
@@ -813,8 +893,27 @@ impl ClipboardBackend for MemoryClipboard {
     }
 
     fn set_png(&self, png: Vec<u8>) -> Result<()> {
+        self.set_png_with_formats(png, Vec::new())
+    }
+
+    fn get_private_formats(
+        &self,
+        budget: Option<u64>,
+        _sequence: Option<u32>,
+    ) -> Result<Vec<PrivateFormat>> {
+        let found = self.lock().formats.clone();
+        Ok(formats::within_budget(
+            found
+                .into_iter()
+                .filter(|format| formats::is_kept(&format.name)),
+            budget,
+        ))
+    }
+
+    fn set_png_with_formats(&self, png: Vec<u8>, formats: Vec<PrivateFormat>) -> Result<()> {
         self.replace(MemoryState {
             png: Some(png),
+            formats,
             ..MemoryState::default()
         });
         Ok(())

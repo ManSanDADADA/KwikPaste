@@ -8,6 +8,7 @@ mod backend;
 pub(crate) mod cleanup;
 mod detect;
 mod file_icon_store;
+mod formats;
 mod fragment;
 mod guard;
 pub mod icon;
@@ -33,6 +34,7 @@ pub use backend::{
 pub use cleanup::{CleanupPreview, CleanupReport, CleanupStatus, RulePreview, StorageCheck};
 pub use detect::{detect_text_sub_kind, sanitize_css_color};
 pub use file_icon_store::FileIconStore;
+pub use formats::PrivateFormat;
 pub(crate) use fragment::select_words;
 pub use fragment::{
     fragment_source, preview_quick_snippets, quick_snippets, resolve_fragment, split_words,
@@ -52,10 +54,10 @@ pub use payload::{ClipboardPayload, ImagePayload, TextPayload};
 pub use read::{png_dimensions, ClipboardReader};
 pub use secrets::contains_secret;
 pub(crate) use secrets::{credential_header_spans, secret_spans};
-pub(crate) use storage::FILE_THUMBNAILS_DIR;
 pub use storage::{
     image_file_dimensions, validate_image_file_name, ImageStore, StoredImage, THUMBNAIL_MAX,
 };
+pub(crate) use storage::{FILE_THUMBNAILS_DIR, FORMATS_DIR, FORMATS_EXTENSION};
 pub use text_tools::TextTool;
 pub use watcher::WatcherPause;
 pub use write::{write_text_fragment, write_to_clipboard};

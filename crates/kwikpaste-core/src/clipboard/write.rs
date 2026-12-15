@@ -10,8 +10,8 @@
 //! - html / rtf：登记原始富文本与 trim 后纯文本回退的哈希；
 //! - files：watcher 把路径列表用 `\n` 连接后哈希，与我们 `item.content` 一致；
 //! - image：watcher 走 PNG 直通读回原始字节 → 文件名 → 哈希，所以写回必须把落盘的 PNG
-//!   原样放上剪贴板（见 [`ClipboardBackend::set_png`]）。重新编码会让浏览器等来源的图片读回后哈希对不上，
-//!   粘贴一次多一条。
+//!   原样放上剪贴板（见 [`ClipboardBackend::set_png_with_formats`]，随图保存的私有格式一起放）。
+//!   重新编码会让浏览器等来源的图片读回后哈希对不上，粘贴一次多一条。
 //!
 //! 纯文本模式（`plain = true`）：忽略 `sub_kind`，写 `search_text`（OS 提供的纯文本表示），
 //! 缺失时退回 `content`。供「纯文本粘贴」快捷路径使用。
@@ -119,8 +119,10 @@ fn write_image(
         AppError::Clipboard(err.to_string())
     })?;
 
+    let formats = store.load_formats(&item.content);
+
     guard.suppress(item.content_hash.clone());
-    backend.set_png(bytes)
+    backend.set_png_with_formats(bytes, formats)
 }
 
 fn write_files(

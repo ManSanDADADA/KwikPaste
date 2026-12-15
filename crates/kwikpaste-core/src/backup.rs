@@ -844,7 +844,7 @@ fn add_dir_contents<W: Write + Seek>(
         let relative = path
             .strip_prefix(root)
             .with_context(|| format!("failed to strip root {root:?} from {path:?}"))?;
-        if is_rebuildable_cache(relative) {
+        if is_left_out_of_backup(relative) {
             continue;
         }
         let archive_name = archive_path(archive_root, relative)?;
@@ -883,11 +883,14 @@ fn should_skip_backup_path(path: &Path, file_name: &str, target_path: &Path) -> 
         || file_name == ".DS_Store"
 }
 
-/// 随时能重建的缓存不进备份：单图文件记录的缩略图（2.0 新增，1.x 的备份里本来就没有）。
-fn is_rebuildable_cache(relative: &Path) -> bool {
+/// 不进备份的图片目录：随时能重建的单图文件缩略图（2.0 新增，1.x 的备份里本来就没有），
+/// 和随图保存的私有剪贴板格式（只在本机粘回时用）。
+fn is_left_out_of_backup(relative: &Path) -> bool {
     let mut parts = relative.components().map(|part| part.as_os_str());
     parts.next() == Some(std::ffi::OsStr::new("clipboard-images"))
-        && parts.next() == Some(std::ffi::OsStr::new(crate::clipboard::FILE_THUMBNAILS_DIR))
+        && parts.next().is_some_and(|dir| {
+            dir == crate::clipboard::FILE_THUMBNAILS_DIR || dir == crate::clipboard::FORMATS_DIR
+        })
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {

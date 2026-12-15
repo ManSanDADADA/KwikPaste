@@ -9,6 +9,7 @@ use super::{ClipboardGroupInput, ClipboardGroupLayoutInput};
 use crate::clipboard::watcher::RepeatFilter;
 use crate::clipboard::{
     ClipboardBackend, ClipboardFragment, ClipboardReader, MemoryClipboard, MemoryState,
+    PrivateFormat,
 };
 use crate::db::models::{ClipboardItemQuery, ClipboardKind};
 use crate::db::overview::{ClearScope, ContentCategory};
@@ -439,6 +440,59 @@ fn captured_images_store_the_origin_and_thumbnail_lazily() {
     assert!(block_on(core.ensure_thumbnail(&item.content))
         .unwrap()
         .is_file());
+}
+
+/// WPS 多选几张图复制时剪贴板上的位图只是一张合成图，各张图在它的私有格式里：
+/// 随图保存，粘回时一起放上去；删记录时一起删，合计超过图片上限时只存图。
+#[test]
+fn images_keep_the_source_apps_private_formats_for_paste_back() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let format = |name: &str, data: &[u8]| PrivateFormat {
+        name: name.to_owned(),
+        data: data.to_vec(),
+    };
+    let wps = format("Kingsoft WPS 9.0 Format", b"two pictures");
+
+    let id = copy_in(
+        &core,
+        MemoryState {
+            png: Some(sample_png(40, 24)),
+            formats: vec![
+                format("DataObject", b"ole"),
+                wps.clone(),
+                format("GIF", b"composite"),
+            ],
+            ..MemoryState::default()
+        },
+    )
+    .unwrap();
+    let file = block_on(core.find_item(&id)).unwrap().unwrap().content;
+    let sidecar = core.image_store().formats_path(&file);
+    assert!(sidecar.is_file());
+    block_on(core.clean_resource_cache()).unwrap();
+    assert!(sidecar.is_file());
+
+    block_on(core.copy_item(&id, false)).unwrap();
+    assert_eq!(fixture.clipboard.snapshot().formats, [wps]);
+    assert!(copy_in(&core, fixture.clipboard.snapshot()).is_none());
+
+    block_on(core.delete_item(&id)).unwrap();
+    assert!(!sidecar.exists());
+
+    block_on(core.update_settings(json!({"clipboard": {"capture": {"maxImageMb": 1}}}))).unwrap();
+    let id = copy_in(
+        &core,
+        MemoryState {
+            png: Some(sample_png(41, 24)),
+            formats: vec![format("Kingsoft WPS 9.0 Format", &[0; 1024 * 1024])],
+            ..MemoryState::default()
+        },
+    )
+    .unwrap();
+    let file = block_on(core.find_item(&id)).unwrap().unwrap().content;
+    assert!(core.image_origin_path(&file).unwrap().is_file());
+    assert!(!core.image_store().formats_path(&file).exists());
 }
 
 #[test]
