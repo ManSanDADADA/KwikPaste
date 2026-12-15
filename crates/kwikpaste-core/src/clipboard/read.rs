@@ -65,6 +65,17 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
                         if let Some(image) = self.read_image()? {
                             return Ok(Some(ClipboardPayload::Image(image)));
                         }
+                    } else if self.backend.has(ClipboardFormat::Rtf) {
+                        if text_payload.is_none() {
+                            text_payload = Some(self.read_text_payload()?);
+                        }
+                        if let Some(image) = text_payload
+                            .as_ref()
+                            .and_then(Option::as_ref)
+                            .and_then(rtf_picture_only)
+                        {
+                            return Ok(Some(ClipboardPayload::Image(image)));
+                        }
                     }
                 }
                 CaptureKind::Html | CaptureKind::Rtf | CaptureKind::Text => {
@@ -293,14 +304,88 @@ fn is_windows_app_image(path: &str, temp_dir: Option<&Path>) -> bool {
         })
 }
 
-/// 读图片文件为 PNG 载荷：PNG 原样直通，其他格式按 [`crate::imaging`] 的上限解码后重编码。
-/// 超过大小上限、读不到或解不开都返回 `None`，调用方退回按文件收录。
+/// 读图片文件为 PNG 载荷。超过大小上限、读不到或解不开都返回 `None`，调用方退回按文件收录。
 fn read_image_file(path: &Path, max_bytes: Option<u64>) -> Option<ImagePayload> {
     let len = std::fs::metadata(path).ok()?.len();
     if max_bytes.is_some_and(|max| len > max) {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    image_payload(std::fs::read(path).ok()?)
+}
+
+/// 选区里只有图、没有字时（WPS 文字按文字范围复制嵌入图），剪贴板上既没有位图也没有纯文本，
+/// 图只在 RTF 里：取第一张 PNG / JPEG 按图片收录。带字的照常按文本收录。
+fn rtf_picture_only(text: &TextPayload) -> Option<ImagePayload> {
+    if !text.text.trim().is_empty() {
+        return None;
+    }
+    image_payload(first_rtf_picture(text.rtf.as_deref()?)?)
+}
+
+/// RTF 里第一张 PNG / JPEG 图片（`{\pict … \pngblip … <十六进制数据>}`）的原始字节；
+/// WMF、EMF 等别的图片格式跳过。
+fn first_rtf_picture(rtf: &str) -> Option<Vec<u8>> {
+    let bytes = rtf.as_bytes();
+    let mut from = 0;
+    while let Some(found) = rtf[from..].find(r"\pict") {
+        from += found + r"\pict".len();
+        if bytes.get(from).is_some_and(u8::is_ascii_alphabetic) {
+            continue;
+        }
+        if let Some(data) = pict_data(&bytes[from..]) {
+            return Some(data);
+        }
+    }
+    None
+}
+
+/// `bytes` 开头连续满足 `pred` 的字节数。
+fn count_while(bytes: &[u8], pred: impl Fn(u8) -> bool) -> usize {
+    bytes.iter().take_while(|&&byte| pred(byte)).count()
+}
+
+/// 解析 `\pict` 之后到它所在的组结束：本层的控制字给出图片格式，其余字符是十六进制数据，
+/// 嵌套的组（`{\*\blipuid …}` 等）整个跳过。是 PNG / JPEG 时返回解出的字节。
+fn pict_data(rest: &[u8]) -> Option<Vec<u8>> {
+    let mut supported = false;
+    let mut hex = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            b'{' => depth += 1,
+            b'}' if depth == 0 => break,
+            b'}' => depth -= 1,
+            b'\\' => {
+                let name =
+                    &rest[i + 1..][..count_while(&rest[i + 1..], |c| c.is_ascii_alphabetic())];
+                if name.is_empty() {
+                    // 控制符号（`\*`、`\'xx`、`\{` 等）：跳过反斜杠和后面那个字符。
+                    i += 2;
+                    continue;
+                }
+                if depth == 0 && matches!(name, b"pngblip" | b"jpegblip") {
+                    supported = true;
+                }
+                i += 1 + name.len();
+                i += count_while(&rest[i..], |c| c == b'-' || c.is_ascii_digit());
+                continue;
+            }
+            c if depth == 0 && c.is_ascii_hexdigit() => hex.push(c),
+            _ => {}
+        }
+        i += 1;
+    }
+    if !supported || hex.is_empty() || hex.len() % 2 != 0 {
+        return None;
+    }
+    hex.chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
+
+/// 图片字节转 PNG 载荷：PNG 原样直通，其他格式按 [`crate::imaging`] 的上限解码后重编码。
+fn image_payload(bytes: Vec<u8>) -> Option<ImagePayload> {
     if let Some((width, height)) = png_dimensions(&bytes) {
         return Some(ImagePayload {
             bytes,
@@ -616,6 +701,44 @@ mod tests {
                 height: 4,
             }))
         );
+    }
+
+    // WPS 文字按文字范围只复制嵌入图：没有位图、纯文本为空，原图只在 RTF 的 \shppict 里
+    // （\nonshppict 里是 WMF 备份）。选区带字时照常按文本收录。
+    #[test]
+    fn picture_only_rtf_is_read_as_image() {
+        let png = sample_png(6, 4);
+        let hex: String = png.iter().map(|byte| format!("{byte:02x}")).collect();
+        let rtf = [
+            r"{\rtf1 {\*\shppict{\pict{\*\picprop{\sp{\sn wzName}{\sv \'cd\'bc}}}\picw360\pich240 \pngblip {\*\blipuid 7637}",
+            &hex,
+            r"}}{\nonshppict{\pict\picw360 \wmetafile8 {\*\blipuid 7637}0100}}\par}",
+        ]
+        .concat();
+        let state = MemoryState {
+            text: Some(String::new()),
+            html: Some(r#"<img src="file:///C:\Temp\ksohtml1\wps1.jpg">"#.to_owned()),
+            rtf: Some(rtf),
+            ..MemoryState::default()
+        };
+
+        assert_eq!(
+            read(state.clone(), &Capture::default()),
+            Some(ClipboardPayload::Image(ImagePayload {
+                bytes: png,
+                width: 6,
+                height: 4,
+            }))
+        );
+
+        let with_text = MemoryState {
+            text: Some("caption".to_owned()),
+            ..state
+        };
+        assert!(matches!(
+            read(with_text, &Capture::default()),
+            Some(ClipboardPayload::Text(_))
+        ));
     }
 
     #[test]

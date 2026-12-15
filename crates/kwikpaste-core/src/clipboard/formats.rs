@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 const SIDECAR_VERSION: u32 = 1;
 
 /// 不随图保存的注册格式：OLE 的标记（原样放回会让 OLE 以为还有一个数据对象）、
-/// 与 PNG 重复的合成图（写回时自己会放 PNG 和位图），以及 HTML / RTF 这类通用文本格式。
-const SKIPPED: [&str; 10] = [
+/// 与 PNG 重复的合成图（写回时自己会放 PNG 和位图）、HTML / RTF 这类通用文本格式，
+/// 以及 OLE 的嵌入 / 链接对象（整份源文档或指向它的链接，源应用粘回用不上）。
+/// RTF 和嵌入对象里的图是整份再存一遍，留着会让大图的旁挂文件超出图片大小上限。
+const SKIPPED: [&str; 17] = [
     "DataObject",
     "Ole Private Data",
     "PNG",
@@ -26,6 +28,13 @@ const SKIPPED: [&str; 10] = [
     "CF_ENHMETAFILE",
     "HTML Format",
     "Rich Text Format",
+    "text/rtf",
+    "text/richtext",
+    "Embed Source",
+    "Object Descriptor",
+    "OwnerLink",
+    "Link Source",
+    "Link Source Descriptor",
 ];
 
 /// 源应用放上剪贴板的一种格式：名字与原始字节。
@@ -139,6 +148,42 @@ mod tests {
                 "Kingsoft Image Data",
                 "Kingsoft Shapes Tag",
                 "WPS Drawing Shape Format",
+            ]
+        );
+    }
+
+    /// WPS 文字里按文字范围复制两张嵌入图时的注册格式（WPS 12.1 实测）：只留 WPS 自己的四种。
+    #[test]
+    fn skips_rtf_copies_and_ole_objects() {
+        let wps = [
+            "DataObject",
+            "Kingsoft Data Descriptor",
+            "Kingsoft WPS 9.0 Format",
+            "Embed Source",
+            "OwnerLink",
+            "Object Descriptor",
+            "Kingsoft Image Data",
+            "Rich Text Format",
+            "text/rtf",
+            "text/richtext",
+            "Kingsoft Shapes Tag",
+            "CF_METAFILEPICT",
+            "CF_ENHMETAFILE",
+            "HTML Format",
+            "Link Source",
+            "Link Source Descriptor",
+            "Ole Private Data",
+        ];
+
+        let kept: Vec<_> = wps.into_iter().filter(|name| is_kept(name)).collect();
+
+        assert_eq!(
+            kept,
+            [
+                "Kingsoft Data Descriptor",
+                "Kingsoft WPS 9.0 Format",
+                "Kingsoft Image Data",
+                "Kingsoft Shapes Tag",
             ]
         );
     }
