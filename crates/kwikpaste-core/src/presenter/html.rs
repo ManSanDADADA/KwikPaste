@@ -59,6 +59,8 @@ pub struct PreviewInlineStyle {
 /// 投影最多访问 4096 个节点、32 层、保留 64 KiB 文本（含 href）；任一超限即停止。
 /// 不支持的容器保留文字；脚本、样式、嵌入资源和表单控件丢弃整个子树。
 pub fn parse_preview_html(source: &str) -> PreviewDocument {
+    let source = without_embedded_images(source);
+    let source = source.as_ref();
     let input = prefix(source, MAX_INPUT_BYTES);
     let dom = parse_document(RcDom::default(), Default::default()).one(input);
     let mut parser = Projection::default();
@@ -76,6 +78,34 @@ pub fn parse_preview_html(source: &str) -> PreviewDocument {
         blocks: flow.blocks,
         truncated: input.len() < source.len() || parser.stopped,
     }
+}
+
+/// 去掉内嵌图片的数据（`src="data:…"` 只留 `src=""`）：投影本来就丢掉图片，
+/// 不能让一张大图占满输入上限、把后面的文字挤掉。
+fn without_embedded_images(source: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in source.match_indices("data:") {
+        let Some(before) = at.checked_sub(5).map(|start| &source.as_bytes()[start..at]) else {
+            continue;
+        };
+        if !before[..4].eq_ignore_ascii_case(b"src=") || !matches!(before[4], b'"' | b'\'') {
+            continue;
+        }
+        let quote = char::from(before[4]);
+        if at < copied {
+            continue;
+        }
+        out.push_str(&source[copied..at]);
+        copied = source[at..]
+            .find(quote)
+            .map_or(source.len(), |len| at + len);
+    }
+    if copied == 0 {
+        return source.into();
+    }
+    out.push_str(&source[copied..]);
+    out.into()
 }
 
 /// 在字节上限以内保留完整字符。
@@ -441,6 +471,22 @@ mod tests {
             text: text.to_owned(),
             style: PreviewInlineStyle::default(),
         }
+    }
+
+    // 收录时内嵌的大图不占输入上限，后面的文字照常预览。
+    #[test]
+    fn embedded_images_do_not_push_text_out() {
+        let image = "A".repeat(MAX_INPUT_BYTES);
+        let doc = parse_preview_html(&format!(
+            r#"<p><img src="data:image/png;base64,{image}">after</p>"#
+        ));
+        assert_eq!(
+            doc,
+            PreviewDocument {
+                truncated: false,
+                blocks: vec![PreviewBlock::Paragraph(vec![run("after")])],
+            }
+        );
     }
 
     #[test]

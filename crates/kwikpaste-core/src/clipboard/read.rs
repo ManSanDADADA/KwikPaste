@@ -89,7 +89,8 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
                     };
 
                     if text_contains_kind(text, kind) {
-                        return Ok(Some(ClipboardPayload::Text(text.clone())));
+                        let text = self.embed_temp_images(text.clone(), capture);
+                        return Ok(Some(ClipboardPayload::Text(text)));
                     }
                 }
             }
@@ -122,6 +123,24 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
                 log::warn!("read private clipboard formats failed: {err}");
                 Vec::new()
             })
+    }
+
+    /// WPS、Word 复制带图的内容时，HTML 里的图是系统临时目录里的文件（`<img src="file:///…">`），
+    /// 过后会被清理或换成别的图，同步到别的设备也找不到：收录时内嵌成 data URI。
+    /// 内嵌后超过文本上限就保留原 HTML。源应用退出时把同一份 HTML 重新放上剪贴板，
+    /// 引用的还是同一批文件，内嵌结果相同，照常去重。
+    fn embed_temp_images(&self, mut text: TextPayload, capture: &Capture) -> TextPayload {
+        let Some(temp) = self.backend.temp_dir() else {
+            return text;
+        };
+        if let Some(html) = text
+            .html
+            .as_deref()
+            .and_then(|html| embed_temp_images(html, &temp, capture.max_text_bytes()))
+        {
+            text.html = Some(html);
+        }
+        text
     }
 
     /// 读取当前剪贴板而不受采集设置影响，供一次性的全局纯文本粘贴使用。
@@ -382,6 +401,60 @@ fn pict_data(rest: &[u8]) -> Option<Vec<u8>> {
     hex.chunks_exact(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
         .collect()
+}
+
+/// 把 `html` 里指向 `temp` 下图片的 `src="file:…"` 换成 data URI；一张都没换、或结果超过 `max` 时返回 `None`。
+fn embed_temp_images(html: &str, temp: &Path, max: Option<u64>) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, _) in lower.match_indices("src=") {
+        if at < copied {
+            continue;
+        }
+        let value = at + "src=".len();
+        let Some(quote) = html[value..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+        else {
+            continue;
+        };
+        let start = value + 1;
+        let Some(len) = html[start..].find(quote) else {
+            continue;
+        };
+        let Some(data_uri) = temp_image_data_uri(&html[start..start + len], temp) else {
+            continue;
+        };
+        out.push_str(&html[copied..start]);
+        out.push_str(&data_uri);
+        copied = start + len;
+    }
+    if copied == 0 {
+        return None;
+    }
+    out.push_str(&html[copied..]);
+    max.is_none_or(|max| out.len() as u64 <= max).then_some(out)
+}
+
+/// `file:` 地址指向 `temp` 下一张能认出格式的图片时，返回它的 data URI。
+fn temp_image_data_uri(url: &str, temp: &Path) -> Option<String> {
+    use base64::Engine as _;
+
+    url.get(..5)?.eq_ignore_ascii_case("file:").then_some(())?;
+    let path = Path::new(url[5..].trim_start_matches('/'));
+    if !path.is_absolute() {
+        return None;
+    }
+    let path = std::fs::canonicalize(path).ok()?;
+    if !path.starts_with(temp) {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let mime = image::guess_format(&bytes).ok()?.to_mime_type();
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{data}"))
 }
 
 /// 图片字节转 PNG 载荷：PNG 原样直通，其他格式按 [`crate::imaging`] 的上限解码后重编码。
@@ -739,6 +812,43 @@ mod tests {
             read(with_text, &Capture::default()),
             Some(ClipboardPayload::Text(_))
         ));
+    }
+
+    // WPS 选区带字和图：HTML 里的图指向系统临时目录，收录时内嵌成 data URI；临时目录以外的文件不读。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn html_temp_images_are_embedded() {
+        use base64::Engine as _;
+
+        let root = std::env::temp_dir().join(format!("kwikpaste-read-html-{}", std::process::id()));
+        let temp = root.join("temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        let png = sample_png(6, 4);
+        let inside = temp.join("wps1.png");
+        let outside = root.join("other.png");
+        std::fs::write(&inside, &png).unwrap();
+        std::fs::write(&outside, &png).unwrap();
+        let html = format!(
+            r#"<p>caption<img src="file:///{}"><img src='file:///{}'></p>"#,
+            inside.display(),
+            outside.display()
+        );
+        let state = MemoryState {
+            text: Some("caption".to_owned()),
+            html: Some(html),
+            temp_dir: Some(std::fs::canonicalize(&temp).unwrap()),
+            ..MemoryState::default()
+        };
+
+        let payload = read(state, &Capture::default());
+        std::fs::remove_dir_all(&root).unwrap();
+        let Some(ClipboardPayload::Text(text)) = payload else {
+            panic!("expected text, got {payload:?}");
+        };
+        let html = text.html.unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        assert!(html.contains(&format!(r#"src="data:image/png;base64,{data}""#)));
+        assert!(html.contains(&format!("src='file:///{}'", outside.display())));
     }
 
     #[test]
