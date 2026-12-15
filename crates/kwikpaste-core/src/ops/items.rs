@@ -479,6 +479,66 @@ impl Core {
         .await
     }
 
+    /// 多选文本合并成一段供编辑：按列表顺序，`reverse` 时倒过来，每条之间换一行。
+    /// 图片、文件忽略不计，一并返回被忽略的条数；文本不足两条时报用户可读的错误。
+    /// `query` 必须与列表一致。
+    pub async fn merge_selected_text(
+        &self,
+        ids: Vec<String>,
+        mut query: ClipboardItemQuery,
+        reverse: bool,
+    ) -> Result<(String, usize)> {
+        let core = self.clone();
+        self.hop(async move {
+            let pool = core.0.db.pool().await;
+            query.ocr_enabled = core.ocr_enabled();
+            let ids: HashSet<_> = ids.into_iter().collect();
+            let mut texts = Vec::new();
+            let mut ignored = 0;
+            for item_ref in list_item_refs(&pool, &query).await? {
+                if !ids.contains(&item_ref.id) {
+                    continue;
+                }
+                let item = find_required(&pool, &item_ref.id).await?;
+                if item.kind == ClipboardKind::Text {
+                    texts.push(clipboard::fragment_source(&item).to_owned());
+                } else {
+                    ignored += 1;
+                }
+            }
+            if texts.len() < 2 {
+                return Err(AppError::Clipboard(
+                    label(core.language(), Key::MergeEditTextOnly).to_owned(),
+                ));
+            }
+            if reverse {
+                texts.reverse();
+            }
+
+            Ok((texts.join("\n"), ignored))
+        })
+        .await
+    }
+    /// 把一段文本作为新记录入库（合并编辑保存）：按采集设置建记录，与已有记录内容相同时复用那一条。
+    /// 返回记录 id；空白内容、按设置不收录时报用户可读的错误。
+    pub async fn create_text_item(&self, content: String) -> Result<String> {
+        if content.trim().is_empty() {
+            return Err(AppError::Clipboard("Content cannot be empty".to_owned()));
+        }
+
+        let payload = ClipboardPayload::Text(clipboard::TextPayload {
+            text: content,
+            html: None,
+            rtf: None,
+        });
+        let Some(item) = self.build_item(&payload)? else {
+            return Err(AppError::Clipboard(
+                label(self.language(), Key::ContentNotCaptured).to_owned(),
+            ));
+        };
+
+        Ok(self.store_item(item, None).await?.id)
+    }
     /// 把多选合并后一次写回：文本写成一段纯文本，图片 / 文件写成一份文件列表，逐条记录复用。
     /// `files_as_paths` 将全文件选区写成换行分隔的路径文本，不改变图片的写回方式。
     /// 不足两条时不写剪贴板，返回 `None`，调用方继续原来的单条操作。`query` 必须与列表一致。

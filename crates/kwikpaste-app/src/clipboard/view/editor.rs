@@ -28,6 +28,8 @@ const WINDOW: (f32, f32) = (760., 560.);
 const MIN_WINDOW: (f32, f32) = (480., 320.);
 /// 失败提示里的动作名。
 const LABEL: &str = "clipboard:menu.editContent";
+/// 合并编辑窗的标题和失败提示里的动作名。
+const MERGE_LABEL: &str = "clipboard:selection.mergeEdit";
 /// 「文本操作」下拉菜单：分组名、组内操作与文案。
 const TOOL_GROUPS: [(&str, &[(TextTool, &str)]); 4] = [
     (
@@ -108,11 +110,13 @@ fn shortcut_text(windows: &str, mac: &str) -> String {
 
 /// 要编辑的记录。
 pub struct EditItem {
+    /// 合并编辑：保存时新增一条记录，而不是改写 id 这条。
     pub id: Arc<str>,
     /// 完整正文。
     pub original: String,
     /// HTML / RTF 记录：保存后只剩纯文本，要提示。
     pub rich: bool,
+    pub create: bool,
 }
 
 /// 开着的编辑窗，按记录区分。
@@ -144,7 +148,11 @@ pub fn open(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(WINDOW.0), px(WINDOW.1)), cx)),
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
-        titlebar: Some(kwikpaste_ui::titlebar_options(t(LABEL))),
+        titlebar: Some(kwikpaste_ui::titlebar_options(t(if item.create {
+            MERGE_LABEL
+        } else {
+            LABEL
+        }))),
         focus: false,
         ..Default::default()
     };
@@ -172,6 +180,7 @@ pub struct ContentEditor {
     id: Arc<str>,
     original: String,
     rich: bool,
+    create: bool,
     input: TextAreaInput,
     source: Arc<dyn ClipboardSource>,
     list: WeakEntity<ClipboardList>,
@@ -192,6 +201,7 @@ impl ContentEditor {
             id: item.id,
             original: item.original,
             rich: item.rich,
+            create: item.create,
             input,
             source,
             list,
@@ -207,11 +217,15 @@ impl ContentEditor {
         let value = self.input.value(cx).to_string();
         if value.trim().is_empty() {
             error_toast(
-                LABEL,
+                if self.create { MERGE_LABEL } else { LABEL },
                 &anyhow::anyhow!(t("clipboard:content.empty")),
                 window,
                 cx,
             );
+            return;
+        }
+        if self.create {
+            self.create_item(value, window, cx);
             return;
         }
         if value == self.original {
@@ -235,6 +249,30 @@ impl ContentEditor {
                         }
                         Err(err) => {
                             error_toast(LABEL, &err, window, cx);
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    /// 合并编辑保存：新增一条记录，成功后退出列表的多选并关窗。
+    fn create_item(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let future = self.source.create_text_item(value);
+        self.saving = Some(cx.spawn_in(window, async move |editor, cx| {
+            let result = future.await;
+            editor
+                .update_in(cx, |editor, window, cx| {
+                    editor.saving = None;
+                    match result {
+                        Ok(_) => {
+                            editor.list.update(cx, |list, cx| list.merge_saved(cx)).ok();
+                            window.remove_window();
+                        }
+                        Err(err) => {
+                            error_toast(MERGE_LABEL, &err, window, cx);
                             cx.notify();
                         }
                     }
@@ -330,7 +368,7 @@ impl Render for ContentEditor {
                 tokens.surface.panel,
             ))
             .text_color(tokens.text.primary)
-            .child(TitleBar::new().title(t(LABEL)))
+            .child(TitleBar::new().title(t(if self.create { MERGE_LABEL } else { LABEL })))
             .child(
                 div()
                     .flex()

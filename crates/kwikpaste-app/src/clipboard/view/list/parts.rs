@@ -10,8 +10,8 @@ use gpui::{
     prelude::FluentBuilder as _, radians,
 };
 use kwikpaste_ui::{
-    Button, Checkbox, Glyph, Icon, IconButtonLook as Look, IconName, KpStyled as _,
-    TooltipExt as _, icon_button,
+    Button, Checkbox, Glyph, Icon, IconButtonLook as Look, IconName, KpStyled as _, MenuEntry,
+    MenuItem, MenuTrigger, TooltipExt as _, icon_button,
     theme::{self, TextSize, radius, semantic::SemanticTokens, space},
 };
 
@@ -403,6 +403,56 @@ impl ClipboardList {
             .into_any_element()
     }
 
+    /// 多选栏的「合并编辑」拆分按钮：主按钮按列表顺序合并，▾ 里是倒序合并。
+    fn merge_edit_buttons(
+        &self,
+        enabled: bool,
+        disabled_tip: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let list = cx.entity().downgrade();
+        let reverse = t("clipboard:selection.mergeEditReverse");
+        let more = |reverse: &SharedString| {
+            Button::icon(
+                "selection-merge-more-button",
+                IconName::ChevronDown,
+                reverse.clone(),
+            )
+            .small()
+        };
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(
+                Button::new("selection-merge-edit", t("clipboard:selection.mergeEdit"))
+                    .small()
+                    .disabled(!enabled)
+                    .when_some(disabled_tip, |button, tip| button.tooltip(tip))
+                    .on_click(cx.listener(|list, _, window, cx| {
+                        list.merge_edit(false, window, cx);
+                    })),
+            )
+            .child(if enabled {
+                MenuTrigger::new("selection-merge-more")
+                    .child(more(&reverse))
+                    .dropdown(move |_, _| {
+                        let list = list.clone();
+                        vec![MenuEntry::from(MenuItem::new(
+                            reverse.clone(),
+                            move |window, cx| {
+                                list.update(cx, |list, cx| list.merge_edit(true, window, cx))
+                                    .ok();
+                            },
+                        ))]
+                    })
+            } else {
+                more(&reverse).disabled(true).into_any_element()
+            })
+            .into_any_element()
+    }
+
     /// 多选栏（1.x `SelectionBar.tsx`）：左侧已选条数或操作提示，右侧全选、粘贴、删除、取消。
     fn render_selection_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = theme::semantic(cx);
@@ -424,6 +474,18 @@ impl ClipboardList {
             )
         } else {
             t("clipboard:selection.hint")
+        };
+        let merge_enabled = self.merge_edit_enabled();
+        let ignored = self.merge_edit_ignored();
+        let merge_tip = if count >= 2 && !busy && !merge_enabled {
+            Some(t("clipboard:selection.mergeEditTextOnly"))
+        } else if merge_enabled && ignored > 0 {
+            Some(t_args(
+                "clipboard:selection.mergeEditWillIgnore",
+                &[("count", &ignored.to_string())],
+            ))
+        } else {
+            None
         };
         let toggle_label = if self.selection.all_checked() {
             t("clipboard:selection.clear")
@@ -462,6 +524,7 @@ impl ClipboardList {
                                 list.toggle_all(window, cx);
                             })),
                     )
+                    .child(self.merge_edit_buttons(merge_enabled, merge_tip, cx))
                     .child(
                         Button::new("selection-paste", t("clipboard:selection.paste"))
                             .small()
