@@ -332,6 +332,27 @@ impl ClipboardBackend for SystemClipboard {
     }
 }
 
+/// [`ClipboardBackend::set`] 放上去的 HTML 再被 `get_html` 读回时的原文：写回登记回环抑制要按它算哈希。
+/// Windows 上 clipboard-rs 写 CF_HTML 时，不以 `<html>` 开头、不以 `</html>` 结尾的 HTML 各补一段外壳，
+/// StartHTML..EndHTML 连外壳一起圈住（WPS、Word 的 `<html xmlns:o=…>` 文档和 macOS 来的片段都会补）。
+pub(crate) fn html_read_back(html: &str) -> String {
+    if !cfg!(target_os = "windows") {
+        return html.to_owned();
+    }
+
+    let prefix = if html.starts_with("<html>") {
+        ""
+    } else {
+        "<html>\r\n<body>\r\n<!--StartFragment-->"
+    };
+    let suffix = if html.ends_with("</html>") {
+        ""
+    } else {
+        "<!--EndFragment-->\r\n</body>\r\n</html>"
+    };
+    format!("{prefix}{html}{suffix}")
+}
+
 /// CF_HTML（`HTML Format`）：头部几行 `键:十进制字节偏移`，`StartHTML` / `EndHTML` 圈出 HTML 本体。
 #[cfg(target_os = "windows")]
 mod windows_html {
@@ -760,9 +781,9 @@ impl ClipboardProvider for SystemClipboardProvider {
 
 /// 内存里的假剪贴板：自动测试和自测入口用它代替本机剪贴板。
 ///
-/// 行为按真实剪贴板建模：每次写入先清空，再放入这次给出的表示；图片只保存 PNG 字节和随图的私有格式，
-/// `get_png` 原样返回，`get_image_as_png` 从 PNG 头读出宽高。克隆出的实例共享同一份内容，
-/// 所以它本身也是一个 [`ClipboardProvider`]。
+/// 行为按真实剪贴板建模：每次写入先清空，再放入这次给出的表示，HTML 存成 [`html_read_back`] 的样子；
+/// 图片只保存 PNG 字节和随图的私有格式，`get_png` 原样返回，`get_image_as_png` 从 PNG 头读出宽高。
+/// 克隆出的实例共享同一份内容，所以它本身也是一个 [`ClipboardProvider`]。
 #[derive(Debug, Default, Clone)]
 pub struct MemoryClipboard {
     state: Arc<Mutex<MemoryState>>,
@@ -876,7 +897,7 @@ impl ClipboardBackend for MemoryClipboard {
         for content in contents {
             match content {
                 ClipboardWrite::Text(text) => next.text = Some(text),
-                ClipboardWrite::Html(html) => next.html = Some(html),
+                ClipboardWrite::Html(html) => next.html = Some(html_read_back(&html)),
                 ClipboardWrite::Rtf(rtf) => next.rtf = Some(rtf),
             }
         }

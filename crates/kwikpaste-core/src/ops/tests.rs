@@ -8,8 +8,8 @@ use serde_json::json;
 use super::{ClipboardGroupInput, ClipboardGroupLayoutInput};
 use crate::clipboard::watcher::RepeatFilter;
 use crate::clipboard::{
-    ClipboardBackend, ClipboardFragment, ClipboardReader, MemoryClipboard, MemoryState,
-    PrivateFormat,
+    html_read_back, ClipboardBackend, ClipboardFragment, ClipboardReader, MemoryClipboard,
+    MemoryState, PrivateFormat,
 };
 use crate::db::models::{ClipboardItemQuery, ClipboardKind};
 use crate::db::overview::{ClearScope, ContentCategory};
@@ -533,7 +533,7 @@ fn copy_and_paste_follow_plain_text_settings_and_reuse() {
         fixture.clipboard.snapshot(),
         MemoryState {
             text: Some("Hello World".to_owned()),
-            html: Some("<b>Hello</b> World".to_owned()),
+            html: Some(html_read_back("<b>Hello</b> World")),
             ..MemoryState::default()
         }
     );

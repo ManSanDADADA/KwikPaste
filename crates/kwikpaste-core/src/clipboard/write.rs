@@ -7,7 +7,7 @@
 //! OS 监听重新读到同内容时跳过入库，避免「点击粘贴 → 自动新增一条」回环。
 //! 哈希必须与 [`crate::clipboard::build_item_with_settings`] 在 watcher 路径上将算出的哈希一致：
 //! - text：按 watcher 的 trim 规则登记哈希，不改变实际写入的文本；
-//! - html / rtf：登记原始富文本与 trim 后纯文本回退的哈希；
+//! - html / rtf：登记富文本读回时的样子（html 见 [`html_read_back`]，rtf 即原文）与 trim 后纯文本回退的哈希；
 //! - files：watcher 把路径列表用 `\n` 连接后哈希，与我们 `item.content` 一致；
 //! - image：watcher 走 PNG 直通读回原始字节 → 文件名 → 哈希，所以写回必须把落盘的 PNG
 //!   原样放上剪贴板（见 [`ClipboardBackend::set_png_with_formats`]，随图保存的私有格式一起放）。
@@ -16,7 +16,7 @@
 //! 纯文本模式（`plain = true`）：忽略 `sub_kind`，写 `search_text`（OS 提供的纯文本表示），
 //! 缺失时退回 `content`。供「纯文本粘贴」快捷路径使用。
 
-use super::backend::{ClipboardBackend, ClipboardWrite};
+use super::backend::{html_read_back, ClipboardBackend, ClipboardWrite};
 use super::guard::WritebackGuard;
 use super::storage::ImageStore;
 use crate::db::items::content_hash;
@@ -79,7 +79,7 @@ fn write_text(
         Some(ClipboardSubKind::Html) => {
             let plain = item.search_text.clone().unwrap_or_else(|| content.clone());
             guard.suppress_alternatives(vec![
-                content_hash(ClipboardKind::Text, &content),
+                content_hash(ClipboardKind::Text, &html_read_back(&content)),
                 content_hash(ClipboardKind::Text, plain.trim()),
             ]);
             backend.set(vec![
@@ -322,13 +322,13 @@ mod tests {
                     clipboard
                 };
                 let read_item = read_back(&captured, &store);
+                let rich = match sub_kind {
+                    ClipboardSubKind::Html => html_read_back("  rich source  "),
+                    _ => "  rich source  ".to_owned(),
+                };
                 assert_eq!(
                     read_item.content,
-                    if read_plain {
-                        "  Hello \r\n"
-                    } else {
-                        "  rich source  "
-                    }
+                    if read_plain { "  Hello \r\n" } else { &rich }
                 );
                 assert!(guard.should_skip(&read_item.content_hash));
                 assert!(!guard.should_skip(&item.content_hash));
@@ -337,30 +337,26 @@ mod tests {
         }
     }
 
-    // HTML 写回同时带纯文本回退，两种表示的哈希都登记，读回 HTML 时被抑制。
+    // HTML 写回同时带纯文本回退；WPS 的整篇文档在 Windows 上读回时多一层外壳，照样被抑制。
     #[test]
     fn html_is_written_with_plain_fallback() {
         let (_dir, store) = temp_store();
         let guard = WritebackGuard::new();
         let clipboard = MemoryClipboard::new();
 
-        let item = text_item(
-            "<b>Hello</b> World",
-            Some(ClipboardSubKind::Html),
-            Some("Hello World"),
-        );
+        let html = r#"<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><b>Hello</b> World</body></html>"#;
+        let item = text_item(html, Some(ClipboardSubKind::Html), Some("Hello World"));
         write_to_clipboard(&clipboard, &store, &guard, &item, false).unwrap();
 
         assert_eq!(
             clipboard.snapshot(),
             MemoryState {
                 text: Some("Hello World".to_owned()),
-                html: Some("<b>Hello</b> World".to_owned()),
+                html: Some(html_read_back(html)),
                 ..MemoryState::default()
             }
         );
         let read_item = read_back(&clipboard, &store);
-        assert_eq!(read_item.content_hash, item.content_hash);
         assert!(guard.should_skip(&read_item.content_hash));
         assert!(!guard.should_skip(&content_hash(ClipboardKind::Text, "Hello World")));
     }
