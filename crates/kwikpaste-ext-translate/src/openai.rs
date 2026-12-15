@@ -93,7 +93,7 @@ fn error_message(body: &str) -> String {
 }
 
 /// 提示词里 `{to}` 用的英文语言名。
-fn english_name(language: &str) -> &str {
+pub(super) fn english_name(language: &str) -> &str {
     match language {
         "zh-Hans" => "Simplified Chinese",
         "zh-Hant" => "Traditional Chinese",

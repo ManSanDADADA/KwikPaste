@@ -61,7 +61,7 @@ pub use styled::KpStyled;
 pub use tag::{Kbd, KeyHint, Shortcut, Tag, TagColor};
 pub use title_bar::{DRAWS_TITLE_BAR, TITLE_BAR_HEIGHT, TitleBar, titlebar_options};
 pub use toggle::{Checkbox, Switch};
-pub use tooltip::{TooltipBubble, TooltipExt};
+pub use tooltip::{TooltipBubble, TooltipExt, hide_tooltip};
 
 /// 初始化组件层：gpui-component（连带 gpui-base）、浮层插件、主题。打开任何窗口之前调用一次。
 pub fn init(cx: &mut App) {

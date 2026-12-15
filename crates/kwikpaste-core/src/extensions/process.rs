@@ -29,6 +29,17 @@ impl<Q: Serialize + Send + 'static, A: DeserializeOwned + Send + 'static> Proces
         Self::start_mode(id, exe, &[], false, protocol::MAX_FRAME_BYTES)
     }
 
+    /// 截图交互使用普通调度优先级，历史队列的后台子进程不受影响。
+    pub fn start_screenshot_ocr(exe: &std::path::Path) -> io::Result<Self> {
+        Self::start_mode(
+            "ocr",
+            exe,
+            &[protocol::SCREENSHOT_OCR_ARG.into()],
+            false,
+            protocol::MAX_FRAME_BYTES,
+        )
+    }
+
     pub fn sender(&self) -> io::Result<mpsc::SyncSender<Q>> {
         self.requests
             .clone()
@@ -40,6 +51,16 @@ impl<Q: Serialize + Send + 'static, A: DeserializeOwned + Send + 'static> Proces
         self.events
             .take()
             .ok_or_else(|| io::Error::other("extension events closed"))
+    }
+
+    /// 双向管道按帧读取。由调用者给整次请求设置统一时限，进度帧不延长时限。
+    pub async fn next_event(&mut self) -> io::Result<A> {
+        self.events
+            .as_mut()
+            .ok_or_else(|| io::Error::other("extension events closed"))?
+            .recv()
+            .await
+            .ok_or_else(|| io::Error::other("extension disconnected"))?
     }
 
     /// 双向常驻模式：写入与读取独立，允许扩展主动推送事件。

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kwikpaste_core::extensions::InstalledExtension;
+use kwikpaste_core::extensions::{InstalledExtension, OCR_TIERS, OcrTarget};
 use kwikpaste_core::runtime::hop;
 use kwikpaste_core::{Core, Result};
 use kwikpaste_ext_protocol::{
@@ -55,6 +55,8 @@ pub struct ExtensionStatus {
     pub installed: Option<InstalledExtension>,
     pub operation: OperationState,
     pub update_available: bool,
+    /// 仅用于 PP-OCR，损坏或不兼容时仍保留卸载入口。
+    pub ocr_model_ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +148,9 @@ impl ExtensionManager {
                 ExtensionStatus {
                     id: card.id.to_owned(),
                     update_available: needs_update(card.catalog.as_ref(), installed.as_ref()),
+                    ocr_model_ready: installed
+                        .as_ref()
+                        .is_some_and(|i| self.0.core.ocr_model_ready(card.id, i)),
                     catalog: card.catalog.clone(),
                     installed,
                     operation: card.operation.clone(),
@@ -166,6 +171,14 @@ impl ExtensionManager {
     /// 安装当前目录中兼容的版本；未刷新或服务器不可用时返回卡片错误。
     pub async fn install(&self, id: String) -> Result<()> {
         self.change(id, Change::Install).await
+    }
+
+    /// 已安装的模型可离线切换；新模型先走既有的下载和签名校验流程。
+    pub async fn select_ocr_model(&self, id: String, target: OcrTarget) -> Result<()> {
+        if !(OCR_TIERS.contains(&id.as_str()) || target == OcrTarget::History && id == "ocr") {
+            return Err(other("invalid OCR model"));
+        }
+        self.change(id, Change::SelectOcr(target)).await
     }
 
     pub async fn uninstall(&self, id: String) -> Result<()> {
@@ -282,6 +295,22 @@ impl ExtensionManager {
                 self.set_operation(id, OperationState::Installing);
                 self.0.core.uninstall_extension(id).await
             }
+            Change::SelectOcr(target) => {
+                async {
+                    if id != "ocr"
+                        && !self
+                            .0
+                            .core
+                            .installed_extensions()
+                            .get(id)
+                            .is_some_and(|entry| self.0.core.ocr_model_ready(id, entry))
+                    {
+                        self.install_inner(id).await?;
+                    }
+                    self.0.core.select_ocr_model(target, id).await
+                }
+                .await
+            }
             Change::Enabled(enabled) => self.0.core.set_extension_enabled(id, enabled).await,
         };
         self.set_operation(
@@ -358,6 +387,7 @@ impl ExtensionManager {
 
 enum Change {
     Install,
+    SelectOcr(OcrTarget),
     AutoUpdate,
     Uninstall,
     Enabled(bool),

@@ -1,3 +1,4 @@
+use super::screenshot::{direction, translate_batched};
 use super::*;
 use crate::clipboard::{ClipboardPayload, TextPayload};
 use crate::testing::{block_on, Fixture};
@@ -260,10 +261,17 @@ fn paragraphs(items: &[&str]) -> Vec<String> {
 #[test]
 fn paragraphs_are_joined_by_newline_and_split_back() {
     let calls = std::cell::RefCell::new(Vec::new());
-    let (texts, meta) = block_on(translate_batched(&paragraphs(&["a", "b"]), |text| {
-        calls.borrow_mut().push(text.clone());
-        async move { Ok(piece(&text.to_uppercase())) }
-    }))
+    let (texts, meta, _) = block_on(translate_batched(
+        &paragraphs(&["a", "b"]),
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |text, _| {
+            calls.borrow_mut().push(text.clone());
+            async move { Ok(piece(&text.to_uppercase())) }
+        },
+    ))
     .unwrap();
     assert_eq!(*calls.borrow(), ["a\nb"]);
     assert_eq!(texts, ["A", "B"]);
@@ -273,11 +281,18 @@ fn paragraphs_are_joined_by_newline_and_split_back() {
 #[test]
 fn mismatched_line_count_translates_each_paragraph_alone() {
     let calls = std::cell::RefCell::new(Vec::new());
-    let (texts, _) = block_on(translate_batched(&paragraphs(&["a", "b"]), |text| {
-        calls.borrow_mut().push(text.clone());
-        // 合并请求被服务吞成一行。
-        async move { Ok(piece(&text.replace('\n', " "))) }
-    }))
+    let (texts, _, _) = block_on(translate_batched(
+        &paragraphs(&["a", "b"]),
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |text, _| {
+            calls.borrow_mut().push(text.clone());
+            // 合并请求被服务吞成一行。
+            async move { Ok(piece(&text.replace('\n', " "))) }
+        },
+    ))
     .unwrap();
     assert_eq!(*calls.borrow(), ["a\nb", "a", "b"]);
     assert_eq!(texts, ["a", "b"]);
@@ -286,14 +301,373 @@ fn mismatched_line_count_translates_each_paragraph_alone() {
 #[test]
 fn batches_stay_within_the_character_limit() {
     let long = "x".repeat(MAX_CHARS - 10);
-    let items = paragraphs(&[&long, "12345678", "abc", &"y".repeat(MAX_CHARS + 5), "z"]);
-    let sizes: Vec<usize> = batches(&items).iter().map(|batch| batch.len()).collect();
-    // 第二段刚好放得下（含换行），第三段另起一批，超长的单段自成一批。
-    assert_eq!(sizes, [2, 1, 1, 1]);
-    for batch in batches(&items) {
-        let chars = batch.join("\n").chars().count();
-        assert!(chars <= MAX_CHARS || batch.len() == 1);
-    }
+    let items = paragraphs(&[&long, "abcdefgh", "abc", &"y".repeat(MAX_CHARS + 5), "z"]);
+    let calls = std::cell::RefCell::new(Vec::new());
+    let (texts, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |input, target| {
+            assert!(input.chars().count() <= MAX_CHARS);
+            calls.borrow_mut().push((input.lines().count(), target));
+            async move { Ok(piece(&input)) }
+        },
+    ))
+    .unwrap();
+    assert_eq!(texts, items);
+    assert_eq!(*calls.borrow(), [(2, None), (2, Some("zh-Hans".into()))]);
+}
+
+#[test]
+fn preserves_identifiers_and_restores_inline_shortcuts() {
+    let items = paragraphs(&[
+        "Ctrl + Shift + T",
+        "v2.0.1",
+        "a@example.com",
+        "https://example.org",
+        "09:30",
+        "192.168.1.1",
+        "$9.95",
+        r"C:\Work\Docs",
+        "let id = 3;",
+        "Press Ctrl+K to open 12 files",
+    ]);
+    let (out, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |input, _| {
+            assert_eq!(input, "Press {9_0} to open 12 files");
+            async { Ok(piece("按 {9_0} 打开 12 个文件")) }
+        },
+    ))
+    .unwrap();
+    assert_eq!(out[..9], items[..9]);
+    assert_eq!(out[9], "按 Ctrl+K 打开 12 个文件");
+}
+
+#[test]
+fn a_fragmented_url_keeps_the_original_without_a_network_request() {
+    let items = paragraphs(&["https://example ℃ rg/docs", "Ctrl+N", "12:30"]);
+    let (out, meta, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, _| async { panic!("protected text sent to translation") },
+    ))
+    .unwrap();
+    assert_eq!(out, items);
+    assert!(meta.provider.is_empty());
+}
+
+#[test]
+fn damaged_markers_and_empty_lines_keep_original_pixels() {
+    let items = paragraphs(&["A 2026", "B", "C"]);
+    let (out, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, _| async { Ok(piece("2025\n\n丙")) },
+    ))
+    .unwrap();
+    assert_eq!(out, ["A 2026", "B", "丙"]);
+}
+
+#[test]
+fn contextual_terms_and_reordered_numbers_are_checked_per_segment() {
+    let items = paragraphs(&[
+        "Keyboard shortcuts",
+        "Disabled",
+        "72% of 500 GB",
+        "Press Ctrl+K",
+        "Press Ctrl+P",
+    ]);
+    let (out, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, _| async {
+            Ok(piece("键盘快捷键\n残疾人\n500 GB 的 72%\n按{4_0}\n按{4_0}"))
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        out,
+        [
+            "键盘快捷键",
+            "已禁用",
+            "500 GB 的 72%",
+            "Press Ctrl+K",
+            "按Ctrl+P"
+        ]
+    );
+    let (out, _, _) = block_on(translate_batched(
+        &paragraphs(&["Disabled"]),
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, _| async { Ok(piece("残疾人士")) },
+    ))
+    .unwrap();
+    assert_eq!(out, ["残疾人士"]);
+}
+
+#[test]
+fn damaged_short_controls_keep_the_original_image() {
+    let items = paragraphs(&[
+        "Settings",
+        "Open syn 〔",
+        "Sea r 戊 ch",
+        "Open 《 Docs 》",
+        "Enable 中文 input",
+    ]);
+    let (texts, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |input, _| async move {
+            assert_eq!(input, "Settings\nOpen 《 Docs 》\nEnable 中文 input");
+            Ok(piece("设置\n打开《文档》\n启用中文输入"))
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        texts,
+        [
+            "设置",
+            "Open syn 〔",
+            "Sea r 戊 ch",
+            "打开《文档》",
+            "启用中文输入"
+        ]
+    );
+}
+
+#[test]
+fn interface_terms_disambiguate_background_work_and_keyboard_shortcuts() {
+    let items = paragraphs(&[
+        "Editor preferences",
+        "Network settings",
+        "Resume background downloads",
+        "Change background image",
+        "Press a shortcut",
+        "Create a desktop shortcut",
+    ]);
+    let (out, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, _| async {
+            Ok(piece(
+                "编辑器偏好\n网络设置\n恢复背景下载\n更改背景图片\n按快捷方式\n创建桌面快捷方式",
+            ))
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        out,
+        [
+            "编辑器偏好设置",
+            "网络设置",
+            "恢复后台下载",
+            "更改背景图片",
+            "按快捷键",
+            "创建桌面快捷方式"
+        ]
+    );
+}
+
+#[test]
+fn previews_are_contiguous_and_keep_protected_items_and_repeated_labels() {
+    let mut items = vec!["Archive".to_owned(); 61];
+    items[0] = "Settings".into();
+    items.insert(1, "Ctrl+K".into());
+    let mut previews = vec![];
+    let mut calls = 0;
+    let (out, _, complete) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        Some(&mut |offset, lines| previews.push((offset, lines.to_vec()))),
+        |input, locked| {
+            assert_eq!(locked.as_deref(), (calls > 0).then_some("zh-Hans"));
+            let word = if calls == 0 { "归档" } else { "档案" };
+            calls += 1;
+            async move {
+                Ok(piece(
+                    &input.replace("Settings", "设置").replace("Archive", word),
+                ))
+            }
+        },
+    ))
+    .unwrap();
+    assert!(complete);
+    assert_eq!(calls, 3);
+    assert_eq!(out[..2], ["设置", "Ctrl+K"]);
+    assert!(out[2..].iter().all(|s| s == "归档"));
+    assert_eq!(
+        previews,
+        [(0, out[..13].to_vec()), (13, out[13..61].to_vec())]
+    );
+}
+
+#[test]
+fn ordinary_screen_translates_in_one_request_without_preview() {
+    let items = vec!["Hello".to_owned(); 30];
+    let (_, _, complete) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        Some(&mut |_, _| panic!("unexpected partial reply")),
+        |input, _| async move {
+            assert_eq!(input.lines().count(), 30);
+            Ok(piece(&input.to_uppercase()))
+        },
+    ))
+    .unwrap();
+    assert!(complete);
+}
+
+#[test]
+fn status_accounts_for_fallback_providers_on_later_batches() {
+    let items = vec!["Hello".to_owned(); 49];
+    let (_, meta, complete) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        Some(&mut |_, _| {}),
+        |input, locked| async move {
+            let mut reply = piece(&input.to_uppercase());
+            if locked.is_some() {
+                reply.provider = "microsoft".into();
+            }
+            Ok(reply)
+        },
+    ))
+    .unwrap();
+    assert!(complete);
+    assert_eq!(meta.provider, kwikpaste_ext_protocol::MIXED_PROVIDERS);
+}
+
+#[test]
+fn a_late_failure_preserves_successful_batches_and_original_order() {
+    let mut items = vec!["hello".to_owned(); 48];
+    items.push("last".into());
+    let (texts, _, complete) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |input, _| async move {
+            if input == "last" {
+                anyhow::bail!("unavailable");
+            }
+            Ok(piece(&input.to_uppercase()))
+        },
+    ))
+    .unwrap();
+    assert_eq!(texts[..48], vec!["HELLO"; 48]);
+    assert_eq!(texts[48], "last");
+    assert!(!complete, "partial results must never enter the cache");
+}
+
+#[test]
+fn broken_line_mapping_has_a_bounded_retry_budget() {
+    let calls = std::cell::Cell::new(0);
+    let items = vec!["Hello".to_owned(); 30];
+    let result = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, target| {
+            if calls.get() > 0 {
+                assert_eq!(target.as_deref(), Some("zh-Hans"));
+            }
+            calls.set(calls.get() + 1);
+            async { Ok(piece("一整段")) }
+        },
+    ));
+    assert!(result.is_err());
+    assert_eq!(calls.get(), 7);
+}
+
+#[test]
+fn retained_english_product_names_are_consistent_with_titles() {
+    let items = paragraphs(&[
+        "Settings",
+        "Bluebird Docs",
+        "Bluebird stores your notes.",
+        "User Guide",
+        "Contact Bluebird",
+    ]);
+    let (texts, _, _) = block_on(translate_batched(
+        &items,
+        "zh-Hans",
+        Language::ZhCN,
+        None,
+        None,
+        |_, _| async {
+            Ok(piece(
+                "设置\n蓝鸟文档\nBlueBird存储您的笔记。\n用户指南\n联系蓝鸟",
+            ))
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        texts,
+        [
+            "设置",
+            "Bluebird 文档",
+            "Bluebird存储您的笔记。",
+            "用户指南",
+            "联系蓝鸟"
+        ]
+    );
+}
+
+#[test]
+fn numbered_screenshot_batches_preserve_ids_and_custom_prompts() {
+    use super::screenshot::{numbered_input, restore_order};
+    use kwikpaste_ext_protocol::TranslateEngine;
+    let mut engine = TranslateEngine::OpenAi {
+        base_url: String::new(),
+        api_key: String::new(),
+        model: String::new(),
+        prompt: None,
+    };
+    assert_eq!(
+        numbered_input(&mut engine, "a\nb"),
+        Some(("[0] a\n[1] b".into(), 2))
+    );
+    assert!(numbered_input(&mut engine, "c\nd").is_none());
+    assert_eq!(
+        restore_order("[1] 乙\n[0] 甲", 2).as_deref(),
+        Some("甲\n乙")
+    );
+    assert!(restore_order("[0] a\n[0] b", 2).is_none());
+    assert!(restore_order("[2] a\n[1] b", 2).is_none());
+    assert!(restore_order("[1] b", 2).is_none());
 }
 
 #[test]
@@ -305,10 +679,10 @@ fn explicit_target_sets_the_direction() {
     );
     assert_eq!(
         direction("zh-Hans".into(), "en".into(), Some("ja")),
-        pair("ja", "zh-Hans")
+        pair("ja", "ja")
     );
     assert_eq!(
         direction("zh-Hans".into(), "en".into(), Some("zh-Hans")),
-        pair("zh-Hans", "en")
+        pair("zh-Hans", "zh-Hans")
     );
 }

@@ -2,9 +2,12 @@
 
 Independent Cargo workspace; root application checks do not build ORT or fetch
 models. Each release executable embeds exactly one tier's ONNX graphs and YAML
-dictionary. The store still installs one file. System `ocr` remains the feature
-gate and default; installing a tier replaces the other tiers without clearing
-recognized history. Disabling/uninstalling a tier selects the system engine.
+dictionary. Each tier installs as one file. Downloaded tiers coexist. The screenshot
+and clipboard history selectors store their own choices in the local extension
+registry. Existing single-tier installs keep that model for both features.
+Screenshot recognition and translation require the selected PP-OCR helper.
+Missing or failed models never invoke the system OCR helper. Clipboard history
+retains its original system extension gate and system recognition option.
 
 ## Build (Windows x64)
 
@@ -55,14 +58,24 @@ linker dead-code elimination still applies. Upstream dependency archive checksum
 come from the pinned ORT `cmake/deps.txt`.
 
 Only **Windows x64** is released. This machine has no MSVC ARM64 compiler, so
-there is no validated ARM64 artifact; the workflow does not register one. macOS
-continues using the existing system OCR extension. An ARM64 toolset is required
+there is no validated ARM64 artifact. On macOS only clipboard history uses
+system OCR. Screenshot recognition and translation await a native PP-OCR
+build. An ARM64 toolset is required
 before testing the recipe's `--target aarch64-pc-windows-msvc` option; override
 `ORT_LIB_LOCATION` to that build and use the corresponding Rust target.
 
 ## Repeat the measurements
 
-Keep the original prototype's 41-image dataset and official reference JSONs:
+For screenshot OCR, build the three Release binaries above and run the following
+command from the repository root. It checks 61 lines across three screenshots
+and includes punctuation, whitespace and case in the character error count.
+Each helper runs in interactive mode with `--screenshot`.
+
+```bat
+cargo test --locked -p kwikpaste-core screenshot_ocr_accuracy -- --ignored --nocapture
+```
+
+For the background OCR benchmark, keep the original prototype's 41-image dataset and official reference JSONs:
 
 ```bat
 python measure.py --prototype D:\Project\KwikPaste-ppocr-proto --repeats 3

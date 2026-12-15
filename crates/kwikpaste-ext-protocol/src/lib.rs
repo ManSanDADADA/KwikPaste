@@ -7,6 +7,23 @@ pub const OCR_PROTOCOL: u32 = 2;
 pub const WETYPE_PROTOCOL: u32 = 1;
 pub const TRANSLATE_PROTOCOL: u32 = 1;
 pub const SCREENSHOT_PROTOCOL: u32 = 1;
+/// 截图调用 OCR 和翻译扩展时使用的固定标识；普通历史任务使用记录 ID。
+pub const SCREENSHOT_JOB: &str = "screenshot";
+/// 仅新宿主用这个标识请求中间帧。旧扩展仍然只回一帧 Translate。
+pub const STREAM_SCREENSHOT_JOB: &str = "screenshot-stream";
+pub const TOKENHUB_WARM_ARG: &str = "--warm-tokenhub";
+pub const HY_REPLAY_ARG: &str = "--selftest-hy-replay";
+pub const HY_REPLAY_ENV: &str = "KWIKPASTE_TEST_HY_REPLAY";
+pub const TOKENHUB_URL: &str = "https://tokenhub.tencentmaas.com/v1";
+pub const HY_MT_MODELS: [&str; 3] = ["hy-mt3-lite", "hy-mt3-plus", "hy-mt3-pro"];
+/// 前台截图专用的 PP-OCR 进程。旧版模型会忽略这个参数。
+pub const SCREENSHOT_OCR_ARG: &str = "--screenshot";
+/// 分批翻译中有多个服务实际贡献了译文。
+pub const MIXED_PROVIDERS: &str = "mixed-providers";
+/// 截图译文完全来自本地界面术语或上一张图里的同名控件。
+pub const LOCAL_TERMS: &str = "local-terms";
+/// v1 截图扩展通过任务标识前缀声明能接收增量命令。旧版只发数字，始终只回最终帧。
+pub const PROGRESS_JOB_PREFIX: &str = "progress-";
 pub const WETYPE_MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub const WETYPE_MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -125,7 +142,7 @@ pub enum TranslateRequest {
         text: String,
         /// 首选语言：原文不是它时译成它。
         first: String,
-        /// 第二语言：原文是首选语言时译成它。
+        /// 第二语言：原文是首选语言时译成它。手动模式下两个语言相同表示固定目标。
         second: String,
         /// 自动模式：原文是首选语言或语种拿不准时返回 `Skipped`，不联网。
         auto: bool,
@@ -150,6 +167,16 @@ pub enum TranslateEngine {
     },
 }
 
+impl TranslateEngine {
+    /// 仅为官方翻译模型启用专用协议。自定义网关和自定义提示保持原有请求格式。
+    pub fn tokenhub_translation(&self) -> bool {
+        matches!(self, Self::OpenAi { base_url, model, prompt: None, .. }
+            if base_url.trim_end_matches('/') == TOKENHUB_URL
+                && (HY_MT_MODELS.contains(&model.as_str())
+                    || matches!(model.as_str(), "hy-mt2-lite" | "hy-mt2-plus" | "hy-mt2-pro")))
+    }
+}
+
 /// 用户指定的免费翻译服务；序列化值和 `TranslateOutcome::Done::provider` 相同。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -163,6 +190,13 @@ pub enum FreeService {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "tag", deny_unknown_fields)]
 pub enum TranslateResponse {
+    /// 仅 STREAM_SCREENSHOT_JOB 可收到。序号从当前批次的 0 开始，最终帧仍含全部行。
+    Progress {
+        job_id: String,
+        index: usize,
+        text: String,
+        target: String,
+    },
     Translate {
         job_id: String,
         outcome: TranslateOutcome,
@@ -205,6 +239,13 @@ pub enum ScreenshotCommand {
     Start { mode: ScreenshotMode },
     /// 启动后立刻发一次，之后任何一项变化都重发整份。
     Context(ScreenshotContext),
+    /// 只向声明支持增量的任务发送。offset 是原段落索引，最终 Reply 仍包含完整译文。
+    /// 首帧可以与原文等长，空项表示仍待翻译。后续连续批次从零开始。
+    TranslationProgress {
+        job_id: String,
+        offset: usize,
+        texts: Vec<String>,
+    },
     /// 对扩展请求的回复，`job_id` 原样带回。
     Reply {
         job_id: String,
@@ -221,7 +262,7 @@ pub struct ScreenshotContext {
     pub text_scale: f32,
     /// `zh-CN` / `en-US`。
     pub locale: String,
-    /// 图片文字识别已装且启用。
+    /// 截图选中的 PP-OCR 模型可用，与剪贴板历史的识别开关独立。
     pub ocr: bool,
     pub translate: TranslateAvailability,
     /// 翻译设置里的首选语言和第二语言（BCP 47）。
@@ -251,7 +292,7 @@ pub enum TranslateAvailability {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "tag", deny_unknown_fields)]
 pub enum ScreenshotReply {
-    /// `engine` 是识别所用扩展的 id（`ocr`、`ocr-small`…），显示名由扩展自己给。
+    /// `engine` 是选中的 PP-OCR 扩展 id，显示名由截图扩展提供。
     Recognized {
         lines: Vec<TextLine>,
         engine: String,
@@ -580,6 +621,11 @@ mod tests {
                     target: "zh-Hans".into(),
                     provider: "volc".into(),
                 },
+            },
+            ScreenshotCommand::TranslationProgress {
+                job_id: format!("{PROGRESS_JOB_PREFIX}2"),
+                offset: 12,
+                texts: vec!["第十三段".into()],
             },
             ScreenshotCommand::Reply {
                 job_id: "3".into(),

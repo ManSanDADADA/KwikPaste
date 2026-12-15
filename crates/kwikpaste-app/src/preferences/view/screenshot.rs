@@ -1,7 +1,7 @@
 //! 截图那一页的设置：三个快捷键、存入历史开关、翻译设置摘要和需要的扩展。
 
 use gpui::{AnyElement, Context, IntoElement as _, SharedString};
-use kwikpaste_ui::{Button, Tag, TagColor, theme};
+use kwikpaste_ui::{Button, theme};
 
 use super::{Preferences, extensions, extensions::Action, setting_row, translate};
 use crate::{i18n, preferences::schema};
@@ -28,6 +28,23 @@ impl Preferences {
             if let Some(setting) = setting {
                 rows.push(self.render_shortcut_entry(setting, rows.is_empty(), cx));
             }
+        }
+        // TODO(macOS/Windows ARM64): 提供对应的 PP-OCR 构建后开放模型下载。
+        if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            rows.push(self.render_ocr_engines(
+                false,
+                kwikpaste_core::extensions::OcrTarget::Screenshot,
+                &extensions::statuses(cx),
+                cx,
+            ));
+        } else {
+            rows.push(setting_row(
+                false,
+                i18n::t("preferences:ocrEngine.screenshotTitle"),
+                key("modelUnsupported"),
+                None,
+                tokens,
+            ));
         }
         let store_history = self.settings.extensions.screenshot.store_history;
         rows.push(setting_row(
@@ -68,12 +85,9 @@ impl Preferences {
             None,
             tokens,
         ));
-        for id in ["ocr", "translate"] {
-            let control = if extensions::installed(id, cx) {
-                Tag::new(key("neededInstalled"))
-                    .color(TagColor::Success)
-                    .into_any_element()
-            } else {
+        if !extensions::installed("translate", cx) {
+            let id = "translate";
+            let control = {
                 let entity = cx.entity().downgrade();
                 Button::new(
                     format!("screenshot-install-{id}"),

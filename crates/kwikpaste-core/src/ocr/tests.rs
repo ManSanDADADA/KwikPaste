@@ -1,4 +1,6 @@
 //! OCR 的队列、搜索、复用与 generation 端到端测试，不使用系统剪贴板。
+mod accuracy;
+
 use super::*;
 use crate::{
     clipboard::ClipboardPayload,

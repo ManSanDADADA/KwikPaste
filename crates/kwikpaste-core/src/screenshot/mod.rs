@@ -26,7 +26,7 @@ const TEMP_DIR: &str = "kwikpaste-screenshot";
 
 #[derive(Default)]
 pub(crate) struct ScreenshotService {
-    sender: Mutex<Option<mpsc::SyncSender<Command>>>,
+    sender: Mutex<Option<Arc<mpsc::SyncSender<Command>>>>,
     lifecycle: tokio::sync::Mutex<()>,
     task: Mutex<Option<(watch::Sender<bool>, tokio::task::JoinHandle<()>)>>,
     closed: AtomicBool,
@@ -103,7 +103,10 @@ fn context(core: &CoreInner) -> ScreenshotContext {
             crate::settings::Language::EnUS => "en-US",
         }
         .to_owned(),
-        ocr: core.extensions.resolve("ocr").is_some(),
+        ocr: core
+            .extensions
+            .resolve_ppocr(crate::extensions::OcrTarget::Screenshot)
+            .is_some(),
         translate,
         first_language,
         second_language,
@@ -153,7 +156,9 @@ async fn supervise(core: Weak<CoreInner>, mut stop: watch::Receiver<bool>) {
         let mut error = None;
         match started {
             Ok((mut host, mut rx)) => {
-                *lock(&owner.screenshot.sender) = host.sender().ok();
+                let sender = host.sender().ok().map(Arc::new);
+                let reply_to = sender.as_ref().map(Arc::downgrade).unwrap_or_default();
+                *lock(&owner.screenshot.sender) = sender;
                 context_changed(&owner);
                 let at = Instant::now();
                 drop(owner);
@@ -168,7 +173,7 @@ async fn supervise(core: Weak<CoreInner>, mut stop: watch::Receiver<bool>) {
                                 break;
                             };
                             let tasks = owner.rt.clone();
-                            tasks.spawn(serve(owner, event));
+                            tasks.spawn(serve(owner, event, reply_to.clone()));
                         }
                         Some(Err(err)) => {
                             error = Some(err.to_string());
@@ -184,6 +189,7 @@ async fn supervise(core: Weak<CoreInner>, mut stop: watch::Receiver<bool>) {
                 drop(rx);
                 if let Some(owner) = core.upgrade() {
                     lock(&owner.screenshot.sender).take();
+                    owner.translate.clear_screenshot();
                 }
                 if let Err(err) = tokio::task::spawn_blocking(move || host.stop()).await {
                     log::warn!("screenshot stop task failed: {err}");
@@ -215,7 +221,7 @@ async fn supervise(core: Weak<CoreInner>, mut stop: watch::Receiver<bool>) {
 }
 
 /// 处理扩展的一个请求；除 `CaptureFailed` 外都回一个 `Reply`。
-async fn serve(core: Arc<CoreInner>, event: Event) {
+async fn serve(core: Arc<CoreInner>, event: Event, reply_to: Weak<mpsc::SyncSender<Command>>) {
     let (job_id, result) = match event {
         Event::CaptureFailed { reason } => {
             core.events.emit(CoreEvent::ScreenshotCaptureFailed {
@@ -228,10 +234,22 @@ async fn serve(core: Arc<CoreInner>, event: Event) {
             job_id,
             paragraphs,
             target,
-        } => (
-            job_id,
-            translate(&core, &paragraphs, target.as_deref()).await,
-        ),
+        } => {
+            // 进度允许被背压丢弃，最终帧总是完整的。旧扩展只识别 Reply。
+            let mut update = |offset, texts: &[String]| {
+                if let Some(tx) = reply_to.upgrade() {
+                    let _ = tx.try_send(Command::TranslationProgress {
+                        job_id: job_id.clone(),
+                        offset,
+                        texts: texts.to_vec(),
+                    });
+                }
+            };
+            let progressive = job_id.starts_with(kwikpaste_ext_protocol::PROGRESS_JOB_PREFIX);
+            let progress = progressive.then_some(&mut update as crate::translate::Progress<'_>);
+            let result = translate(&core, &paragraphs, target.as_deref(), progress).await;
+            (job_id, result)
+        }
         Event::Copy { job_id, content } => (job_id, copy(&core, content).await),
         Event::Pin {
             job_id,
@@ -250,8 +268,23 @@ async fn serve(core: Arc<CoreInner>, event: Event) {
             message: err.to_string(),
         }
     });
-    if let Err(err) = core.screenshot.send(Command::Reply { job_id, result }) {
-        log::warn!("screenshot reply not sent: {err}");
+    // 扩展可能已经被更新或重启，旧请求禁止发给新进程。
+    if let Some(tx) = reply_to.upgrade() {
+        match tx.try_send(Command::Reply { job_id, result }) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(reply)) => {
+                // 进度帧可跳过，完成帧必须等待管道腾出位置。不能阻塞运行时线程。
+                if !matches!(
+                    tokio::task::spawn_blocking(move || tx.send(reply)).await,
+                    Ok(Ok(()))
+                ) {
+                    log::warn!("screenshot reply queue disconnected");
+                }
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                log::warn!("screenshot reply queue disconnected")
+            }
+        }
     }
 }
 
@@ -281,8 +314,10 @@ async fn translate(
     core: &Arc<CoreInner>,
     paragraphs: &[String],
     target: Option<&str>,
+    progress: Option<crate::translate::Progress<'_>>,
 ) -> anyhow::Result<Reply> {
-    let (texts, piece) = crate::translate::translate_paragraphs(core, paragraphs, target).await?;
+    let (texts, piece) =
+        crate::translate::translate_paragraphs(core, paragraphs, target, progress).await?;
     Ok(Reply::Translated {
         texts,
         source: piece.source,
@@ -344,6 +379,8 @@ impl Core {
     pub fn screenshot_start(&self, mode: ScreenshotMode) {
         if let Err(err) = self.0.screenshot.send(Command::Start { mode }) {
             log::warn!("screenshot hotkey ignored: {err}");
+        } else if mode == ScreenshotMode::Translate {
+            self.0.translate.warm_screenshot();
         }
     }
 

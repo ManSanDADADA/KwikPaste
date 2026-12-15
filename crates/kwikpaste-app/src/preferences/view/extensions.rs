@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
     radians, rems,
 };
+use kwikpaste_core::extensions::OcrTarget;
 use kwikpaste_ui::{
     Button, DialogSpec, Icon, IconName, KpStyled as _, Switch, Tag, TagColor, form_dialog,
     theme::{self, SemanticTokens, TextSize, space},
@@ -22,13 +23,13 @@ pub(super) enum Action {
     Refresh,
     Install,
     Uninstall,
-    /// 不确认直接卸载：切回系统识别时移除已装的 PP-OCRv6 档位。
-    Remove,
+    SelectOcr(OcrTarget),
+    RemoveModel,
     Enable(bool),
 }
 
 /// 读取可观察宿主的快照；宿主不可用时仍显示已知扩展的不可用卡片。
-fn statuses(cx: &App) -> Vec<ExtensionStatus> {
+pub(super) fn statuses(cx: &App) -> Vec<ExtensionStatus> {
     if let Some(host) = cx.try_global::<updater::ExtensionStateHost>() {
         return host.0.read(cx).0.clone();
     }
@@ -40,6 +41,7 @@ fn statuses(cx: &App) -> Vec<ExtensionStatus> {
                 installed: None,
                 operation: OperationState::Idle,
                 update_available: false,
+                ocr_model_ready: false,
             }]
         },
         |manager| manager.status(),
@@ -119,32 +121,43 @@ impl Preferences {
             );
             return;
         };
-        // 截图扩展靠图片文字识别识别文字：没装就问一声，确认后一起装。
-        let with_ocr =
-            matches!(action, Action::Install) && id == "screenshot" && !ocr_installed(cx);
         // 卸载都要确认；微信输入法同步和翻译在安装前先说明它们用的是非官方接口。
         let confirm = match action {
+            Action::RemoveModel => Some((
+                "ocrModelUninstallTitle".to_owned(),
+                "ocrModelUninstallContent",
+                "uninstall",
+                true,
+            )),
             Action::Uninstall => Some((
                 "uninstallTitle".to_owned(),
                 "uninstallContent",
                 "uninstall",
                 true,
             )),
-            Action::Install
-                if matches!(id.as_str(), "wetype" | "translate")
-                    || (id == "screenshot" && with_ocr) =>
-            {
-                Some((
-                    format!("{id}.installTitle"),
-                    "installContent",
-                    "install",
-                    false,
-                ))
-            }
+            Action::Install if matches!(id.as_str(), "wetype" | "translate") => Some((
+                format!("{id}.installTitle"),
+                "installContent",
+                "install",
+                false,
+            )),
             _ => None,
         };
         let answer = confirm.map(|(title, content, ok, danger)| {
-            let content = i18n::t(&format!("preferences:extensions.{id}.{content}"));
+            let content = if matches!(action, Action::RemoveModel) {
+                i18n::t_args(
+                    "preferences:extensions.ocrModelUninstallContent",
+                    &[(
+                        "name",
+                        &i18n::t(&format!(
+                            "preferences:ocrEngine.{}.name",
+                            id.trim_start_matches("ocr-")
+                        )),
+                    )],
+                )
+            } else {
+                i18n::t(&format!("preferences:extensions.{id}.{content}"))
+            };
             let spec = DialogSpec::new(i18n::t(&format!("preferences:extensions.{title}")))
                 .ok_text(i18n::t(&format!("preferences:extensions.{ok}")))
                 .cancel_text(i18n::t("common:actions.cancel"));
@@ -170,16 +183,9 @@ impl Preferences {
                 }
                 let result = match action {
                     Action::Refresh => manager.refresh().await.map(|_| ()),
-                    Action::Install => {
-                        async {
-                            if with_ocr {
-                                manager.install("ocr".to_owned()).await?;
-                            }
-                            manager.install(id).await
-                        }
-                        .await
-                    }
-                    Action::Uninstall | Action::Remove => manager.uninstall(id).await,
+                    Action::Install => manager.install(id).await,
+                    Action::SelectOcr(target) => manager.select_ocr_model(id, target).await,
+                    Action::Uninstall | Action::RemoveModel => manager.uninstall(id).await,
                     Action::Enable(enabled) => manager.set_enabled(id, enabled).await,
                 };
                 if let Err(error) = result {
@@ -246,7 +252,12 @@ impl Preferences {
                     rows.push(self.render_image_text_status(true, cx));
                 }
                 if enabled && cfg!(target_os = "windows") {
-                    rows.push(self.render_ocr_engines(rows.is_empty(), &statuses(cx), cx));
+                    rows.push(self.render_ocr_engines(
+                        rows.is_empty(),
+                        OcrTarget::History,
+                        &statuses(cx),
+                        cx,
+                    ));
                 }
                 rows
             }
@@ -266,7 +277,7 @@ impl Preferences {
         let tokens = theme::semantic(cx);
         let entity = cx.entity().downgrade();
         let mut cards = Vec::new();
-        // PP-OCRv6 各档不单独成卡，在图片文字识别的页面里选。
+        // PP-OCRv6 各档在截图和历史识别页面分别选择。
         for status in statuses(cx)
             .into_iter()
             .filter(|status| !TIERS.contains(&status.id.as_str()))
@@ -535,6 +546,7 @@ mod tests {
             installed: None,
             operation: OperationState::Idle,
             update_available: false,
+            ocr_model_ready: false,
         };
         assert_eq!(
             status_text(&status),
@@ -555,6 +567,7 @@ mod tests {
             version: "1.0.0".to_owned(),
             protocol: 1,
             enabled: true,
+            ocr_usage: None,
         });
         assert_eq!(metadata(&status).as_deref(), Some("1.0.0"));
         assert_eq!(status_text(&status), None);

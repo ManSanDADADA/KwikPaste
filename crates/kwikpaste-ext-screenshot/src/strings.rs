@@ -32,10 +32,15 @@ pub struct Strings {
     pub recognized: fn(lines: usize, engine: &str, ms: u128) -> String,
     pub no_text: &'static str,
     pub translating: &'static str,
-    pub translated: fn(paragraphs: usize, provider: &str, ms: u128) -> String,
+    pub progress: fn(usize, usize) -> String,
+    pub translated: fn(paragraphs: usize, retained: usize, provider: &str, ms: u128) -> String,
     pub retry: &'static str,
     /// 悬停一段时的原文卡片。
     pub original: &'static str,
+    pub translation: &'static str,
+    pub unchanged: &'static str,
+    pub misaligned: &'static str,
+    pub overflow: &'static str,
     pub copy_original: &'static str,
     pub copy_paragraph: &'static str,
     /// 截图视图的工具条：标注工具。
@@ -81,8 +86,8 @@ pub struct Strings {
     pub scroll_too_fast: &'static str,
     pub scroll_full: &'static str,
     /// 识别引擎（扩展 id）和翻译服务的显示名。
-    engines: [(&'static str, &'static str); 4],
-    providers: [(&'static str, &'static str); 4],
+    engines: [(&'static str, &'static str); 3],
+    providers: [(&'static str, &'static str); 6],
 }
 
 /// 快捷键的显示写法，工具条悬停提示和提示条用。
@@ -135,7 +140,11 @@ static ZH_CN: Strings = Strings {
         (COPY, "复制译文"),
     ],
     copy_color: "C 复制色值",
-    needs_ocr: "需要「图片文字识别」扩展",
+    needs_ocr: if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "请在「扩展 → 截图」中选择 PP-OCR 模型"
+    } else {
+        "此平台暂不支持 PP-OCR 截图识别"
+    },
     needs_translate: "需要「翻译」扩展，可在偏好设置 → 扩展里安装",
     offline: "离线模式下不能翻译",
     capture_failed: "没能截取选区",
@@ -144,9 +153,21 @@ static ZH_CN: Strings = Strings {
     recognized: |lines, engine, ms| format!("识别到 {lines} 行 · {engine} · {ms} ms"),
     no_text: "没有识别到文字",
     translating: "翻译中…",
-    translated: |paragraphs, provider, ms| format!("已翻译 {paragraphs} 段 · {provider} · {ms} ms"),
+    progress: |completed, total| format!("翻译中 · {completed}/{total} 段"),
+    translated: |paragraphs, retained, provider, ms| {
+        let original = if retained == 0 {
+            String::new()
+        } else {
+            format!("，保留原文 {retained} 段")
+        };
+        format!("已翻译 {paragraphs} 段{original} · {provider} · {ms} ms")
+    },
     retry: "重试",
     original: "原文",
+    translation: "译文",
+    unchanged: "已保留原图",
+    misaligned: "译文与原文段数不符，请重试",
+    overflow: "部分译文空间不足，悬停查看全文",
     copy_original: "复制原文",
     copy_paragraph: "复制本段译文",
     tool_select: "选择",
@@ -190,7 +211,6 @@ static ZH_CN: Strings = Strings {
     scroll_too_fast: "滚动太快，往回滚一点",
     scroll_full: "已到长度上限",
     engines: [
-        ("ocr", "系统识别"),
         ("ocr-tiny", "PP-OCRv6 轻量"),
         ("ocr-small", "PP-OCRv6 标准"),
         ("ocr-medium", "PP-OCRv6 高精度"),
@@ -200,6 +220,8 @@ static ZH_CN: Strings = Strings {
         ("microsoft", "微软翻译"),
         ("transmart", "腾讯交互翻译"),
         ("volc", "火山翻译"),
+        (kwikpaste_ext_protocol::MIXED_PROVIDERS, "多个翻译服务"),
+        (kwikpaste_ext_protocol::LOCAL_TERMS, "本地术语与缓存"),
     ],
 };
 
@@ -228,7 +250,11 @@ static EN_US: Strings = Strings {
         (COPY, "copy translation"),
     ],
     copy_color: "C copies the color",
-    needs_ocr: "Requires the Image Text Recognition extension",
+    needs_ocr: if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "Choose a PP-OCR model in Extensions → Screenshot"
+    } else {
+        "PP-OCR is unavailable on this platform"
+    },
     needs_translate: "Requires the Translate extension (Preferences → Extensions)",
     offline: "Translation is unavailable in offline mode",
     capture_failed: "Could not capture the selection",
@@ -240,16 +266,26 @@ static EN_US: Strings = Strings {
     },
     no_text: "No text was recognized",
     translating: "Translating…",
-    translated: |paragraphs, provider, ms| {
+    progress: |completed, total| format!("Translating · {completed}/{total} paragraphs"),
+    translated: |paragraphs, retained, provider, ms| {
         let noun = if paragraphs == 1 {
             "paragraph"
         } else {
             "paragraphs"
         };
-        format!("{paragraphs} {noun} translated · {provider} · {ms} ms")
+        let original = if retained == 0 {
+            String::new()
+        } else {
+            format!(", {retained} unchanged")
+        };
+        format!("{paragraphs} {noun} translated{original} · {provider} · {ms} ms")
     },
     retry: "Retry",
     original: "Original",
+    translation: "Translation",
+    unchanged: "Original text retained",
+    misaligned: "Paragraphs did not match. Try again.",
+    overflow: "Some translations did not fit. Hover to read them.",
     copy_original: "Copy original",
     copy_paragraph: "Copy translation",
     tool_select: "Select",
@@ -296,7 +332,6 @@ static EN_US: Strings = Strings {
     scroll_too_fast: "Scrolled too fast, scroll back a little",
     scroll_full: "Reached the length limit",
     engines: [
-        ("ocr", "System OCR"),
         ("ocr-tiny", "PP-OCRv6 Tiny"),
         ("ocr-small", "PP-OCRv6 Small"),
         ("ocr-medium", "PP-OCRv6 Medium"),
@@ -306,6 +341,8 @@ static EN_US: Strings = Strings {
         ("microsoft", "Microsoft Translator"),
         ("transmart", "Tencent TranSmart"),
         ("volc", "Volcano Translate"),
+        (kwikpaste_ext_protocol::MIXED_PROVIDERS, "Multiple services"),
+        (kwikpaste_ext_protocol::LOCAL_TERMS, "Local terms and cache"),
     ],
 };
 

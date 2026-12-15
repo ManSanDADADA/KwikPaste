@@ -567,6 +567,20 @@ impl Preferences {
                     "export" => this.open_export(ExportKind::Backup, window, cx),
                     "export-readable" => this.open_export(ExportKind::Readable, window, cx),
                     "apps" => this.open_source_apps(window, cx),
+                    #[cfg(all(debug_assertions, target_os = "windows"))]
+                    "translation-models"
+                        if crate::selftest::preferences_requested()
+                            && crate::selftest::capture_mode() =>
+                    {
+                        this.test_translation_models(window, cx);
+                    }
+                    #[cfg(all(debug_assertions, target_os = "windows"))]
+                    "screenshot-models"
+                        if crate::selftest::preferences_requested()
+                            && crate::selftest::capture_mode() =>
+                    {
+                        this.test_screenshot_models(window, cx);
+                    }
                     other => log::warn!("unknown preferences demo {other}"),
                 });
             })

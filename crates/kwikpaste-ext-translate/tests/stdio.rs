@@ -31,7 +31,10 @@ fn exchange(text: &str, auto: bool) -> TranslateOutcome {
     let TranslateResponse::Translate { job_id, outcome } =
         read_frame::<TranslateResponse>(&mut Cursor::new(output.stdout), &mut buffer)
             .unwrap()
-            .unwrap();
+            .unwrap()
+    else {
+        panic!("unexpected progress for history")
+    };
     assert_eq!(job_id, "job");
     outcome
 }

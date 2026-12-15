@@ -86,6 +86,7 @@ fn decision_updates_newer_and_withdrawn_older_but_not_same_or_incompatible() {
         version: "2.0.0".into(),
         protocol: OCR_PROTOCOL,
         enabled: false,
+        ocr_usage: None,
     };
     for (version, expected) in [("3.0.0", true), ("1.0.0", true), ("2.0.0", false)] {
         assert_eq!(
@@ -297,6 +298,69 @@ fn debug_catalog_only_reads_sibling_binaries() {
     );
     assert!(matches!(manager.0.source, Source::Dev));
     core.block_on(manager.refresh()).unwrap();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn screenshot_repairs_incompatible_or_missing_tier_and_switches_offline() {
+    let core = TestCore::start("2.0.0");
+    let id = "ocr-tiny";
+    let version = "2.0.0";
+    let staged = core.root().join("old-tiny.exe");
+    std::fs::write(&staged, b"old PP-OCR").unwrap();
+    core.block_on(
+        core.core
+            .install_extension(id, version, OCR_PROTOCOL - 1, &staged),
+    )
+    .unwrap();
+    let key = TestKey::generate();
+    let bytes = b"MZ compatible PP-OCR".to_vec();
+    let binary = Server::start(vec![Reply::ok(bytes.clone()), Reply::ok(bytes.clone())]);
+    let mut offered = entry(version);
+    offered.id = id.into();
+    offered.url = binary.url("/binary").parse().unwrap();
+    offered.signature = key.sign_as(&bytes, &asset_name(&offered));
+    offered.size = bytes.len() as u64;
+    let server = Server::start(vec![Reply::ok(catalog(&[offered]))]);
+    let manager = remote(&core, &server, &key, Arc::default());
+    core.block_on(manager.refresh()).unwrap();
+    let ready = || {
+        manager
+            .status()
+            .into_iter()
+            .any(|s| s.id == id && s.ocr_model_ready)
+    };
+    let select =
+        |name: &str| core.block_on(manager.select_ocr_model(name.into(), OcrTarget::Screenshot));
+    assert!(select("ocr").is_err());
+    assert!(select("translate").is_err());
+    assert!(!ready());
+    select(id).unwrap();
+    assert!(ready());
+    let file = core.core.resolve_extension(id).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    std::fs::remove_file(&file).unwrap();
+    assert!(!ready());
+    select(id).unwrap();
+    assert!(ready());
+
+    let staged = core.root().join("small.exe");
+    std::fs::write(&staged, b"local PP-OCR").unwrap();
+    core.block_on(
+        core.core
+            .install_extension("ocr-small", version, OCR_PROTOCOL, &staged),
+    )
+    .unwrap();
+    // 新的管理器没有目录，切换不能依赖目录或重新下载。
+    let offline = remote(&core, &server, &key, Arc::default());
+    for name in ["ocr-small", id] {
+        core.block_on(offline.select_ocr_model(name.into(), OcrTarget::Screenshot))
+            .unwrap();
+        let installed = core.core.installed_extensions();
+        assert_eq!(installed.len(), 2);
+        assert!(installed[name].selected_for(OcrTarget::Screenshot));
+        assert!(!installed[name].selected_for(OcrTarget::History));
+    }
 }
 
 #[test]

@@ -17,6 +17,14 @@ impl Client {
             host,
         })
     }
+    pub fn start_screenshot(exe: &Path) -> io::Result<Self> {
+        let host = crate::extensions::process::ProcessHost::start_screenshot_ocr(exe)?;
+        Ok(Self {
+            child: host.child.clone(),
+            host,
+        })
+    }
+
     pub fn request(&mut self, request: &Request) -> io::Result<Response> {
         self.host.request(request.clone(), Duration::from_secs(60))
     }

@@ -137,17 +137,18 @@
       "privacy": "识别全部在本机完成，图片和识别出的文字都不会上传。",
       "uninstallContent": "卸载后不再识别新图片，已识别的文字会保留。"
     },
+    "ocrModelUninstallContent": "要卸载「{{name}}」吗？截图或历史识别如果正在使用它，将需要重新选择。已识别的文字会保留。",
+    "ocrModelUninstallTitle": "卸载识别模型",
     "retry": "重试",
     "screenshot": {
       "captureFailed": "截屏失败",
       "description": "框选屏幕上的一块区域，标注后复制、保存或贴到屏幕，也能长截图、识别文字或翻译。",
       "feature": "按快捷键后屏幕定格，框选区域或单击选中窗口，可以标注后复制、保存或贴到屏幕，也可以长截图。截完图还能识别文字，或把译文直接盖在原文上。",
-      "how": "截屏和界面都在扩展自己的进程里，启用期间在后台待命，按快捷键立即响应。识字交给「图片文字识别」扩展，翻译交给「翻译」扩展，不会重复下载识别模型。Windows 用 GDI 截屏；macOS 用 ScreenCaptureKit，需要 macOS 12.3 或更新版本。",
-      "installContent": "截图要用「图片文字识别」来识别截图里的文字，这台电脑还没有安装它。要一起安装吗？",
-      "installTitle": "安装截图",
+      "how": "截图和标注在本机运行。Windows x64 版可选择 PP-OCRv6 模型识别截图文字，再交给翻译扩展。macOS 截图需要 12.3 或更高版本。",
+      "modelUnsupported": "当前平台暂不支持 PP-OCR。仍可使用截图、长截图和标注。",
       "name": "截图",
       "needed": "需要的扩展",
-      "neededDescription": "识字用「图片文字识别」，翻译用「翻译」；没装翻译时，截图里的「翻译」不可用。",
+      "neededDescription": "识别只需本地 PP-OCR 模型。截图翻译还需要启用翻译扩展。",
       "neededInstalled": "已安装",
       "needsMac": "需要 macOS 12.3 或更新版本",
       "openSettings": "打开系统设置",
@@ -171,17 +172,20 @@
         "model": "模型",
         "modelDescription": "建议用 flash、lite 一类的快速模型，会思考的模型更慢。",
         "preset": "预设",
-        "presetDescription": "选一个会填好地址和建议的模型，之后都可以再改。",
+        "presetDescription": "选择预设会填入地址和模型。混元与其他服务之间切换时需重新填写密钥。",
         "presets": {
           "bailian": "阿里云百炼",
           "custom": "自定义",
           "deepseek": "DeepSeek",
+          "hyLite": "腾讯混元翻译 Lite",
+          "hyPlus": "腾讯混元翻译 Plus",
+          "hyPro": "腾讯混元翻译 Pro",
           "ollama": "Ollama（本机）",
           "siliconflow": "硅基流动",
           "zhipu": "智谱"
         },
         "prompt": "提示词",
-        "promptDescription": "留空使用内置提示词。{to} 会换成目标语言的英文名。"
+        "promptDescription": "留空使用内置提示词，混元翻译预设会启用截图流式翻译。自定义提示词中的 {to} 会换成目标语言的英文名。"
       },
       "auto": "自动翻译新复制的外文",
       "autoDescription": "只翻开启之后新复制的内容。识别出是首选语言、或拿不准语种时不翻，也不联网。",
@@ -192,7 +196,7 @@
       "cleared": "已清除翻译结果",
       "description": "翻译文本记录，在列表和预览里同时显示原文和译文。",
       "engine": "翻译引擎",
-      "engineDescription": "自动会依次尝试火山、腾讯、微软。谷歌在国内网络下通常要开代理。",
+      "engineDescription": "自动模式会依次尝试火山、腾讯、微软。截图翻译会暂时跳过刚超时或被限流的服务。谷歌在国内网络下通常要开代理。",
       "engines": {
         "ai": "AI 接口",
         "free": "免费翻译（自动）",
@@ -403,21 +407,23 @@
       "memory": "内存",
       "speed": "每张"
     },
-    "description": "引擎只在识别时运行，识别完立即退出并释放全部内存。切换后只影响之后复制的图片，旧图片可以点「全部重新识别」。",
+    "description": "用于剪贴板历史。切换只影响之后复制的图片，不会更改截图模型。已下载的模型可离线切换。",
     "download": "下载 {{size}}",
     "footnote": "数据为实测参考：41 张测试图，Ryzen 7 9850X3D。识别时内存为峰值。",
     "medium": {
       "errors": "0.3%",
       "memory": "710 MB",
-      "name": "PP-OCRv6 高精度",
+      "name": "PP-OCRv6 Medium · 高精度",
       "speed": "1.3 秒",
-      "summary": "最准，模糊图片也能认对；内存小于 8 GB 不建议"
+      "summary": "适合模糊文字和复杂文档，耗时和内存占用较高"
     },
     "recommended": "推荐",
+    "screenshotDescription": "截图识字和截图翻译只使用所选的 PP-OCRv6 模型。首次选择会下载模型，切换时保留其他档位。普通截图无需模型。",
+    "screenshotTitle": "截图识别模型",
     "small": {
       "errors": "0.5%",
       "memory": "320 MB",
-      "name": "PP-OCRv6 标准",
+      "name": "PP-OCRv6 Small · 标准",
       "speed": "0.4 秒",
       "summary": "小字、代码和网址更准"
     },
@@ -431,12 +437,13 @@
     "tiny": {
       "errors": "1%",
       "memory": "210 MB",
-      "name": "PP-OCRv6 轻量",
+      "name": "PP-OCRv6 Tiny · 轻量",
       "speed": "0.2 秒",
       "summary": "适合大多数截图"
     },
     "title": "识别引擎",
-    "unavailable": "暂不可用"
+    "unavailable": "暂不可用",
+    "useModel": "使用此模型"
   },
   "overview": {
     "categories": {

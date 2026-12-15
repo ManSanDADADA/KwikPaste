@@ -125,8 +125,34 @@ impl Engine {
         })
     }
 
+    fn input_width(&self, crop: &RgbImage) -> usize {
+        ((self.rec_h as f64 * (crop.width() as f64 / crop.height() as f64)).max(self.rec_w as f64)
+            as usize)
+            .min(3200)
+    }
+
+    /// 每行使用相同的补零宽度，保持 CTC 序列与截图阅读顺序一致。
+    fn infer(&mut self, data: Vec<f32>, width: usize, count: usize) -> Result<Vec<(String, f64)>> {
+        let tensor = Tensor::from_array(([count, 3, self.rec_h, width], data))?;
+        let output = self.rec.run(ort::inputs![tensor])?;
+        let (shape, probs) = output[0].try_extract_tensor::<f32>()?;
+        ensure!(
+            shape.len() == 3
+                && shape[0] as usize == count
+                && shape[1] > 0
+                && shape[2] as usize == self.dict.len()
+                && probs.len() >= count,
+            "rec shape {shape:?}, dict {}",
+            self.dict.len()
+        );
+        Ok(probs
+            .chunks_exact(probs.len() / count)
+            .map(|row| ctc_decode(row, self.dict.len(), &self.dict))
+            .collect())
+    }
+
     /// Detect, crop, recognize and join horizontal text in reading order.
-    fn recognize(&mut self, path: &Path) -> Result<Outcome> {
+    fn recognize(&mut self, path: &Path, screenshot: bool) -> Result<Outcome> {
         let reader = image::ImageReader::open(path)?.with_guessed_format()?;
         let (w, h) = reader.into_dimensions()?;
         if u64::from(w) * u64::from(h) > 40_000_000 {
@@ -184,39 +210,44 @@ impl Engine {
         }
         let mut lines = Vec::new();
         let mut chars = 0;
-        for q in boxes {
-            let (crop, reading_quad) = crop_quad(&image, q)?;
+        let trace = std::env::var_os("PPOCR_TRACE").is_some();
+        let mut boxes = boxes
+            .into_iter()
+            .map(|q| {
+                crop_quad(&image, if screenshot { align_small_row(q) } else { q })
+                    .map(|(crop, reading)| (q, crop, reading))
+            })
+            .peekable();
+        while let Some(current) = boxes.next() {
+            let (q, crop, reading_quad) = current?;
             let height = self.rec_h;
-            let width = ((height as f64 * (crop.width() as f64 / crop.height() as f64))
-                .max(self.rec_w as f64) as usize)
-                .min(3200);
-            let scaled_w = ((height as f64 * crop.width() as f64 / crop.height() as f64).ceil()
-                as usize)
-                .min(width);
-            let resized = resize_linear(&crop, scaled_w as u32, height as u32);
-            let mut data = vec![0f32; 3 * height * width];
-            for y in 0..height {
-                for x in 0..scaled_w {
-                    let pixel = resized.get_pixel(x as u32, y as u32);
-                    for c in 0..3 {
-                        data[c * height * width + y * width + x] =
-                            (pixel[2 - c] as f32 / 255.0 - 0.5) / 0.5;
+            let width = self.input_width(&crop);
+            let mut rows = vec![(q, reading_quad)];
+            let mut data = Vec::new();
+            append_crop(&mut data, &crop, height, width);
+            // 同宽短行无需增加补白。单独处理长行，限制大字典输出张量的峰值。
+            if screenshot && width == self.rec_w {
+                while rows.len() < 4 {
+                    let Some(Ok((_, crop, _))) = boxes.peek() else {
+                        break;
+                    };
+                    if self.input_width(crop) != width {
+                        break;
                     }
+                    let Some(next) = boxes.next() else { break };
+                    let (next, crop, reading) = next?;
+                    rows.push((next, reading));
+                    append_crop(&mut data, &crop, height, width);
                 }
             }
-            let tensor = Tensor::from_array(([1, 3, height, width], data))?;
-            let output = self.rec.run(ort::inputs![tensor])?;
-            let (shape, probs) = output[0].try_extract_tensor::<f32>()?;
-            ensure!(
-                shape.len() == 3 && shape[0] == 1 && shape[2] as usize == self.dict.len(),
-                "rec shape {shape:?}, dict {}",
-                self.dict.len()
-            );
-            let (text, score) = ctc_decode(probs, self.dict.len(), &self.dict);
-            if std::env::var_os("PPOCR_TRACE").is_some() {
-                eprintln!("{}", serde_json::json!({"box":q,"text":text,"score":score}));
-            }
-            if !text.is_empty() {
+            let decoded = self.infer(data, width, rows.len())?;
+            for ((q, reading_quad), (text, score)) in rows.into_iter().zip(decoded) {
+                if trace {
+                    eprintln!("{}", serde_json::json!({"box":q,"text":text,"score":score}));
+                }
+                if text.is_empty() {
+                    continue;
+                }
                 let separator = usize::from(!lines.is_empty());
                 let remaining = MAX_TEXT_CHARS.saturating_sub(chars + separator);
                 if remaining == 0 {
@@ -233,15 +264,33 @@ impl Engine {
                         ]
                     }),
                 });
-                if chars >= MAX_TEXT_CHARS {
-                    break;
-                }
+            }
+            if chars + 1 >= MAX_TEXT_CHARS {
+                break;
             }
         }
         Ok(Outcome::Done {
             lines,
             language: "zh-Hans".into(),
         })
+    }
+}
+
+/// 写入一行独立的 NCHW 数据，保持单行推理的长宽比、归一化和补零。
+fn append_crop(data: &mut Vec<f32>, crop: &RgbImage, height: usize, width: usize) {
+    let scaled_w =
+        ((height as f64 * crop.width() as f64 / crop.height() as f64).ceil() as usize).min(width);
+    let resized = resize_linear(crop, scaled_w as u32, height as u32);
+    let base = data.len();
+    data.resize(base + 3 * height * width, 0.);
+    for y in 0..height {
+        for x in 0..scaled_w {
+            let pixel = resized.get_pixel(x as u32, y as u32);
+            for c in 0..3 {
+                data[base + c * height * width + y * width + x] =
+                    (pixel[2 - c] as f32 / 255.0 - 0.5) / 0.5;
+            }
+        }
     }
 }
 
@@ -483,12 +532,53 @@ fn cubic(x: f64) -> f64 {
         0.
     }
 }
+
+/// 检测框已映射为整数像素。小字框若仅相差一行像素，直接裁剪可保留笔画和窄空格。
+fn align_small_row(q: Quad) -> Quad {
+    let [
+        (x, y),
+        (right, top_right),
+        (_, bottom_right),
+        (_, bottom_left),
+    ] = q;
+    let height = bottom_left - y;
+    if (top_right - y).abs() == 1.
+        && (bottom_left - bottom_right).abs() <= 1.
+        && (1.0..=20.0).contains(&height)
+        && right - x > 3. * height
+    {
+        let top = y.min(top_right);
+        let bottom = bottom_right.max(bottom_left);
+        return [(x, top), (right, top), (right, bottom), (x, bottom)];
+    }
+    q
+}
+
 /// 透视裁剪并返回与裁剪阅读方向一致的四角；竖排旋转时同步调整角点顺序。
 fn crop_quad(src: &RgbImage, q: Quad) -> Result<(RgbImage, Quad)> {
     let (q, _) = min_box(&q.map(|(x, y)| Point::new(x as i32, y as i32)));
     let w = dist(q[0], q[1]).max(dist(q[2], q[3])) as u32;
     let h = dist(q[0], q[3]).max(dist(q[1], q[2])) as u32;
     ensure!(w > 0 && h > 0, "empty crop");
+    // 水平整像素行的透视变换是纯平移，直接拷贝像素可跳过逐像素的 16 点插值。
+    let (x, y) = q[0];
+    if q == [
+        (x, y),
+        (x + w as f64, y),
+        (x + w as f64, y + h as f64),
+        (x, y + h as f64),
+    ] && x.fract() == 0.
+        && y.fract() == 0.
+        && x >= 0.
+        && y >= 0.
+        && x + w as f64 <= src.width() as f64
+        && y + h as f64 <= src.height() as f64
+    {
+        return Ok(orient(
+            image::imageops::crop_imm(src, x as u32, y as u32, w, h).to_image(),
+            q,
+        ));
+    }
     let source = q.map(|(x, y)| (x as f32, y as f32));
     let dest = [
         (0., 0.),
@@ -520,12 +610,16 @@ fn crop_quad(src: &RgbImage, q: Quad) -> Result<(RgbImage, Quad)> {
         }
         Rgb(rgb.map(|v| v.round().clamp(0., 255.) as u8))
     });
-    Ok(if h as f64 / w as f64 >= 1.5 {
+    Ok(orient(image, q))
+}
+
+fn orient(image: RgbImage, q: Quad) -> (RgbImage, Quad) {
+    if image.height() as f64 / image.width() as f64 >= 1.5 {
         // 逆时针旋转后，原右上角成为阅读起点，原右下角成为终点。
         (image::imageops::rotate270(&image), [q[1], q[2], q[3], q[0]])
     } else {
         (image, q)
-    })
+    }
 }
 
 /// Greedily decode CTC predictions, collapsing repeated labels across nonblanks.
@@ -535,8 +629,12 @@ fn ctc_decode(probs: &[f32], classes: usize, dict: &[String]) -> (String, f64) {
     let mut sum = 0.;
     let mut n = 0;
     for row in probs.chunks_exact(classes) {
+        // PP-OCRv6 的输出已做 softmax，概率过半的类别一定最大。空白帧尤其常见。
         let mut best = 0;
         for i in 1..row.len() {
+            if row[best] > 0.5 {
+                break;
+            }
             if row[i] > row[best] {
                 best = i;
             }
@@ -566,10 +664,17 @@ pub fn run(model: Models) -> Result<()> {
         )?;
         return Ok(());
     }
+    let interactive = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == protocol::SCREENSHOT_OCR_ARG);
     unsafe {
         use windows_sys::Win32::System::Threading::*;
-        SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-        SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
+        if interactive {
+            SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+        } else {
+            SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+            SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
+        }
     }
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
@@ -608,17 +713,16 @@ pub fn run(model: Models) -> Result<()> {
                 },
             },
             Request::Recognize { job_id, path } => {
-                let outcome =
-                    match &mut engine {
-                        Ok(engine) => engine.recognize(Path::new(&path)).unwrap_or_else(|err| {
-                            Outcome::Failed {
-                                reason: format!("{err:#}"),
-                            }
-                        }),
-                        Err(err) => Outcome::Failed {
+                let outcome = match &mut engine {
+                    Ok(engine) => engine
+                        .recognize(Path::new(&path), job_id == protocol::SCREENSHOT_JOB)
+                        .unwrap_or_else(|err| Outcome::Failed {
                             reason: format!("{err:#}"),
-                        },
-                    };
+                        }),
+                    Err(err) => Outcome::Failed {
+                        reason: format!("{err:#}"),
+                    },
+                };
                 Response::Recognize { job_id, outcome }
             }
         };
@@ -649,6 +753,38 @@ mod tests {
         let p = [0., 1., 0., 0., 1., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.];
         assert_eq!(ctc_decode(&p, 3, &dict).0, "aa中");
     }
+    #[test]
+    fn batch_keeps_each_rows_channels_and_padding_separate() {
+        let mut batch = vec![];
+        for color in [[255, 0, 0], [0, 0, 255]] {
+            append_crop(&mut batch, &RgbImage::from_pixel(1, 1, Rgb(color)), 1, 2);
+        }
+        assert_eq!(batch, [-1., 0., -1., 0., 1., 0., 1., 0., -1., 0., -1., 0.]);
+    }
+
+    #[test]
+    fn only_small_nearly_horizontal_rows_are_aligned() {
+        let row = [(2., 3.), (92., 4.), (92., 17.), (2., 16.)];
+        let rect = [(2., 3.), (92., 3.), (92., 17.), (2., 17.)];
+        assert_eq!(align_small_row(row), rect);
+        for original in [
+            rect,
+            [(2., 3.), (92., 6.), (92., 19.), (2., 16.)],
+            [(2., 3.), (92., 4.), (92., 28.), (2., 27.)],
+            [(2., 3.), (15., 4.), (15., 80.), (2., 79.)],
+        ] {
+            assert_eq!(align_small_row(original), original);
+        }
+    }
+
+    #[test]
+    fn horizontal_crops_copy_exact_pixels() {
+        let source = RgbImage::from_fn(8, 6, |x, y| Rgb([x as u8, y as u8, 0]));
+        let (crop, _) = crop_quad(&source, [(1., 2.), (7., 2.), (7., 5.), (1., 5.)]).unwrap();
+        assert_eq!(crop.dimensions(), (6, 3));
+        assert_eq!(crop.get_pixel(5, 2), source.get_pixel(6, 4));
+    }
+
     #[test]
     fn shape_limits() {
         assert_eq!(det_size(860, 220, 736.0, false, 4000), (2880, 736));

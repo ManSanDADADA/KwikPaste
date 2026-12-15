@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, radians, rems,
 };
 use kwikpaste_core::settings::{Settings, TranslateEngineKind};
-use kwikpaste_core::translate::{self, TranslateAiConfig};
+use kwikpaste_core::translate::{self, HY_MT_MODELS, TOKENHUB_URL, TranslateAiConfig};
 use kwikpaste_ui::{
     Button, DialogSpec, Icon, IconName, Input, KpStyled as _, Select, SelectOption, SelectState,
     TextArea, TextAreaInput, TextInput, form_dialog,
@@ -24,7 +24,10 @@ use super::{CONTROL_WIDTH, Preferences, row_frame, row_label, setting_row};
 use crate::{clipboard::model::translation::language_name, core_host, i18n};
 
 /// AI 接口预设：标识、地址、建议的模型。选了就填好地址和模型，都可以再改。
-const PRESETS: [(&str, &str, &str); 5] = [
+const PRESETS: [(&str, &str, &str); 8] = [
+    ("hyLite", TOKENHUB_URL, HY_MT_MODELS[0]),
+    ("hyPlus", TOKENHUB_URL, HY_MT_MODELS[1]),
+    ("hyPro", TOKENHUB_URL, HY_MT_MODELS[2]),
     ("deepseek", "https://api.deepseek.com", "deepseek-flash"),
     (
         "zhipu",
@@ -107,12 +110,14 @@ fn preset_options() -> Vec<SelectOption> {
         .collect()
 }
 
-/// 地址对得上哪个预设；对不上是「自定义」。
-fn preset_of(base_url: &str) -> &'static str {
+/// 混元三档共用地址，需要同时匹配模型。其他服务保留原来的地址匹配规则。
+fn preset_of(base_url: &str, model: &str) -> &'static str {
     let base_url = base_url.trim().trim_end_matches('/');
     PRESETS
         .iter()
-        .find(|(_, url, _)| *url == base_url)
+        .find(|(_, url, suggested)| {
+            *url == base_url && (base_url != TOKENHUB_URL || *suggested == model.trim())
+        })
         .map_or("custom", |(id, _, _)| id)
 }
 
@@ -170,7 +175,7 @@ impl TranslateControls {
         );
         let preset = SelectState::new(
             preset_options(),
-            Some(preset_of(&saved.base_url)),
+            Some(preset_of(&saved.base_url, &saved.model)),
             window,
             cx,
         );
@@ -209,22 +214,20 @@ impl TranslateControls {
                 }
             }),
             preset.on_change_in(window, cx, |this, value, window, cx| {
-                let chosen = value
-                    .as_deref()
-                    .and_then(|id| PRESETS.iter().find(|(preset, _, _)| *preset == id));
-                if let Some((_, url, model)) = chosen {
-                    this.translate.base_url.set_value(*url, window, cx);
-                    this.translate.model.set_value(*model, window, cx);
-                    this.save_translate_ai(cx);
+                if let Some(value) = value {
+                    this.select_translate_preset(&value, window, cx);
                 }
             }),
             base_url.on_commit(window, cx, |this, _, window, cx| {
+                this.translate.check_endpoint(window, cx);
                 this.save_translate_ai(cx);
-                let preset = preset_of(&this.translate.saved.base_url);
-                this.translate.preset.set_value(preset, window, cx);
+                this.translate.sync_preset(window, cx);
             }),
             api_key.on_commit(window, cx, |this, _, _, cx| this.save_translate_ai(cx)),
-            model.on_commit(window, cx, |this, _, _, cx| this.save_translate_ai(cx)),
+            model.on_commit(window, cx, |this, _, window, cx| {
+                this.save_translate_ai(cx);
+                this.translate.sync_preset(window, cx);
+            }),
             prompt.on_change(cx, |this, _, cx| this.save_translate_ai(cx)),
         ];
         let controls = Self {
@@ -285,12 +288,91 @@ impl TranslateControls {
         self.api_key.set_value(ai.api_key.clone(), window, cx);
         self.model.set_value(ai.model.clone(), window, cx);
         self.prompt.set_value(ai.prompt.clone(), window, cx);
-        self.preset.set_value(preset_of(&ai.base_url), window, cx);
         self.saved = ai;
+        self.sync_preset(window, cx);
+    }
+
+    fn sync_preset(&self, window: &mut Window, cx: &mut App) {
+        self.preset.set_value(
+            preset_of(&self.saved.base_url, &self.saved.model),
+            window,
+            cx,
+        );
+    }
+
+    /// 切换混元档位可复用同一密钥；不能把其他服务的密钥发往腾讯或反过来。
+    fn check_endpoint(&self, window: &mut Window, cx: &mut App) {
+        let tokenhub = |s: &str| s.trim().trim_end_matches('/') == TOKENHUB_URL;
+        if tokenhub(&self.saved.base_url) != tokenhub(&self.base_url.value(cx)) {
+            self.api_key.set_value(String::new(), window, cx);
+        }
     }
 }
 
 impl Preferences {
+    /// 在隔离偏好窗口中走同一个预设回调。测试只使用虚构的输入，不调用任何线上接口。
+    #[cfg(all(debug_assertions, target_os = "windows"))]
+    pub(super) fn test_translation_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let original = self.translate.saved.clone();
+        let mut passed = true;
+        self.settings.extensions.translate.engine = TranslateEngineKind::Ai;
+        self.translate.sync(&self.settings, window, cx);
+        self.select_translate_preset("deepseek", window, cx);
+        for (id, expected, expected_key) in [
+            ("hyLite", HY_MT_MODELS[0], ""),
+            ("hyPlus", HY_MT_MODELS[1], "fixture"),
+            ("hyPro", HY_MT_MODELS[2], "fixture"),
+            ("deepseek", "deepseek-flash", ""),
+        ] {
+            self.translate.api_key.set_value("fixture", window, cx);
+            self.translate.preset.set_value(id, window, cx);
+            self.select_translate_preset(id, window, cx);
+            self.translate.sync_preset(window, cx);
+            passed &= self.translate.preset.selected_value(cx).as_deref() == Some(id)
+                && self.translate.model.value(cx).as_ref() == expected
+                && (self.translate.base_url.value(cx).as_ref() == TOKENHUB_URL)
+                    == (id != "deepseek")
+                && self.translate.api_key.value(cx).as_ref() == expected_key
+                && self.render_translate(cx).len() > 5;
+        }
+        self.translate
+            .base_url
+            .set_value(original.base_url, window, cx);
+        self.translate
+            .api_key
+            .set_value(original.api_key, window, cx);
+        self.translate.model.set_value(original.model, window, cx);
+        self.save_translate_ai(cx);
+        let writing = self.translate.writing.clone();
+        cx.spawn(async move |_, cx| {
+            for _ in 0..100 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                if !writing.get() {
+                    break;
+                }
+            }
+            if !passed || writing.get() {
+                log::error!("translation preset test failed");
+                std::process::exit(1);
+            }
+            eprintln!("translation presets passed");
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// 选择预设只更新用户选中的接口，不改变翻译引擎和自定义提示词。
+    fn select_translate_preset(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, url, model)) = PRESETS.iter().find(|(preset, _, _)| *preset == id) {
+            self.translate.base_url.set_value(*url, window, cx);
+            self.translate.model.set_value(*model, window, cx);
+            self.translate.check_endpoint(window, cx);
+            self.save_translate_ai(cx);
+        }
+    }
+
     /// 把输入框里的内容存成 AI 接口配置；和已存的一样就不写。
     ///
     /// 提示词每敲一个字都会来一次，并行写盘时旧内容可能最后落盘，所以写入排成一个：

@@ -27,12 +27,16 @@ pub fn label(key: Key) -> &'static str {
         Key::SplitTextOnly => "Only text records can be split into words",
         Key::SplitSensitiveRedacted => "Sensitive content is redacted and can't be split",
         Key::TranslateUnavailable => "The translation extension is not enabled",
+        Key::ScreenshotNeedsPpOcr => "Select a PP-OCR model in Extensions → Screenshot",
+        Key::ScreenshotPpOcrFailed => "PP-OCR recognition failed. Retry or change the model in Screenshot settings.",
+        Key::TranslationMisaligned => "The translation did not match the source paragraphs. The original was kept.",
         Key::TranslateNotTranslatable => {
             "This item cannot be translated: only non-sensitive text up to 5,000 characters is supported"
         }
         Key::TranslateNotConfigured => {
             "Fill in the AI endpoint address and model under Preferences → Extensions → Translation first"
         }
+        Key::ScreenshotTranslateTimeout => "Screenshot translation timed out. Retry or switch translation services.",
         Key::TranslateOffline => "Translation is unavailable in offline mode",
         Key::TranslationMissing => "This item has no translation yet",
         Key::PortableStorageFixed => {

@@ -17,6 +17,7 @@ fn installed_json_roundtrip() {
             version: "1.0.0".into(),
             protocol: OCR_PROTOCOL,
             enabled: true,
+            ocr_usage: None,
         },
     )]);
     store.save(entries.clone()).unwrap();
@@ -303,6 +304,11 @@ fn ocr_engine_resolution_keeps_feature_gate_and_falls_back() {
         .install("ocr-tiny", "1.0.0", OCR_PROTOCOL, &source)
         .unwrap();
     assert!(store.resolve_ocr().is_none());
+    assert_eq!(
+        store.resolve_ppocr(OcrTarget::Screenshot).unwrap().0,
+        "ocr-tiny"
+    );
+    store.select_ocr(OcrTarget::History, "ocr-tiny").unwrap();
     let source = staged(&temp, "system", b"system");
     store
         .install("ocr", "1.0.0", OCR_PROTOCOL, &source)
@@ -331,43 +337,89 @@ fn ocr_engine_resolution_keeps_feature_gate_and_falls_back() {
 
 #[cfg(target_os = "windows")]
 #[test]
-fn installing_a_tier_replaces_even_disabled_tiers_but_not_system_ocr() {
+fn models_coexist_and_switch_independently_across_updates() {
+    use OcrTarget::*;
     let temp = tempfile::tempdir().unwrap();
     let store = ExtensionStore::load(temp.path().join("extensions"));
-    let source = staged(&temp, "system", b"system");
-    store
-        .install("ocr", "1.0.0", OCR_PROTOCOL, &source)
-        .unwrap();
+    let install = |id: &str, version: &str| {
+        let source = staged(&temp, "stage", id.as_bytes());
+        store.install(id, version, OCR_PROTOCOL, &source).unwrap();
+    };
+    install("ocr", "1.0.0");
+    assert!(store.resolve_ppocr(Screenshot).is_none());
+    assert!(store.select_ocr(Screenshot, "ocr").is_err());
     for id in OCR_TIERS {
-        let source = staged(&temp, "tier", id.as_bytes());
-        store.install(id, "1.0.0", OCR_PROTOCOL, &source).unwrap();
-        let installed = ExtensionStore::load(store.dir.clone()).list();
-        assert_eq!(installed.len(), 2);
-        assert!(installed.contains_key("ocr"));
-        assert!(installed.contains_key(id));
-        for other in OCR_TIERS.into_iter().filter(|other| *other != id) {
-            assert!(!store.dir.join(other).exists());
-        }
-        assert_eq!(store.resolve_ocr(), store.resolve(id));
-        store.set_enabled(id, false).unwrap();
-        assert_eq!(store.resolve_ocr(), store.resolve("ocr"));
-        let missing = temp.path().join("missing");
-        assert!(store
-            .install("ocr-tiny", "2.0.0", OCR_PROTOCOL, &missing)
-            .is_err());
-        assert_eq!(
-            store.list(),
-            installed
-                .into_iter()
-                .map(|(key, mut value)| {
-                    if key == id {
-                        value.enabled = false;
-                    }
-                    (key, value)
-                })
-                .collect()
-        );
+        install(id, "1.0.0");
     }
-    store.uninstall("ocr-medium").unwrap();
+    assert_eq!(store.list().len(), 4);
     assert_eq!(store.resolve_ocr(), store.resolve("ocr"));
+    store.select_ocr(History, "ocr-small").unwrap();
+    for id in OCR_TIERS {
+        store.select_ocr(Screenshot, id).unwrap();
+        let reloaded = ExtensionStore::load(store.dir.clone());
+        assert_eq!(reloaded.resolve_ppocr(Screenshot).unwrap().0, id);
+        assert_eq!(reloaded.resolve_ocr(), store.resolve("ocr-small"));
+    }
+    install("ocr-tiny", "2.0.0");
+    install("ocr-medium", "2.0.0");
+    assert_eq!(store.resolve_ppocr(Screenshot).unwrap().0, "ocr-medium");
+    store.select_ocr(History, "ocr").unwrap();
+    assert_eq!(store.resolve_ocr(), store.resolve("ocr"));
+    store.set_enabled("ocr-medium", false).unwrap();
+    assert!(store.resolve_ppocr(Screenshot).is_none());
+    store.select_ocr(Screenshot, "ocr-medium").unwrap();
+    store.uninstall("ocr").unwrap();
+    assert_eq!(store.resolve_ppocr(Screenshot).unwrap().0, "ocr-medium");
+    store.uninstall("ocr-medium").unwrap();
+    assert!(store.resolve_ppocr(Screenshot).is_none());
+    assert!(store.select_ocr(Screenshot, "ocr-medium").is_err());
+    store.select_ocr(Screenshot, "ocr-tiny").unwrap();
+    let previous = store.list();
+    assert!(store
+        .install(
+            "ocr-small",
+            "3.0.0",
+            OCR_PROTOCOL,
+            &temp.path().join("missing")
+        )
+        .is_err());
+    assert_eq!(store.list(), previous);
+    fs::remove_file(store.resolve("ocr-tiny").unwrap()).unwrap();
+    assert!(store.resolve_ppocr(Screenshot).is_none());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn legacy_single_tier_is_used_for_both_until_explicitly_changed() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ExtensionStore::load(temp.path().join("extensions"));
+    store
+        .install(
+            "ocr-small",
+            "1.0.0",
+            OCR_PROTOCOL,
+            &staged(&temp, "stage", b"model"),
+        )
+        .unwrap();
+    let mut entries = store.list();
+    entries.get_mut("ocr-small").unwrap().ocr_usage = None;
+    store.save(entries).unwrap();
+    let reloaded = ExtensionStore::load(store.dir.clone());
+    for purpose in [OcrTarget::History, OcrTarget::Screenshot] {
+        assert_eq!(reloaded.resolve_ppocr(purpose).unwrap().0, "ocr-small");
+    }
+    reloaded.set_enabled("ocr-small", false).unwrap();
+    reloaded
+        .select_ocr(OcrTarget::Screenshot, "ocr-small")
+        .unwrap();
+    assert!(reloaded.resolve_ppocr(OcrTarget::History).is_none());
+    reloaded
+        .select_ocr(OcrTarget::History, "ocr-small")
+        .unwrap();
+    reloaded.select_ocr(OcrTarget::History, "ocr").unwrap();
+    assert!(reloaded.resolve_ppocr(OcrTarget::History).is_none());
+    assert_eq!(
+        reloaded.resolve_ppocr(OcrTarget::Screenshot).unwrap().0,
+        "ocr-small"
+    );
 }

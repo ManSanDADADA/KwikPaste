@@ -1,5 +1,5 @@
 //! 免费翻译：谷歌、微软（必应）、火山、腾讯交互翻译的网页接口，都是非官方接口。
-//! 用户指定了哪家就只用哪家；没指定时依次尝试火山、腾讯、微软。谷歌在国内要代理才连得上，不放进默认顺序。
+//! 手动选择只用指定的服务。自动翻译依次尝试火山、腾讯、微软，截图还会短暂避开故障服务。
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -11,54 +11,129 @@ use serde_json::{Value, json};
 use crate::{Failure, Translated, brief, network};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// 截图自动模式的等待上限包含微软的会话初始化，普通翻译和手动指定服务不受影响。
+const ROUTES: [(FreeService, Duration); 3] = [
+    (FreeService::Volc, Duration::from_millis(850)),
+    (FreeService::Transmart, Duration::from_millis(1000)),
+    (FreeService::Microsoft, Duration::from_millis(5500)),
+];
+
+/// 只保留进程内各服务的重试时刻，避免一张长图的每一批都等相同的超时。
+#[derive(Default)]
+pub(crate) struct ScreenshotServices {
+    retry_after: [Option<(Instant, TranslateFailure)>; ROUTES.len()],
+}
+
+impl ScreenshotServices {
+    /// 同时最多向一家发送原文。网络恢复后允许重新探测，限流的服务必须等到冷却结束。
+    fn automatic(
+        &mut self,
+        now: Instant,
+        mut request: impl FnMut(FreeService, Duration) -> Result<Translated, Failure>,
+    ) -> Result<Translated, Failure> {
+        let started = Instant::now();
+        let mut last = None;
+        for (index, (service, timeout)) in ROUTES.into_iter().enumerate() {
+            if self.retry_after[index].is_some_and(|(until, _)| until > now) {
+                continue;
+            }
+            // 首选服务偶发连接中断时先在原服务重试一次，避免立即把同一段发给备用服务。
+            // 只重试连接中断和临时服务器故障，限流和内容错误直接跳过。
+            // 前两家快速返回错误时，把省下的时间留给最后一家的会话初始化。
+            let remaining = Duration::from_millis(6600).saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            let mut result = request(service, timeout.min(remaining));
+            if service == FreeService::Volc
+                && result
+                    .as_ref()
+                    .is_err_and(|err| err.kind == TranslateFailure::Network)
+            {
+                result = request(service, Duration::from_millis(1000));
+            }
+            match result {
+                Ok(done) => {
+                    self.retry_after[index] = None;
+                    return Ok(done);
+                }
+                Err(err) => {
+                    let delay = match err.kind {
+                        TranslateFailure::RateLimited => 60,
+                        TranslateFailure::Network => 20,
+                        // 语言不支持或单次内容错误不影响下一张截图。
+                        _ => 0,
+                    };
+                    self.retry_after[index] = (delay > 0)
+                        .then(|| (Instant::now() + Duration::from_secs(delay), err.kind));
+                    eprintln!("screenshot {service:?} failed: {:?}", err.kind);
+                    last = Some(err);
+                }
+            }
+        }
+        if self.retry_after.iter().all(Option::is_some)
+            && let Some(slot) = self
+                .retry_after
+                .iter_mut()
+                .find(|slot| matches!(slot, Some((_, TranslateFailure::Network))))
+        {
+            *slot = None;
+        }
+        Err(last.unwrap_or_else(|| Failure {
+            kind: TranslateFailure::RateLimited,
+            message: "HTTP 429".to_owned(),
+        }))
+    }
+}
 
 pub fn translate(
     client: &Client,
     service: Option<FreeService>,
     text: &str,
     target: &str,
+    screenshot: Option<&mut ScreenshotServices>,
 ) -> Result<Translated, Failure> {
     match service {
         Some(FreeService::Google) => google(client, text, target),
-        Some(FreeService::Microsoft) => microsoft(client, text, target),
-        Some(FreeService::Volc) => volc(client, text, target),
-        Some(FreeService::Transmart) => transmart(client, text, target),
-        None => auto(client, text, target),
+        Some(FreeService::Microsoft) => microsoft(client, text, target, TIMEOUT),
+        Some(FreeService::Volc) => volc(client, text, target, TIMEOUT),
+        Some(FreeService::Transmart) => transmart(client, text, target, TIMEOUT),
+        None => match screenshot {
+            Some(services) => {
+                services.automatic(Instant::now(), |service, timeout| match service {
+                    FreeService::Volc => volc(client, text, target, timeout),
+                    FreeService::Transmart => transmart(client, text, target, timeout),
+                    FreeService::Microsoft => microsoft(client, text, target, timeout),
+                    FreeService::Google => google(client, text, target),
+                })
+            }
+            None => volc(client, text, target, TIMEOUT)
+                .or_else(|_| transmart(client, text, target, TIMEOUT))
+                .or_else(|_| microsoft(client, text, target, TIMEOUT)),
+        },
     }
 }
 
-/// 依次尝试各家；全部失败时返回最后一家的失败。
-fn auto(client: &Client, text: &str, target: &str) -> Result<Translated, Failure> {
-    volc(client, text, target)
-        .or_else(|failure| {
-            eprintln!("volc failed: {}", failure.message);
-            transmart(client, text, target)
-        })
-        .or_else(|failure| {
-            eprintln!("transmart failed: {}", failure.message);
-            microsoft(client, text, target)
-        })
+/// 只把可重试的服务器错误归为网络故障，尊重服务要求延后重试的响应。
+fn failure_kind(status: u16, retry_after: bool) -> TranslateFailure {
+    match status {
+        429 => TranslateFailure::RateLimited,
+        500 | 502 | 503 | 504 if !retry_after => TranslateFailure::Network,
+        _ => TranslateFailure::Other,
+    }
 }
 
-/// 发 JSON、取响应正文。
-fn post(client: &Client, url: &str, body: &Value) -> Result<String, Failure> {
-    send(client.post(url).json(body))
-}
-
-/// 发请求、取响应正文。429 算限流，其它非 2xx 算其它。
-fn send(request: RequestBuilder) -> Result<String, Failure> {
-    let response = request.timeout(TIMEOUT).send().map_err(network)?;
+/// 发请求并读取正文，错误类型只根据响应头判断，不从译文中推断。
+fn send(request: RequestBuilder, timeout: Duration) -> Result<String, Failure> {
+    let response = request.timeout(timeout).send().map_err(network)?;
     let status = response.status();
+    let retry_after = response
+        .headers()
+        .contains_key(reqwest::header::RETRY_AFTER);
     let text = response.text().map_err(network)?;
-    if status.as_u16() == 429 {
-        return Err(Failure {
-            kind: TranslateFailure::RateLimited,
-            message: brief(&text),
-        });
-    }
     if !status.is_success() {
         return Err(Failure {
-            kind: TranslateFailure::Other,
+            kind: failure_kind(status.as_u16(), retry_after),
             message: format!("HTTP {}: {}", status.as_u16(), brief(&text)),
         });
     }
@@ -82,7 +157,7 @@ fn google(client: &Client, text: &str, target: &str) -> Result<Translated, Failu
         .post("https://clients5.google.com/translate_a/t")
         .query(&[("client", "dict-chrome-ex"), ("sl", "auto"), ("tl", target)])
         .form(&[("q", text)]);
-    parse_google(&send(request)?)
+    parse_google(&send(request, TIMEOUT)?)
 }
 
 /// `sl=auto` 时正文是 `[["译文","原文语种"]]`。
@@ -112,11 +187,17 @@ struct BingSession {
 
 static BING: Mutex<Option<BingSession>> = Mutex::new(None);
 
-fn microsoft(client: &Client, text: &str, target: &str) -> Result<Translated, Failure> {
+fn microsoft(
+    client: &Client,
+    text: &str,
+    target: &str,
+    timeout: Duration,
+) -> Result<Translated, Failure> {
+    let start = Instant::now();
     let mut cached = BING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let session = match cached.take() {
         Some(session) if session.expires > Instant::now() => session,
-        _ => bing_session(client)?,
+        _ => bing_session(client, timeout)?,
     };
     let url = format!(
         "{}/ttranslatev3?isVertical=1&IG={}&IID={}.1",
@@ -129,16 +210,21 @@ fn microsoft(client: &Client, text: &str, target: &str) -> Result<Translated, Fa
         ("token", session.token.as_str()),
         ("key", session.key.as_str()),
     ]);
-    let result = send(request).and_then(|body| parse_bing(&body));
+    let remaining = if timeout == TIMEOUT {
+        TIMEOUT
+    } else {
+        timeout.saturating_sub(start.elapsed())
+    };
+    let result = send(request, remaining).and_then(|body| parse_bing(&body));
     *cached = Some(session);
     result
 }
 
 /// 打开翻译页，取出 `IG`、`data-iid` 和 `params_AbusePreventionHelper = [key,"token",有效毫秒]`。
-fn bing_session(client: &Client) -> Result<BingSession, Failure> {
+fn bing_session(client: &Client, timeout: Duration) -> Result<BingSession, Failure> {
     let response = client
         .get("https://www.bing.com/translator")
-        .timeout(TIMEOUT)
+        .timeout(timeout)
         .send()
         .map_err(network)?;
     let url = response.url();
@@ -198,14 +284,20 @@ fn parse_bing(body: &str) -> Result<Translated, Failure> {
     })
 }
 
-fn volc(client: &Client, text: &str, target: &str) -> Result<Translated, Failure> {
+fn volc(
+    client: &Client,
+    text: &str,
+    target: &str,
+    timeout: Duration,
+) -> Result<Translated, Failure> {
     // 火山的简体中文是 `zh`，其余 10 种与 BCP 47 相同。
     let target = if target == "zh-Hans" { "zh" } else { target };
     let body = json!({"source_language": "", "target_language": target, "text": text});
-    let response = post(
-        client,
-        "https://translate.volcengine.com/crx/translate/v1/",
-        &body,
+    let response = send(
+        client
+            .post("https://translate.volcengine.com/crx/translate/v1/")
+            .json(&body),
+        timeout,
     )?;
     parse_volc(&response)
 }
@@ -226,7 +318,12 @@ fn parse_volc(body: &str) -> Result<Translated, Failure> {
     })
 }
 
-fn transmart(client: &Client, text: &str, target: &str) -> Result<Translated, Failure> {
+fn transmart(
+    client: &Client,
+    text: &str,
+    target: &str,
+    timeout: Duration,
+) -> Result<Translated, Failure> {
     let target = match target {
         "zh-Hans" => "zh",
         "zh-Hant" => "zh-TW",
@@ -242,7 +339,10 @@ fn transmart(client: &Client, text: &str, target: &str) -> Result<Translated, Fa
         "source": {"lang": "auto", "text_list": [text]},
         "target": {"lang": target},
     });
-    let response = post(client, "https://transmart.qq.com/api/imt", &body)?;
+    let response = send(
+        client.post("https://transmart.qq.com/api/imt").json(&body),
+        timeout,
+    )?;
     parse_transmart(&response, target)
 }
 
@@ -289,6 +389,92 @@ mod tests {
     const GOOGLE_OK: &str = r#"[["第一行。它有<b>标签</b>和&符号。\n第二行在这里。","en"]]"#;
     const BING_OK: &str = r#"[{"translations":[{"text":"你好，世界。你好吗？","to":"zh-Hans","transliteration":{"text":"Nǐ hǎo, shìjiè. Nǐ hǎo ma?","script":"Latn"}}],"usedLLM":true,"detectedLanguage":{"language":"en"}}]"#;
     const BING_PAGE: &str = r#"<div id="rich_tta" data-iid="translator.5023"></div><script>_G={IG:"32F82020998242DE9BF6FC21A8534309",EF:{}};var params_AbusePreventionHelper = [1795491146726,"w56pFS3ZY_MJS-RProo6lwPg-KL-2IRN",3600000];</script>"#;
+
+    fn failed(kind: TranslateFailure) -> Failure {
+        Failure {
+            kind,
+            message: "test".into(),
+        }
+    }
+
+    #[test]
+    fn server_failures_are_distinct_from_client_errors_and_throttling() {
+        assert_eq!(failure_kind(429, false), TranslateFailure::RateLimited);
+        assert_eq!(failure_kind(400, false), TranslateFailure::Other);
+        assert_eq!(failure_kind(503, true), TranslateFailure::Other);
+        for code in [500, 502, 503, 504] {
+            assert_eq!(failure_kind(code, false), TranslateFailure::Network);
+        }
+    }
+
+    #[test]
+    fn transient_network_failure_recovers_without_contacting_other_services() {
+        let mut services = ScreenshotServices::default();
+        let mut attempts = vec![];
+        services
+            .automatic(Instant::now(), |provider, timeout| {
+                assert_eq!(provider, FreeService::Volc);
+                attempts.push(timeout.as_millis());
+                if attempts.len() == 1 {
+                    return Err(failed(failure_kind(500, false)));
+                }
+                parse_volc(VOLC_OK)
+            })
+            .unwrap();
+        assert_eq!(attempts, [850, 1000]);
+    }
+
+    #[test]
+    fn screenshots_skip_failed_routes_then_retry_in_order() {
+        use FreeService::*;
+        let mut services = ScreenshotServices::default();
+        let start = Instant::now();
+        let mut calls = Vec::new();
+        for seconds in [0, 2, 25, 65] {
+            let mut timed = Duration::ZERO;
+            services
+                .automatic(start + Duration::from_secs(seconds), |provider, timeout| {
+                    if provider != Microsoft {
+                        timed += timeout;
+                    } else {
+                        assert!(timeout <= Duration::from_millis(5500));
+                    }
+                    calls.push(provider);
+                    match provider {
+                        Volc if seconds == 0 => Err(failed(TranslateFailure::Network)),
+                        Transmart => Err(failed(TranslateFailure::RateLimited)),
+                        _ => parse_volc(VOLC_OK),
+                    }
+                })
+                .unwrap();
+            assert!(timed <= Duration::from_millis(2850));
+        }
+        assert_eq!(
+            calls,
+            [Volc, Volc, Transmart, Microsoft, Microsoft, Volc, Volc]
+        );
+    }
+
+    #[test]
+    fn throttled_services_are_not_probed_during_a_network_outage() {
+        let mut services = ScreenshotServices::default();
+        let start = Instant::now();
+        let _ = services.automatic(start, |provider, _| {
+            Err(failed(if provider == FreeService::Microsoft {
+                TranslateFailure::Network
+            } else {
+                TranslateFailure::RateLimited
+            }))
+        });
+        let mut tried = vec![];
+        let _ = services.automatic(start, |provider, _| {
+            tried.push(provider);
+            Err(failed(TranslateFailure::RateLimited))
+        });
+        assert_eq!(tried, [FreeService::Microsoft]);
+        let result = services.automatic(start, |_, _| panic!("still rate limited"));
+        assert_eq!(result.unwrap_err().kind, TranslateFailure::RateLimited);
+    }
 
     #[test]
     fn parses_google_and_bing_responses() {
@@ -354,6 +540,7 @@ mod tests {
             &Client::new(),
             "The clipboard manager keeps everything you copy.",
             "zh-Hans",
+            TIMEOUT,
         )
         .unwrap();
         assert_eq!(done.source.as_deref(), Some("en"));
@@ -370,7 +557,7 @@ mod tests {
             "Second line.
 Third line.",
         ] {
-            let done = microsoft(&client, text, "zh-Hans").unwrap();
+            let done = microsoft(&client, text, "zh-Hans", TIMEOUT).unwrap();
             assert_eq!(done.source.as_deref(), Some("en"));
             assert!(!done.text.is_empty());
         }

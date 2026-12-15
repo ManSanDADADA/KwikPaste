@@ -12,6 +12,13 @@ pub enum Plan {
 }
 
 pub fn plan(text: &str, first: &str, second: &str, auto: bool) -> Plan {
+    // 截图中手动指定的语言占两个位置。跳过检测与复核，简繁转换也只请求一次。
+    if !auto && first == second {
+        return Plan::Translate {
+            target: first.to_owned(),
+            recheck: false,
+        };
+    }
     let detected = whatlang::detect(text).filter(|info| info.is_reliable());
     match detected {
         Some(info) if same_language(base(info.lang()), first) => {
@@ -95,6 +102,17 @@ mod tests {
             target: target.into(),
             recheck,
         }
+    }
+
+    #[test]
+    fn locked_target_does_not_flip_or_recheck() {
+        for source in [ZH, EN, "OK"] {
+            assert_eq!(
+                plan(source, "zh-Hant", "zh-Hant", false),
+                to("zh-Hant", false)
+            );
+        }
+        assert_eq!(plan(ZH, "zh-Hans", "zh-Hans", true), Plan::Skip);
     }
 
     #[test]

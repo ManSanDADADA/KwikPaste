@@ -202,6 +202,7 @@ pub struct Translation {
     pub id: u64,
     /// 与段落一一对应。
     pub texts: Vec<String>,
+    pub changed: usize,
     pub source: Option<String>,
     pub target: String,
     pub provider: String,
@@ -268,6 +269,8 @@ pub struct Session {
     pub status: Status,
     pub recognition: Stage<Recognition>,
     pub translation: Stage<Translation>,
+    /// 完整回复前的预览不能用于复制、贴图、历史或导出。
+    preview: Preview,
     /// 文字视图的选区：锚点和焦点（整段文字里的字符序号）。
     pub text_selection: Option<(usize, usize)>,
     /// 正在拖选文字。
@@ -280,6 +283,8 @@ pub struct Session {
     pub exporting: bool,
     /// 标注都在选区所在的屏上，选区丢掉时一起清空。
     pub annotations: Annotations,
+    /// 识别快照的打码区域，屏幕物理像素。移动、撤销或删除时连同旧识别结果一起失效。
+    pub masks: Vec<Rect>,
     pub tool: Tool,
     /// 打开时从 [`RememberedTools`] 拷进来，改样式时写回去。
     tools: Remembered,
@@ -292,22 +297,22 @@ pub struct Session {
     closed: bool,
     /// 自测：结果只写日志，不交给主程序。
     pub selftest: bool,
+    pub unavailable_at_start: Option<&'static str>,
+    /// 只在双重门控自测中保留导出帧，用于离线比对。
+    pub test_image: Option<RgbImage>,
 }
 
 impl Session {
     /// 想要的视图不能用（没装识别、翻译）时退回截图视图。
     pub fn new(capture: Capture, view: View, selftest: bool, cx: &App) -> Self {
-        let context = host::context(cx);
-        let view = match view {
-            View::Text if !context.ocr => View::Shot,
-            View::Translate
-                if !context.ocr || context.translate != TranslateAvailability::Ready =>
-            {
-                View::Shot
-            }
-            view => view,
+        let unavailable_at_start = view.unavailable(cx);
+        let view = if unavailable_at_start.is_some() {
+            View::Shot
+        } else {
+            view
         };
         Self {
+            unavailable_at_start,
             monitors: capture.monitors,
             windows: capture.windows,
             view,
@@ -319,12 +324,14 @@ impl Session {
             status: Status::Empty,
             recognition: Stage::Idle,
             translation: Stage::Idle,
+            preview: Preview::default(),
             text_selection: None,
             selecting: false,
             hovered_paragraph: None,
             target: None,
             exporting: false,
             annotations: Annotations::default(),
+            masks: Vec::new(),
             tool: Tool::Select,
             tools: cx
                 .try_global::<RememberedTools>()
@@ -335,6 +342,7 @@ impl Session {
             translations: 0,
             handles: Vec::new(),
             closed: false,
+            test_image: None,
             selftest,
         }
     }
@@ -364,15 +372,42 @@ impl Session {
             self.last = selection;
         }
         if selection != self.selection {
-            self.generation += 1;
-            self.recognition = Stage::Idle;
-            self.translation = Stage::Idle;
-            self.text_selection = None;
-            self.selecting = false;
-            self.hovered_paragraph = None;
+            self.invalidate_text();
         }
         self.selection = selection;
         self.status = Status::Empty;
+    }
+
+    /// 新选区或新的遮挡范围不能复用文字、翻译或尚未返回的任务。
+    fn invalidate_text(&mut self) {
+        self.generation += 1;
+        self.recognition = Stage::Idle;
+        self.translation = Stage::Idle;
+        self.preview.clear();
+        self.text_selection = None;
+        self.selecting = false;
+        self.hovered_paragraph = None;
+    }
+
+    /// 在请求、接收异步结果和交付图片的边界统一核对，覆盖拖动和撤销路径。
+    fn sync_masks(&mut self) {
+        let masks = redactions(&self.annotations, self.last);
+        if self.masks != masks {
+            self.masks = masks;
+            self.invalidate_text();
+        }
+    }
+
+    /// 识别、历史和译图附带的原图只能读取遮挡后的选区。
+    fn safe_crop(&self, selection: Selection) -> Option<RgbImage> {
+        let mut image = self.monitors.get(selection.monitor)?.crop(selection.rect)?;
+        redact(&mut image, selection.rect, &self.masks);
+        Some(image)
+    }
+
+    /// 按住 Shift 只影响预览，导出始终画译文。
+    pub fn show_translation(&self) -> bool {
+        self.view == View::Translate && (self.exporting || !self.shift)
     }
 
     /// 正在框选或拖选区手柄（这时显示放大镜、不显示工具条）。
@@ -445,6 +480,9 @@ impl Session {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.exporting {
+            return;
+        }
         self.cursor = Some(Cursor { monitor, at });
         if self.editing.is_some() {
             self.end_typing(cx);
@@ -694,8 +732,7 @@ impl Session {
     }
 
     /// 光标移动。拖动中窗口捕获了鼠标，光标可能已在别的屏上，坐标仍按起点屏算，选区夹在屏内。
-    /// `over_card` 是光标在原文卡片上（悬停的段落保持不变）。
-    pub fn moved(&mut self, monitor: usize, at: Point, over_card: bool, cx: &mut Context<Self>) {
+    pub fn moved(&mut self, monitor: usize, at: Point, cx: &mut Context<Self>) {
         self.cursor = Some(Cursor { monitor, at });
         match self.drag.clone() {
             // 拖出过 4 像素后就一直是框选，哪怕又拖回起点附近。
@@ -762,26 +799,7 @@ impl Session {
         {
             *focus = caret;
         }
-        if !over_card {
-            self.hovered_paragraph = self.paragraph_at(monitor, at);
-        }
         cx.notify();
-    }
-
-    /// 译文视图下 `at` 所在的段落。
-    fn paragraph_at(&self, monitor: usize, at: Point) -> Option<usize> {
-        if self.view != View::Translate
-            || self.drag.is_some()
-            || self.selection?.monitor != monitor
-            || self.translation.done().is_none()
-        {
-            return None;
-        }
-        self.recognition
-            .done()?
-            .paragraphs
-            .iter()
-            .position(|paragraph| paragraph.area.contains(pixel_center(at)))
     }
 
     pub fn released(&mut self, at: Point, cx: &mut Context<Self>) {
@@ -818,6 +836,9 @@ impl Session {
     /// 右键：正在输入时只结束输入；截图视图里拿着标注工具时先放下工具；否则有选区时取消选区回到
     /// 框选，没有时退出。
     pub fn right_click(&mut self, cx: &mut Context<Self>) {
+        if self.exporting {
+            return;
+        }
         if self.editing.is_some() {
             self.end_typing(cx);
             return;
@@ -839,6 +860,9 @@ impl Session {
     }
 
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
+        if self.exporting && !matches!(key, Key::Escape) {
+            return;
+        }
         let shot = self.view == View::Shot;
         match key {
             Key::Escape => self.close(cx),
@@ -925,6 +949,7 @@ impl Session {
     /// 换视图：识字、翻译、返回截图。识别、翻译结果留着，切回来不用重做。
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         if self.view != view {
+            self.unavailable_at_start = None;
             self.view = view;
             self.hovered_paragraph = None;
             self.run_jobs(cx);
@@ -934,7 +959,11 @@ impl Session {
 
     /// 换目标语言：只重新翻译这一次截图。
     pub fn set_target(&mut self, target: &str, cx: &mut Context<Self>) {
+        if self.exporting || self.closed {
+            return;
+        }
         self.target = Some(target.to_owned());
+        self.preview.clear();
         self.translation = Stage::Idle;
         self.hovered_paragraph = None;
         self.run_jobs(cx);
@@ -969,6 +998,7 @@ impl Session {
 
     /// 按当前视图补上还没做的识别、翻译；截图视图不识别。
     pub fn run_jobs(&mut self, cx: &mut Context<Self>) {
+        self.sync_masks();
         if self.closed || self.drag.is_some() || self.view == View::Shot {
             return;
         }
@@ -990,11 +1020,7 @@ impl Session {
 
     /// 把选区裁成 PNG 交给主程序识别。
     fn recognize(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        let Some(image) = self
-            .monitors
-            .get(selection.monitor)
-            .and_then(|monitor| monitor.crop(selection.rect))
-        else {
+        let Some(image) = self.safe_crop(selection) else {
             self.recognition = Stage::Failed(strings(cx).capture_failed.into());
             return;
         };
@@ -1006,6 +1032,15 @@ impl Session {
                 .background_executor()
                 .spawn(async move { capture::encode_png(&image) })
                 .await;
+            if !this
+                .update(cx, |session, _| {
+                    session.sync_masks();
+                    !session.closed && session.generation == generation
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
             let reply = match encoded {
                 Ok(png) => {
                     cx.update(|cx| {
@@ -1022,7 +1057,8 @@ impl Session {
                 },
             };
             let _ = this.update(cx, |session, cx| {
-                if session.generation == generation {
+                session.sync_masks();
+                if !session.closed && session.generation == generation {
                     session.recognized(reply, started.elapsed(), cx);
                 }
             });
@@ -1037,7 +1073,7 @@ impl Session {
         elapsed: Duration,
         cx: &mut Context<Self>,
     ) {
-        let (lines, engine) = match reply {
+        let (mut lines, engine) = match reply {
             ScreenshotReply::Recognized { lines, engine } => (lines, engine),
             ScreenshotReply::Failed { message } => {
                 log::warn!("recognition failed: {message}");
@@ -1054,6 +1090,7 @@ impl Session {
             return;
         };
         let rect = selection.rect;
+        lines.retain(|line| visible_line(line, rect, &self.masks));
         let placed: Vec<_> = lines
             .iter()
             .map(|line| {
@@ -1112,6 +1149,22 @@ impl Session {
         measured.unwrap_or_else(|| TextLayer::new(lines, |_| Vec::new()))
     }
 
+    /// 绘制缓存键包含已返回的段落数。预览可见时，导出动作仍由完整结果控制。
+    pub fn display_translation(&self) -> Option<((u64, usize), &[String])> {
+        match &self.translation {
+            Stage::Done(done) => Some(((done.id, 0), &done.texts)),
+            Stage::Running | Stage::Failed(_) if self.preview.completed > 0 => Some((
+                (self.translations, self.preview.completed),
+                &self.preview.texts,
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn translated_count(&self) -> usize {
+        self.preview.completed
+    }
+
     /// 段落交给主程序翻译；目标语言为空时主程序按翻译设置的方向。
     fn translate(&mut self, cx: &mut Context<Self>) {
         let Some(recognition) = self.recognition.done() else {
@@ -1127,19 +1180,40 @@ impl Session {
         self.translations += 1;
         let (generation, id) = (self.generation, self.translations);
         let started = Instant::now();
-        let reply = host::request(
-            Vec::new(),
-            |job_id| ScreenshotEvent::Translate {
-                job_id,
-                paragraphs,
-                target,
+        let weak = cx.weak_entity();
+        let total = paragraphs.len();
+        self.preview.clear();
+        let reply = host::translate(
+            paragraphs,
+            target,
+            move |offset, texts, cx| {
+                let _ = weak.update(cx, |session, cx| {
+                    session.sync_masks();
+                    let first = session.preview.completed == 0;
+                    if !session.closed
+                        && session.generation == generation
+                        && session.translations == id
+                        && matches!(session.translation, Stage::Running)
+                        && session.preview.append(total, offset, texts)
+                    {
+                        if first {
+                            log::info!(
+                                "first translated paragraphs ready in {} ms",
+                                started.elapsed().as_millis()
+                            );
+                        }
+                        cx.notify();
+                    }
+                });
             },
             cx,
         );
         cx.spawn(async move |this, cx| {
             let reply = reply.await;
             let _ = this.update(cx, |session, cx| {
-                if session.generation == generation && session.translations == id {
+                session.sync_masks();
+                if !session.closed && session.generation == generation && session.translations == id
+                {
                     session.translated(reply, started.elapsed(), cx);
                 }
             });
@@ -1154,21 +1228,45 @@ impl Session {
         elapsed: Duration,
         cx: &mut Context<Self>,
     ) {
+        // 网络失败时仍展示已命中的本地术语，复制与导出只允许使用完整回复。
+        if !matches!(reply, ScreenshotReply::Failed { .. }) {
+            self.preview.clear();
+        }
         self.translation = match reply {
             ScreenshotReply::Translated {
-                texts,
+                mut texts,
                 source,
                 target,
                 provider,
             } => {
+                let Some(recognition) = self.recognition.done() else {
+                    return;
+                };
+                if texts.len() != recognition.paragraphs.len() {
+                    self.translation = Stage::Failed(strings(cx).misaligned.into());
+                    cx.notify();
+                    return;
+                }
+                let mut changed = 0;
+                for (text, p) in texts.iter_mut().zip(&recognition.paragraphs) {
+                    if text.trim().is_empty() {
+                        text.clone_from(&p.text);
+                    } else if text.trim() != p.text {
+                        changed += 1;
+                    }
+                }
                 log::info!(
                     "translated {} paragraphs ({provider}) in {} ms",
                     texts.len(),
                     elapsed.as_millis()
                 );
-                self.translations += 1;
+                // 正常回包沿用预览的任务编号，直接注入的自测结果另分配编号。
+                if !matches!(self.translation, Stage::Running) {
+                    self.translations += 1;
+                }
                 Stage::Done(Translation {
                     id: self.translations,
+                    changed,
                     texts,
                     source,
                     target,
@@ -1261,7 +1359,11 @@ impl Session {
 
     /// 执行工具条操作，先结束输入（写好的字要进导出的图）。
     pub fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.exporting || self.closed {
+            return;
+        }
         self.end_typing(cx);
+        self.sync_masks();
         if !self.enabled(action, cx) {
             return;
         }
@@ -1338,7 +1440,8 @@ impl Session {
         let started = Instant::now();
         // 这时可能正在这个窗口的事件回调里，窗口借不出来。
         cx.defer(move |cx| {
-            let scheduled = handle.update(cx, |_, window, _| {
+            let scheduled = handle.update(cx, |_, window, cx| {
+                kwikpaste_ui::hide_tooltip(window, cx);
                 // 帧回调在画之前调用：第一个回调这一帧画的是导出状态，第二个回调时它已画好。
                 window.on_next_frame(move |window, _| {
                     window.on_next_frame(move |window, cx| {
@@ -1402,23 +1505,31 @@ impl Session {
         if self.closed {
             return;
         }
+        self.sync_masks();
         let store = !self.selftest && host::context(cx).store_history;
         let text = match action {
             Some(Action::CopyText) => self.all_text(),
             Some(Action::CopyTranslation) => self.translated_text(),
             _ => None,
         };
-        let (annotated, translated) = match rendered {
+        let (annotated, mut translated) = match rendered {
             Some(Rendered::Annotated(image)) => (Some(image), None),
             Some(Rendered::Translated(image)) => (None, Some(image)),
             None => (None, None),
         };
+        // GPU 缩放取整的半像素边缘也必须彻底遮住。
+        if let (Some(image), Some(selection)) = (&mut translated, self.last) {
+            redact(image, selection.rect, &self.masks);
+        }
+        if self.selftest {
+            self.test_image = translated.take();
+        }
         let needs_original = matches!(action, Some(Action::Copy | Action::Save | Action::Pin));
         let original = annotated.or_else(|| {
             (needs_original || store)
                 .then_some(self.last)
                 .flatten()
-                .and_then(|selection| self.monitors.get(selection.monitor)?.crop(selection.rect))
+                .and_then(|selection| self.safe_crop(selection))
         });
         if needs_original && original.is_none() {
             self.status = Status::Failed(strings(cx).capture_failed.into());
@@ -1511,6 +1622,115 @@ impl Session {
             super::closed(cx);
         });
     }
+}
+
+/// 本地术语可散布在整张图上，空字符串表示该段仍在翻译，排版保留原像素。
+/// 在线批次依旧按连续区间追加，缺帧或越界时等待完整回复。
+#[derive(Default)]
+struct Preview {
+    texts: Vec<String>,
+    completed: usize,
+    next: usize,
+}
+
+impl Preview {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn append(&mut self, total: usize, offset: usize, texts: Vec<String>) -> bool {
+        if offset != self.next || texts.is_empty() || texts.len() > total.saturating_sub(offset) {
+            return false;
+        }
+        if texts.len() == total {
+            let completed = texts.iter().filter(|t| !t.is_empty()).count();
+            if !self.texts.is_empty() || completed == 0 || completed == total {
+                return false;
+            }
+            self.completed = completed;
+            self.texts = texts;
+            return true;
+        }
+        let end = offset + texts.len();
+        if end >= total {
+            return false;
+        }
+        if self.texts.is_empty() {
+            self.texts.resize_with(total, String::new);
+        }
+        let Some(slots) = self.texts.get_mut(offset..end) else {
+            return false;
+        };
+        if slots
+            .iter()
+            .zip(&texts)
+            .any(|(slot, text)| !slot.is_empty() && slot != text)
+        {
+            return false;
+        }
+        let before = self.completed;
+        for (slot, text) in slots.iter_mut().zip(texts) {
+            if slot.is_empty() && !text.is_empty() {
+                *slot = text;
+                self.completed += 1;
+            }
+        }
+        self.next = end;
+        self.completed > before
+    }
+}
+
+/// 只保留落在当前选区的马赛克、模糊区域，用实色覆盖，避免弱模糊仍可识读。
+fn redactions(annotations: &Annotations, selection: Option<Selection>) -> Vec<Rect> {
+    annotations
+        .items()
+        .iter()
+        .filter_map(|a| match a.shape {
+            Shape::Filter { rect, .. } => rect.intersect(selection?.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 图片坐标相对选区，遮挡坐标相对整屏。
+fn redact(image: &mut RgbImage, selection: Rect, masks: &[Rect]) {
+    let [_, r, g, b] = Color::Black.rgb().to_be_bytes();
+    let sx = image.width() as f64 / f64::from(selection.width().max(1));
+    let sy = image.height() as f64 / f64::from(selection.height().max(1));
+    for mask in masks.iter().filter_map(|m| m.intersect(selection)) {
+        let left = (f64::from(mask.left - selection.left) * sx).floor() as u32;
+        let right = (f64::from(mask.right - selection.left) * sx).ceil() as u32;
+        let top = (f64::from(mask.top - selection.top) * sy).floor() as u32;
+        let bottom = (f64::from(mask.bottom - selection.top) * sy).ceil() as u32;
+        for y in top..bottom {
+            for x in left..right {
+                if let Some(pixel) = image.get_pixel_mut_checked(x, y) {
+                    *pixel = image::Rgb([r, g, b]);
+                }
+            }
+        }
+    }
+}
+
+/// 丢弃非法行框和跨过遮挡的行，避免识别引擎把遮挡两边拼成一个敏感字段。
+fn visible_line(line: &TextLine, rect: Rect, masks: &[Rect]) -> bool {
+    if line.text.trim().is_empty() || !line.quad.iter().flatten().all(|p| (0.0..=1.0).contains(p)) {
+        return false;
+    }
+    let area = Area::around(&line.quad.map(|[x, y]| {
+        (
+            rect.left as f32 + x * rect.width() as f32,
+            rect.top as f32 + y * rect.height() as f32,
+        )
+    }));
+    area.width() > 0.
+        && area.height() > 0.
+        && masks.iter().all(|mask| {
+            area.left >= mask.right as f32
+                || area.right <= mask.left as f32
+                || area.top >= mask.bottom as f32
+                || area.bottom <= mask.top as f32
+        })
 }
 
 /// 有选区的屏上按下时按顺序判断：选区手柄（优先于画图）→ 选中标注的抓点 → 标注
@@ -1706,6 +1926,75 @@ fn png_path(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_contiguous_partial_replies_are_visible() {
+        let mut preview = Preview::default();
+        assert!(!preview.append(4, 2, vec!["丙".into()]));
+        assert!(preview.append(4, 0, vec!["甲".into(), "乙".into()]));
+        assert!(!preview.append(4, 0, vec!["甲".into()]));
+        assert!(!preview.append(4, 2, vec!["丙".into(), "丁".into()]));
+        assert!(preview.append(4, 2, vec!["丙".into()]));
+        assert_eq!(preview.texts, ["甲", "乙", "丙", ""]);
+        assert_eq!(preview.completed, 3);
+    }
+
+    #[test]
+    fn scattered_terms_leave_gaps_and_never_overwrite_confirmed_rows() {
+        let mut preview = Preview::default();
+        assert!(!preview.append(3, 0, vec![String::new(); 3]));
+        assert!(!preview.append(3, 0, vec!["错".into(); 3]));
+        assert!(preview.append(3, 0, vec![String::new(), "操作".into(), String::new()]));
+        assert_eq!(preview.completed, 1);
+        assert!(!preview.append(3, 0, vec!["设置".into(), "错".into()]));
+        assert!(preview.append(3, 0, vec!["设置".into(), "操作".into()]));
+        assert_eq!(preview.completed, 2);
+        assert_eq!(preview.texts, ["设置", "操作", ""]);
+        preview.clear();
+        assert!(preview.texts.is_empty());
+        assert_eq!(preview.completed, 0);
+    }
+
+    #[test]
+    fn filters_are_solid_for_ocr_history_and_scaled_export() {
+        let mut annotations = Annotations::default();
+        let rect = Rect {
+            left: 90,
+            top: 80,
+            right: 300,
+            bottom: 250,
+        };
+        let selection = Some(Selection {
+            monitor: 0,
+            rect: SELECTION,
+        });
+        for filter in [model::Filter::Mosaic, model::Filter::Blur] {
+            annotations.begin();
+            annotations.add(
+                Shape::Filter { rect, filter },
+                model::Style {
+                    color: Color::Black,
+                    level: Level::Small,
+                },
+            );
+            annotations.end();
+            let masks = redactions(&annotations, selection);
+            let line = |x| TextLine {
+                text: "hidden".into(),
+                quad: [[x, 0.], [x + 0.2, 0.], [x + 0.2, 0.3], [x, 0.3]],
+            };
+            assert!(!visible_line(&line(0.4), SELECTION, &masks));
+            assert!(visible_line(&line(0.6), SELECTION, &masks));
+            for (w, h) in [(400, 300), (600, 450)] {
+                let mut img = RgbImage::from_pixel(w, h, image::Rgb([255; 3]));
+                redact(&mut img, SELECTION, &masks);
+                assert_ne!(img.get_pixel(w / 2 - 1, h / 2 - 1).0, [255; 3]);
+                assert_eq!(img.get_pixel(w / 2, h / 2).0, [255; 3]);
+            }
+            assert!(annotations.undo());
+            assert!(redactions(&annotations, selection).is_empty());
+        }
+    }
 
     #[test]
     fn each_hotkey_opens_its_view() {

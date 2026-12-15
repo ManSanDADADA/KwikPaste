@@ -1,8 +1,10 @@
-//! 事件驱动的 OCR 调度：闲置时不保留线程、连接、管道、图片或文本缓冲。
+//! 事件驱动的历史 OCR 调度。截图单独保留短暂的热进程和最近一份识别结果。
 mod client;
 mod db;
+mod screenshot;
 pub use kwikpaste_ext_protocol as protocol;
 pub use protocol::{OcrSupport, TextLine as ImageTextLine};
+pub(crate) use screenshot::recognize_file;
 #[cfg(test)]
 mod tests;
 
@@ -95,6 +97,8 @@ struct State {
     suspended: usize,
     stopped: bool,
     child: Option<client::ChildHandle>,
+    screenshot: Option<screenshot::Recent>,
+    active_shot: Option<client::ChildHandle>,
 }
 
 #[derive(Default)]
@@ -242,21 +246,29 @@ impl Scheduler {
         {
             task.abort();
         }
-        let child = {
+        let (child, active, idle) = {
             let mut state = self.state();
             state.generation = state.generation.wrapping_add(1);
-            state.child.clone()
+            (
+                state.child.clone(),
+                state.active_shot.take(),
+                state.screenshot.take(),
+            )
         };
-        if let Some(child) = child {
+        for child in [child, active].into_iter().flatten() {
             client::kill(&child);
         }
+        drop(idle);
     }
 
     /// 换库/删行前暂停并等待专用连接真正关闭，RAII 在成功和失败路径都恢复调度。
     pub(crate) async fn suspend(&self) -> Suspension {
         let inactive = {
             let state = self.state();
-            !state.running && state.child.is_none()
+            !state.running
+                && state.child.is_none()
+                && state.active_shot.is_none()
+                && state.screenshot.is_none()
         };
         if inactive
             && self
@@ -282,6 +294,7 @@ impl Scheduler {
     pub(crate) async fn shutdown(&self) {
         self.state().stopped = true;
         let _guard = self.suspend().await;
+        let _pending = self.probe_lock.lock().await;
     }
 }
 
@@ -490,49 +503,6 @@ async fn write_if_current(
     }
     db::save(connection, id, hash, outcome).await?;
     Ok(true)
-}
-
-/// 识别一张任意路径的图片，不写库。持有探测锁和暂停期，与扩展安装、后台会话互斥。
-/// 返回识别行和所用引擎的扩展 id。
-pub(crate) async fn recognize_file(
-    core: &Arc<CoreInner>,
-    path: &std::path::Path,
-) -> anyhow::Result<(Vec<protocol::TextLine>, String)> {
-    let _serial = core.ocr.probe_lock.lock().await;
-    let _pause = core.ocr.suspend().await;
-    let (engine, exe) = core
-        .extensions
-        .resolve_ocr_engine()
-        .ok_or_else(|| anyhow::anyhow!("OCR extension is not enabled"))?;
-    let path = path.to_string_lossy().into_owned();
-    let lines = tokio::task::spawn_blocking(move || {
-        let mut client = client::Client::start(&exe)?;
-        let result = (|| {
-            if !matches!(client.request(&Request::Probe)?, Response::Probe { .. }) {
-                anyhow::bail!("unexpected OCR probe response");
-            }
-            let job_id = "screenshot".to_owned();
-            match client.request(&Request::Recognize {
-                job_id: job_id.clone(),
-                path,
-            })? {
-                Response::Recognize {
-                    job_id: id,
-                    outcome,
-                } if id == job_id => match outcome {
-                    Outcome::Done { lines, .. } => Ok(lines),
-                    Outcome::Skipped { reason } | Outcome::Failed { reason } => {
-                        anyhow::bail!("{reason}")
-                    }
-                },
-                other => anyhow::bail!("unexpected OCR response: {other:?}"),
-            }
-        })();
-        client::kill(&client.child);
-        result
-    })
-    .await??;
-    Ok((lines, engine.to_owned()))
 }
 
 /// 把已识别的行写成这条图片记录的识别结果，调度器不会再选它。

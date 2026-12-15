@@ -20,10 +20,10 @@ use gpui::{
 use kwikpaste_ui::theme::{self, TextSize, radius, space};
 use kwikpaste_ui::{
     Button, Icon, IconName, KpStyled as _, MenuItem, MenuTrigger, TextArea, TooltipExt as _,
-    wrap_rows,
 };
 
 use super::session::{Action, Drag, Press, Restyle, Session, Stage, Status, View};
+use super::typeset::{Patch, lay_out};
 use crate::annotate::model::{self, Color, Filter, Grip, Level, Shape};
 use crate::annotate::paint::{self, TEXT_LINE_HEIGHT, ui_font};
 use crate::annotate::pixels;
@@ -31,7 +31,6 @@ use crate::annotate::tools::{Tool, Variant};
 use crate::capture::Monitor;
 use crate::geometry::{self, Handle, Point, Rect};
 use crate::keys::{Key, arrow_step};
-use crate::layout::{self, Colors};
 use crate::paragraphs::Paragraph;
 use crate::strings::{
     LANGUAGES, PIN, RECOGNIZE, REDO, SAVE, TRANSLATE, UNDO, language_name, strings,
@@ -53,17 +52,31 @@ const GAP: f32 = 8.;
 const MEASURE_FONT_SIZE: f32 = 16.;
 const CARD_WIDTH: f32 = 280.;
 
-/// 盖在一段原文上的译文（逻辑像素）。
-struct Patch {
-    bounds: Bounds<Pixels>,
-    colors: Colors,
-    font_size: f32,
-    /// 按框宽折好、用换行连起来的译文。
-    text: SharedString,
-}
-
 /// 马赛克、模糊结果图的缓存键：标注 id、区域、马赛克还是模糊、强度。
 type FilterKey = (u64, Rect, Filter, Level);
+
+struct CachedLayout {
+    key: (u64, usize),
+    scale: f32,
+    texts: Vec<String>,
+    patches: Rc<Vec<Patch>>,
+}
+
+impl CachedLayout {
+    /// 预览可能乱序抵达，最终校验也可能撤回预览。只复用同次翻译中首个改动之前的段落。
+    fn prefix(&self, id: u64, scale: f32, texts: &[String]) -> &[Patch] {
+        if self.key.0 != id || self.scale != scale {
+            return &[];
+        }
+        let keep = self
+            .texts
+            .iter()
+            .zip(texts)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.patches.get(..keep).unwrap_or_default()
+    }
+}
 
 pub struct OverlayView {
     session: Entity<Session>,
@@ -74,7 +87,7 @@ pub struct OverlayView {
     /// 原文卡片上一帧的位置和大小：定位用，光标在它上面时悬停的段落不变。
     card: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 排好的译文，按翻译的 id 缓存。
-    patches: Option<(u64, Vec<Patch>)>,
+    patches: Option<CachedLayout>,
     /// 马赛克、模糊的结果图和它盖住的范围（区域在屏内的部分）。
     filters: Vec<(FilterKey, (Rect, Arc<RenderImage>))>,
     /// 上次看到会话时正在输入文字。
@@ -192,7 +205,7 @@ impl OverlayView {
 }
 
 /// 这块屏的截图像素 / 窗口的逻辑像素。
-fn scale(screen: &Monitor, window: &Window) -> f32 {
+pub(super) fn scale(screen: &Monitor, window: &Window) -> f32 {
     screen.width as f32 / f32::from(window.viewport_size().width).max(1.)
 }
 
@@ -275,31 +288,53 @@ impl Render for OverlayView {
         let text_marks = selection
             .and(session.text_layer())
             .map(|layer| text_marks(layer, session.text_selection, k, cx));
-        let translation = settled
-            .filter(|_| session.view == View::Translate && !session.shift)
-            .and(session.recognition.done().zip(session.translation.done()));
+        let translation = settled.filter(|_| session.show_translation()).and(
+            session
+                .recognition
+                .done()
+                .zip(session.display_translation()),
+        );
         let patches = match translation {
-            Some((recognition, translation)) => {
-                if self.patches.as_ref().map(|(id, _)| *id) != Some(translation.id)
+            Some((recognition, (key, texts))) => {
+                if self
+                    .patches
+                    .as_ref()
+                    .map(|layout| (layout.key, layout.scale))
+                    != Some((key, k))
                     && let Some(rect) = selection
                 {
                     let started = Instant::now();
+                    let prefix = self
+                        .patches
+                        .as_ref()
+                        .map_or(&[][..], |layout| layout.prefix(key.0, k, texts));
                     let patches = lay_out(
                         &recognition.paragraphs,
-                        &translation.texts,
+                        texts,
+                        prefix,
                         screen,
                         rect,
-                        k,
-                        cx,
+                        &session.masks,
+                        (window, cx),
                     );
                     log::info!(
-                        "laid out {} paragraphs in {} ms",
+                        "laid out {} paragraphs ({} reused) in {} ms",
                         patches.len(),
+                        prefix.len(),
                         started.elapsed().as_millis()
                     );
-                    self.patches = Some((translation.id, patches));
+                    self.patches = Some(CachedLayout {
+                        key,
+                        scale: k,
+                        texts: if key.1 > 0 {
+                            texts.to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        patches: Rc::new(patches),
+                    });
                 }
-                self.patches.as_ref().map(|(_, patches)| patches)
+                self.patches.as_ref().map(|layout| &layout.patches)
             }
             None => None,
         };
@@ -309,12 +344,21 @@ impl Render for OverlayView {
             .and_then(|index| Some((index, patches?.get(index)?)));
         let card = hovered_patch.and_then(|(index, patch)| {
             let paragraph = session.recognition.done()?.paragraphs.get(index)?;
-            Some(self.card(index, paragraph, patch.bounds, viewport, cx))
+            let translation = session.translation.done()?.texts.get(index)?;
+            Some(self.card(index, paragraph, translation, patch.bounds, viewport, cx))
         });
         if card.is_none() {
             self.card.set(None);
         }
-        let patches = patches.map(|patches| patches.iter().map(patch_element).collect::<Vec<_>>());
+        let hit_patches = patches
+            .filter(|_| session.translation.done().is_some())
+            .cloned();
+        let patches = patches.map(|patches| {
+            patches
+                .iter()
+                .filter_map(Patch::element)
+                .collect::<Vec<_>>()
+        });
         let patch_outline = hovered_patch.map(|(_, patch)| {
             outline(
                 patch.bounds.dilate(px(2.)),
@@ -371,6 +415,7 @@ impl Render for OverlayView {
             move |_, _, window, _| {
                 let session = session_entity.clone();
                 let card = card_bounds.clone();
+                let hit_patches = hit_patches.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {
                         let at = to_pixels(event.position);
@@ -378,7 +423,15 @@ impl Render for OverlayView {
                             .get()
                             .is_some_and(|card| card.dilate(px(GAP)).contains(&event.position));
                         session.update(cx, |session, cx| {
-                            session.moved(monitor, at, over_card, cx);
+                            if !over_card {
+                                session.hovered_paragraph =
+                                    hit_patches.as_ref().and_then(|patches| {
+                                        patches.iter().position(|patch| {
+                                            patch.bounds.contains(&event.position)
+                                        })
+                                    });
+                            }
+                            session.moved(monitor, at, cx);
                         });
                     }
                 });
@@ -449,6 +502,22 @@ impl Render for OverlayView {
             .children(text_input)
             .children(text_marks)
             .children(patches.into_iter().flatten())
+            .children(
+                session
+                    .masks
+                    .iter()
+                    .filter(|_| !shot && selection.is_some())
+                    .map(|rect| {
+                        let bounds = logical(*rect, k);
+                        div()
+                            .absolute()
+                            .left(bounds.left())
+                            .top(bounds.top())
+                            .w(bounds.size.width)
+                            .h(bounds.size.height)
+                            .bg(paint::color(Color::Black))
+                    }),
+            )
             .children(mask(hole, viewport, cx))
             .when(chrome, |overlay| {
                 overlay
@@ -459,7 +528,13 @@ impl Render for OverlayView {
                     .children(selected_marks.into_iter().flatten())
                     .children(handles.into_iter().flatten())
                     .children(chip)
-                    .children(hint_here.then(|| hint_bar(hints, cx)))
+                    .children(hint_here.then(|| {
+                        if let Some(message) = session.unavailable_at_start {
+                            hint_bar(&[("", message)], cx)
+                        } else {
+                            hint_bar(hints, cx)
+                        }
+                    }))
                     .children(magnifier)
                     .children(toolbar)
                     .children(style_bar)
@@ -905,12 +980,33 @@ impl OverlayView {
                     Some(done),
                     false,
                 ),
-                Stage::Done(_) => match &session.translation {
+                Stage::Done(recognition) => match &session.translation {
+                    Stage::Running if session.translated_count() > 0 => (
+                        (strings.progress)(
+                            session.translated_count(),
+                            recognition.paragraphs.len(),
+                        )
+                        .into(),
+                        None,
+                        false,
+                    ),
                     Stage::Idle | Stage::Running => (strings.translating.into(), None, false),
                     Stage::Failed(message) => (message.clone(), Some(failed), true),
+                    Stage::Done(translation) if translation.changed == 0 => {
+                        (strings.unchanged.into(), Some(done), false)
+                    }
+                    Stage::Done(translation)
+                        if self.patches.as_ref().is_some_and(|layout| {
+                            layout.key == (translation.id, 0)
+                                && layout.patches.iter().any(|item| item.overflow)
+                        }) =>
+                    {
+                        (strings.overflow.into(), Some(done), false)
+                    }
                     Stage::Done(translation) => (
                         (strings.translated)(
-                            translation.texts.len(),
+                            translation.changed,
+                            translation.texts.len() - translation.changed,
                             strings.provider(&translation.provider),
                             translation.elapsed.as_millis(),
                         )
@@ -968,6 +1064,7 @@ impl OverlayView {
         &self,
         index: usize,
         paragraph: &Paragraph,
+        translation: &str,
         patch: Bounds<Pixels>,
         viewport: gpui::Size<Pixels>,
         cx: &App,
@@ -977,12 +1074,17 @@ impl OverlayView {
         let measured = self.card.get().map(|card| card.size);
         let size = measured.unwrap_or(size(px(CARD_WIDTH), px(0.)));
         let gap = px(GAP);
-        let left = if patch.right() + gap + size.width <= viewport.width {
-            patch.right() + gap
+        let (left, top) = if patch.right() + gap + size.width <= viewport.width {
+            (patch.right() + gap, patch.top())
+        } else if patch.left() >= size.width + gap {
+            (patch.left() - size.width - gap, patch.top())
+        } else if patch.bottom() + gap + size.height <= viewport.height {
+            (patch.left(), patch.bottom() + gap)
         } else {
-            (patch.left() - gap - size.width).max(px(0.))
+            (patch.left(), patch.top() - size.height - gap)
         };
-        let top = patch.top().min(viewport.height - size.height).max(px(0.));
+        let left = left.min(viewport.width - size.width).max(px(0.));
+        let top = top.min(viewport.height - size.height).max(px(0.));
 
         let copy = |id: &'static str, label: &'static str, original: bool| {
             let session = self.session.clone();
@@ -1008,7 +1110,7 @@ impl OverlayView {
             .child(
                 div()
                     .id("card")
-                    .w(px(CARD_WIDTH))
+                    .w(px(CARD_WIDTH).min(viewport.width))
                     .flex()
                     .flex_col()
                     .gap(space(1.))
@@ -1020,17 +1122,31 @@ impl OverlayView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .kp_text(TextSize::Xs)
-                            .text_color(tokens.text.muted)
-                            .child(strings.original),
-                    )
-                    .child(
-                        div()
+                            .id(("paragraph-body", index))
+                            .max_h(viewport.height * 0.5)
+                            .overflow_y_scroll()
                             .kp_text(TextSize::Sm)
                             .text_color(tokens.text.primary)
-                            .line_clamp(8)
-                            .text_ellipsis()
-                            .child(paragraph.text.clone()),
+                            .child(
+                                div()
+                                    .kp_text(TextSize::Xs)
+                                    .text_color(tokens.text.muted)
+                                    .child(strings.original),
+                            )
+                            .child(div().child(paragraph.text.clone()))
+                            .when(
+                                !translation.is_empty() && translation != paragraph.text,
+                                |body| {
+                                    body.child(
+                                        div()
+                                            .pt(space(2.))
+                                            .kp_text(TextSize::Xs)
+                                            .text_color(tokens.text.muted)
+                                            .child(strings.translation),
+                                    )
+                                    .child(div().child(translation.to_owned()))
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -1059,76 +1175,6 @@ pub fn measure(text: &str, window: &Window) -> Vec<f32> {
         .map(|(index, _)| layout.x_for_index(index).as_f32())
         .chain(std::iter::once(layout.width.as_f32()))
         .collect()
-}
-
-/// 每段译文：取色、按框宽折行、缩字号（逻辑像素）。`image` 是选区。
-fn lay_out(
-    paragraphs: &[Paragraph],
-    texts: &[String],
-    screen: &Monitor,
-    image: Rect,
-    k: f32,
-    cx: &App,
-) -> Vec<Patch> {
-    paragraphs
-        .iter()
-        .enumerate()
-        .map(|(index, paragraph)| {
-            let text = texts.get(index).map_or("", |text| text.trim());
-            let area = Rect {
-                left: paragraph.area.left.floor() as i32,
-                top: paragraph.area.top.floor() as i32,
-                right: paragraph.area.right.ceil() as i32,
-                bottom: paragraph.area.bottom.ceil() as i32,
-            };
-            let colors = layout::sample(area, image, |at| screen.rgb(at));
-            let bounds = logical(area, k);
-            let width = bounds.size.width;
-            let fit = layout::fit(
-                f32::from(bounds.size.height),
-                layout::START_RATIO * paragraph.line_height / k,
-                |font_size| wrap_rows(text, width, px(font_size), cx).len(),
-            );
-            let rows = wrap_rows(text, width, px(fit.font_size), cx);
-            let text = rows
-                .into_iter()
-                .filter_map(|row| text.get(row))
-                .collect::<Vec<_>>()
-                .join("\n");
-            Patch {
-                bounds: Bounds::new(bounds.origin, size(width, px(fit.height))),
-                colors,
-                font_size: fit.font_size,
-                text: text.into(),
-            }
-        })
-        .collect()
-}
-
-/// 截图像素的颜色（取自截图，不是界面配色）。
-fn pixel_color([r, g, b]: [u8; 3]) -> Hsla {
-    gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()
-}
-
-fn patch_element(patch: &Patch) -> AnyElement {
-    div()
-        .absolute()
-        .left(patch.bounds.left())
-        .top(patch.bounds.top())
-        .w(patch.bounds.size.width)
-        .h(patch.bounds.size.height)
-        .flex()
-        .flex_col()
-        .justify_center()
-        .overflow_hidden()
-        .bg(pixel_color(patch.colors.background))
-        .text_color(pixel_color(patch.colors.text))
-        .font(ui_font())
-        .text_size(px(patch.font_size))
-        .line_height(px(patch.font_size * layout::LINE_HEIGHT))
-        .whitespace_nowrap()
-        .child(patch.text.clone())
-        .into_any_element()
 }
 
 /// 文字层：每行一层淡底，选中的部分再叠一层。
@@ -1171,7 +1217,7 @@ fn text_marks(
 }
 
 /// 截图像素的矩形换成窗口里的逻辑像素。
-fn logical(rect: Rect, k: f32) -> Bounds<Pixels> {
+pub(super) fn logical(rect: Rect, k: f32) -> Bounds<Pixels> {
     Bounds::new(
         point(px(rect.left as f32 / k), px(rect.top as f32 / k)),
         size(px(rect.width() as f32 / k), px(rect.height() as f32 / k)),
@@ -1419,7 +1465,7 @@ fn handle_mark(at: Point, side: f32, k: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn hint_bar(hints: &'static [crate::strings::Hint], cx: &App) -> AnyElement {
+fn hint_bar(hints: &[crate::strings::Hint], cx: &App) -> AnyElement {
     let tokens = theme::semantic(cx);
     let hints = hints.iter().enumerate().map(|(index, (key, text))| {
         div()
@@ -1491,7 +1537,7 @@ fn magnifier(
                 x: at.x + x,
                 y: at.y + y,
             })
-            .map_or(gpui::black(), pixel_color)
+            .map_or(gpui::black(), super::typeset::color)
     };
     let rows = (-half..=half).map(|y| {
         div().flex().children((-half..=half).map(move |x| {

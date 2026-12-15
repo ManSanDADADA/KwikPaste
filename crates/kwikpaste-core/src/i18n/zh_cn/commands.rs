@@ -23,10 +23,14 @@ pub fn label(key: Key) -> &'static str {
         Key::SplitTextOnly => "只有文本记录可以拆词",
         Key::SplitSensitiveRedacted => "敏感内容已脱敏显示，不能拆词",
         Key::TranslateUnavailable => "翻译扩展没有启用",
+        Key::ScreenshotNeedsPpOcr => "请在「扩展 → 截图」中选择 PP-OCR 模型",
+        Key::ScreenshotPpOcrFailed => "PP-OCR 识别失败，请重试或在截图设置中更换模型",
+        Key::TranslationMisaligned => "译文与原文段落不匹配，已保留原文",
         Key::TranslateNotTranslatable => {
             "这条记录不能翻译：只支持 5000 个字符以内、没有标记为敏感的文本"
         }
         Key::TranslateNotConfigured => "请先在「偏好设置 → 扩展 → 翻译」里填写 AI 接口的地址和模型",
+        Key::ScreenshotTranslateTimeout => "截图翻译超时，请重试或切换翻译服务",
         Key::TranslateOffline => "离线模式下不能翻译",
         Key::TranslationMissing => "这条记录还没有译文",
         Key::PortableStorageFixed => "便携版的数据固定保存在程序文件夹的 data 目录里",

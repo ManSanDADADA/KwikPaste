@@ -5,6 +5,8 @@
 //!   各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
 //!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
 //!   排版和导出。结果只写日志，不复制、不贴图。开窗口之前先把图片当长页面切帧，走一遍长截图拼接。
+//! - `--selftest-translation <png> <output.png> [shift]`：框选整图，接测试宿主，输出实际 GPUI 译图。
+//!   输出必须是新文件。可选 shift 在导出时保持原图预览，用来验证预览不会影响导出。
 //! - `--selftest-scroll <left> <top> <right> <bottom> [auto]`：对这个矩形（屏幕坐标：Windows 物理
 //!   像素，macOS point）开真的长截图，不接主程序；带 `auto` 时一开始就自动滚动。结束时长图只编码、
 //!   写日志，不复制、不贴图、不保存；结束后退出。
@@ -23,6 +25,7 @@ use crate::overlay::{self, Action, Session, Stage, View};
 use crate::stitch::{Outcome, Stitcher};
 
 const FLAG: &str = "--selftest-screenshot";
+const TRANSLATION_FLAG: &str = "--selftest-translation";
 const SCROLL_FLAG: &str = "--selftest-scroll";
 /// 主程序启动扩展后立刻发 `Context`，等这么久没收到就当没有主程序。
 const HOST_WAIT: Duration = Duration::from_millis(500);
@@ -34,6 +37,7 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub enum Request {
     Screenshot(PathBuf),
+    Translation(PathBuf, PathBuf, bool),
     /// 选区（屏幕坐标），是否一开始就自动滚动。
     Scroll(Rect, bool),
 }
@@ -44,6 +48,11 @@ pub fn requested() -> Option<Request> {
     let flag = args.next()?;
     let request = match flag.to_str()? {
         FLAG => Request::Screenshot(args.next()?.into()),
+        TRANSLATION_FLAG => Request::Translation(
+            args.next()?.into(),
+            args.next()?.into(),
+            args.next().is_some_and(|arg| arg == "shift"),
+        ),
         SCROLL_FLAG => {
             let values: Option<Vec<i32>> = args
                 .by_ref()
@@ -77,6 +86,7 @@ pub fn requested() -> Option<Request> {
 pub fn run(request: Request, cx: &mut App) {
     match request {
         Request::Screenshot(path) => screenshot(&path, cx),
+        Request::Translation(path, output, shift) => translation(path, output, shift, cx),
         Request::Scroll(selection, auto) => scroll(selection, auto, cx),
     }
 }
@@ -126,7 +136,7 @@ fn screenshot(path: &Path, cx: &mut App) {
             closed(cx).await;
         }
         if let Some(session) = cx.update(|cx| open(&path, started, cx)) {
-            drive(&session, cx).await;
+            drive(&session, true, cx).await;
             closed(cx).await;
         }
         log::info!("selftest: done after {} ms", started.elapsed().as_millis());
@@ -135,9 +145,57 @@ fn screenshot(path: &Path, cx: &mut App) {
     .detach();
 }
 
+/// 仅用调用方提供的样图，既不读取桌面，也不写系统剪贴板和历史。
+fn translation(path: PathBuf, output: PathBuf, shift: bool, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let result = async {
+            let monitor = load(&path)?;
+            let rect = monitor.pixel_bounds();
+            let capture = Capture {
+                monitors: vec![monitor],
+                windows: vec![rect],
+            };
+            let (_, session) = cx
+                .update(|cx| overlay::open_selftest(capture, cx))
+                .ok_or_else(|| anyhow::anyhow!("could not open test window"))?;
+            session.update(cx, |session, _| {
+                session.select(Some(overlay::Selection { monitor: 0, rect }));
+                session.shift = shift;
+            });
+            drive(&session, false, cx).await;
+            closed(cx).await;
+            let image = session
+                .update(cx, |session, _| session.test_image.take())
+                .ok_or_else(|| anyhow::anyhow!("translation export was empty"))?;
+            let png = capture::encode_png(&image)?;
+            use std::io::Write as _;
+            std::fs::File::create_new(&output)?.write_all(&png)?;
+            log::info!(
+                "selftest: exported {}×{} to {}",
+                image.width(),
+                image.height(),
+                output.display()
+            );
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if let Err(err) = result {
+            log::error!("translation selftest: {err:#}");
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 /// 关闭后才编码和写日志；等覆盖层关掉、日志写完。
 async fn closed(cx: &mut AsyncApp) {
+    let started = Instant::now();
     while cx.update(|cx| overlay::is_open(cx)) {
+        if started.elapsed() > JOBS_TIMEOUT {
+            log::error!("selftest: waiting for export timed out");
+            cx.update(overlay::close);
+            break;
+        }
         cx.background_executor().timer(POLL).await;
     }
     cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -190,7 +248,7 @@ fn open(path: &Path, started: Instant, cx: &mut App) -> Option<Entity<Session>> 
         .update(cx, |_, window, cx| {
             session.update(cx, |session, cx| {
                 session.press(0, from, 1, 1., window, cx);
-                session.moved(0, to, false, cx);
+                session.moved(0, to, cx);
                 session.released(to, cx);
                 session.selection
             })
@@ -337,9 +395,14 @@ fn samples(rect: Rect) -> Vec<(Shape, Color)> {
 }
 
 /// 进译文视图，等识别和翻译，停留一会儿再导出译图（没有译文时直接关闭）。
-async fn drive(session: &Entity<Session>, cx: &mut AsyncApp) {
+async fn drive(session: &Entity<Session>, allow_fake: bool, cx: &mut AsyncApp) {
     cx.background_executor().timer(HOST_WAIT).await;
     let attached = host::attached();
+    if !attached && !allow_fake {
+        log::error!("selftest: the translation fixture requires a host");
+        session.update(cx, |session, cx| session.close(cx));
+        return;
+    }
     session.update(cx, |session, cx| {
         if attached {
             log::info!("selftest: the host is attached; recognizing and translating through it");
@@ -384,6 +447,18 @@ async fn drive(session: &Entity<Session>, cx: &mut AsyncApp) {
             cx,
         );
     });
+
+    if let Some(reason) = session.read_with(cx, |session, cx| {
+        if session.view == View::Shot {
+            session.unavailable(Action::Recognize, cx)
+        } else {
+            None
+        }
+    }) {
+        log::warn!("selftest: recognition and translation disabled: {reason}");
+        session.update(cx, |session, cx| session.close(cx));
+        return;
+    }
 
     let waited = Instant::now();
     let translated = loop {

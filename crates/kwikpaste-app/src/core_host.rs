@@ -145,6 +145,9 @@ fn seed_ocr_demo(core: &Core) -> anyhow::Result<()> {
                 "0.0.0-dev",
                 kwikpaste_core::extensions::OCR_PROTOCOL,
             ))?;
+            futures::executor::block_on(
+                core.select_ocr_model(kwikpaste_core::extensions::OcrTarget::History, &id),
+            )?;
         }
     }
     if mode == "fresh" {

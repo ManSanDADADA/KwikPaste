@@ -90,6 +90,15 @@ pub(crate) fn render_tooltip(
         .into_any_element()
 }
 
+/// 立即关闭窗口的提示并取消尚未显示的提示，避免导出或移除控件后还有悬浮气泡。
+pub fn hide_tooltip(window: &Window, cx: &mut App) {
+    let Some(overlays) = overlay::overlays(window, cx) else {
+        return;
+    };
+    let tooltip = overlays.read(cx).tooltip.clone();
+    tooltip.update(cx, |tooltip, cx| tooltip.hide(cx));
+}
+
 /// 给可交互元素挂 Tooltip。图标按钮必须挂：它的文字同时是读屏名称（见 [`crate::Button::icon`]）。
 pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
     fn kp_tooltip(self, text: impl Into<SharedString>) -> Self {
@@ -116,13 +125,7 @@ pub trait TooltipExt: StatefulInteractiveElement + ParentElement + Sized {
                 .placement(Placement::Top);
                 tooltip.update(cx, |tooltip, cx| tooltip.request_show(request, window, cx));
             })
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                let Some(overlays) = overlay::overlays(window, cx) else {
-                    return;
-                };
-                let tooltip = overlays.read(cx).tooltip.clone();
-                tooltip.update(cx, |tooltip, cx| tooltip.hide(cx));
-            })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| hide_tooltip(window, cx))
     }
 }
 

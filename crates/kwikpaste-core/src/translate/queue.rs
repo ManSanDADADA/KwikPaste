@@ -1,4 +1,4 @@
-//! 翻译队列：有任务时起一条会话线程和一个扩展进程，队列空了再留一会儿就全部退出。
+//! 历史与截图各按需启动一条会话，截图不排在后台联网任务后面。
 //! 闲置时不留线程、定时器和进程。
 
 use std::collections::{HashMap, VecDeque};
@@ -8,8 +8,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use kwikpaste_ext_protocol::{
-    FreeService, TranslateEngine, TranslateFailure, TranslateOutcome, TranslateRequest,
-    TranslateResponse,
+    self as protocol, FreeService, TranslateEngine, TranslateFailure, TranslateOutcome,
+    TranslateRequest, TranslateResponse, SCREENSHOT_JOB, STREAM_SCREENSHOT_JOB,
 };
 
 use super::{config, languages, load, save, translatable, TranslationState};
@@ -39,32 +39,57 @@ struct Raw {
     text: String,
     first: String,
     second: String,
+    engine: TranslateEngine,
+    deadline: Option<Instant>,
+    preview: Option<super::screenshot::PreviewSender>,
     reply: tokio::sync::oneshot::Sender<TranslateOutcome>,
+}
+
+#[derive(Clone, Copy)]
+enum Lane {
+    History,
+    Screenshot,
+}
+
+#[derive(Default)]
+struct Worker {
+    queue: VecDeque<Job>,
+    running: bool,
+    child: Option<ChildHandle>,
 }
 
 #[derive(Default)]
 struct State {
-    queue: VecDeque<Job>,
+    screenshot: Option<Arc<super::screenshot::Cached>>,
+    history: Worker,
+    shots: Worker,
     active: Option<String>,
     /// 最近一次失败的原因，重新排队时清掉。
     failed: HashMap<String, (TranslateFailure, String)>,
-    /// 有一条会话线程在接任务。
-    running: bool,
     /// `stop` 每调一次加一；在跑的会话发现变了就收尾退出。
     epoch: u64,
     /// 还没放开的 [`Paused`] 个数；不为零时新任务直接丢掉。
     suspended: u32,
-    child: Option<ChildHandle>,
     auto_paused_until: Option<Instant>,
     /// 「复制译文」「粘贴译文」刚写出的文本的指纹：监听把它记成新记录时，自动模式不翻。
     written: Option<String>,
+}
+
+impl State {
+    fn worker(&mut self, lane: Lane) -> &mut Worker {
+        match lane {
+            Lane::History => &mut self.history,
+            Lane::Screenshot => &mut self.shots,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct TranslateService {
     core: OnceLock<Weak<CoreInner>>,
     state: Mutex<State>,
-    wake: Condvar,
+    history_wake: Condvar,
+    screenshot_wake: Condvar,
     finished: tokio::sync::Notify,
 }
 
@@ -81,9 +106,38 @@ impl TranslateService {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// 只保留上一张完整译图。扩展启停会变更 epoch 并清空缓存。
+    pub(super) fn screenshot(&self) -> (u64, Option<Arc<super::screenshot::Cached>>) {
+        let state = self.state();
+        (
+            state.epoch,
+            state
+                .screenshot
+                .as_ref()
+                .filter(|entry| !entry.expired())
+                .cloned(),
+        )
+    }
+
+    pub(super) fn remember_screenshot(&self, epoch: u64, cached: super::screenshot::Cached) {
+        let mut state = self.state();
+        if state.epoch == epoch && state.suspended == 0 {
+            state.screenshot = Some(Arc::new(cached));
+        }
+    }
+
+    pub(crate) fn clear_screenshot(&self) {
+        self.state().screenshot = None;
+    }
+
+    pub(super) fn expire_screenshot(&self) {
+        self.state().screenshot.take_if(|entry| entry.expired());
+    }
+
     pub(crate) fn status(&self, id: &str) -> TranslationState {
         let state = self.state();
-        if state.active.as_deref() == Some(id) || state.queue.iter().any(|job| job.id == id) {
+        if state.active.as_deref() == Some(id) || state.history.queue.iter().any(|job| job.id == id)
+        {
             return TranslationState::Pending;
         }
         match state.failed.get(id) {
@@ -116,11 +170,11 @@ impl TranslateService {
             if state.active.as_deref() == Some(id.as_str()) {
                 return;
             }
-            if let Some(position) = state.queue.iter().position(|job| job.id == id) {
+            if let Some(position) = state.history.queue.iter().position(|job| job.id == id) {
                 if auto {
                     return;
                 }
-                state.queue.remove(position);
+                state.history.queue.remove(position);
             }
             state.failed.remove(&id);
             let job = Job {
@@ -129,25 +183,47 @@ impl TranslateService {
                 raw: None,
             };
             if auto {
-                state.queue.push_back(job);
+                state.history.queue.push_back(job);
             } else {
-                state.queue.push_front(job);
+                state.history.queue.push_front(job);
             }
-            let start = !state.running;
-            state.running = true;
+            let start = !state.history.running;
+            state.history.running = true;
             (start, state.epoch)
         };
-        self.wake_or_start(&core, start, epoch);
+        self.wake_or_start(&core, start, epoch, Lane::History);
         core.events
             .emit(CoreEvent::TranslationChanged { id: Some(id) });
     }
 
-    /// 排一段不属于任何记录的文字，按手动任务排到队首。会话被停掉或扩展没了，发送端被丢弃，接收端得到错误。
-    pub(crate) fn enqueue_raw(
+    /// 仅截图翻译快捷键触发，启动时不发送图片、原文或密钥。会话已存在时直接复用。
+    pub(crate) fn warm_screenshot(&self) {
+        let Some(core) = self.core() else { return };
+        if core.offline()
+            || core.settings.snapshot().extensions.translate.engine != TranslateEngineKind::Ai
+        {
+            return;
+        }
+        let epoch = {
+            let mut state = self.state();
+            if state.suspended > 0 || state.shots.running {
+                return;
+            }
+            state.shots.running = true;
+            state.epoch
+        };
+        self.wake_or_start(&core, true, epoch, Lane::Screenshot);
+    }
+
+    /// 截图有独立的短生命周期连接，关闭扩展时一起取消。
+    pub(super) fn enqueue_raw(
         &self,
         text: String,
-        first: String,
-        second: String,
+        (first, second): (String, String),
+        engine: TranslateEngine,
+        deadline: Option<Instant>,
+        expected_epoch: u64,
+        preview: Option<super::screenshot::PreviewSender>,
     ) -> tokio::sync::oneshot::Receiver<TranslateOutcome> {
         let (reply, receiver) = tokio::sync::oneshot::channel();
         let Some(core) = self.core() else {
@@ -155,43 +231,54 @@ impl TranslateService {
         };
         let (start, epoch) = {
             let mut state = self.state();
-            if state.suspended > 0 {
+            if state.suspended > 0 || state.epoch != expected_epoch {
                 return receiver;
             }
-            state.queue.push_front(Job {
+            state.shots.queue.push_back(Job {
                 id: String::new(),
                 auto: false,
                 raw: Some(Raw {
                     text,
                     first,
                     second,
+                    engine,
+                    deadline,
+                    preview,
                     reply,
                 }),
             });
-            let start = !state.running;
-            state.running = true;
+            let start = !state.shots.running;
+            state.shots.running = true;
             (start, state.epoch)
         };
-        self.wake_or_start(&core, start, epoch);
+        self.wake_or_start(&core, start, epoch, Lane::Screenshot);
         receiver
     }
 
-    fn wake_or_start(&self, core: &Arc<CoreInner>, start: bool, epoch: u64) {
+    fn wake(&self, lane: Lane) -> &Condvar {
+        match lane {
+            Lane::History => &self.history_wake,
+            Lane::Screenshot => &self.screenshot_wake,
+        }
+    }
+
+    fn wake_or_start(&self, core: &Arc<CoreInner>, start: bool, epoch: u64, lane: Lane) {
         if start {
             let worker = core.clone();
             let spawned = std::thread::Builder::new()
                 .name("translate-session".into())
-                .spawn(move || session(&worker, epoch));
+                .spawn(move || session(&worker, epoch, lane));
             if let Err(err) = spawned {
                 log::warn!("translate session thread unavailable: {err}");
                 let mut state = self.state();
-                state.running = false;
-                state.queue.clear();
+                let worker = state.worker(lane);
+                worker.running = false;
+                worker.queue.clear();
                 drop(state);
                 self.finished.notify_waiters();
             }
         } else {
-            self.wake.notify_one();
+            self.wake(lane).notify_one();
         }
     }
 
@@ -233,22 +320,29 @@ impl TranslateService {
     /// 清队列、结束扩展进程、等会话线程收尾。扩展安装、卸载、启停和 core 关闭前调用：
     /// Windows 上运行中的 exe 换不掉。返回的 [`Paused`] 放开之前不接新任务，要拿到改完扩展目录。
     pub(crate) async fn stop(&self) -> Paused<'_> {
-        let child = {
+        let children = {
             let mut state = self.state();
+            state.screenshot = None;
             state.epoch = state.epoch.wrapping_add(1);
             state.suspended += 1;
-            state.queue.clear();
-            state.child.clone()
+            state.history.queue.clear();
+            state.shots.queue.clear();
+            [state.history.child.clone(), state.shots.child.clone()]
         };
-        if let Some(child) = child {
+        for child in children.into_iter().flatten() {
             process::kill(&child);
         }
-        self.wake.notify_all();
+        self.screenshot_wake.notify_all();
+        self.history_wake.notify_all();
         loop {
             let done = self.finished.notified();
             tokio::pin!(done);
             done.as_mut().enable();
-            if !self.state().running {
+            let running = {
+                let state = self.state();
+                state.history.running || state.shots.running
+            };
+            if !running {
                 break;
             }
             done.await;
@@ -267,12 +361,25 @@ impl Drop for Paused<'_> {
     }
 }
 
-fn session(core: &Arc<CoreInner>, epoch: u64) {
+fn session(core: &Arc<CoreInner>, epoch: u64, lane: Lane) {
     let mut helper: Option<Helper> = None;
-    while let Some(mut job) = next_job(core, epoch, &mut helper) {
+    if matches!(lane, Lane::Screenshot) && core.translate.state().shots.queue.is_empty() {
+        let ai = config::load(&core.paths);
+        if !core.offline()
+            && !ai.api_key.trim().is_empty()
+            && engine(TranslateEngineKind::Ai, || ai).tokenhub_translation()
+        {
+            if let Some(exe) = core.extensions.resolve("translate") {
+                helper = start_helper(core, epoch, &exe, lane, true).ok();
+            }
+        }
+    }
+    while let Some(mut job) = next_job(core, epoch, lane, &mut helper) {
         if let Some(raw) = job.raw.take() {
+            if raw.reply.is_closed() {
+                continue;
+            }
             let outcome = run_raw(core, epoch, &raw, &mut helper);
-            core.translate.state().active = None;
             if let Some(outcome) = outcome {
                 let _ = raw.reply.send(outcome);
             }
@@ -290,7 +397,7 @@ fn session(core: &Arc<CoreInner>, epoch: u64) {
                 if job.auto {
                     auto_failed = true;
                     state.auto_paused_until = Some(Instant::now() + AUTO_PAUSE);
-                    state.queue.retain(|job| !job.auto);
+                    state.history.queue.retain(|job| !job.auto);
                 }
             }
         }
@@ -303,32 +410,32 @@ fn session(core: &Arc<CoreInner>, epoch: u64) {
 }
 
 /// 取下一条任务；没有就等，等满 [`LINGER`] 还没有、或会话被 `stop` 叫停时收尾并返回 `None`。
-fn next_job(core: &CoreInner, epoch: u64, helper: &mut Option<Helper>) -> Option<Job> {
+fn next_job(core: &CoreInner, epoch: u64, lane: Lane, helper: &mut Option<Helper>) -> Option<Job> {
     let service = &core.translate;
     let mut state = service.state();
     let mut idle = false;
     loop {
         let stopped = state.epoch != epoch;
         if !stopped {
-            if let Some(job) = state.queue.pop_front() {
-                state.active = Some(job.id.clone());
+            if let Some(job) = state.worker(lane).queue.pop_front() {
+                if matches!(lane, Lane::History) {
+                    state.active = Some(job.id.clone());
+                }
                 return Some(job);
             }
         }
         if stopped || idle {
             // 在锁内收尾：之后排队的任务看到 running 为假会另起会话，`stop` 等到这里时进程已经退出。
             drop(helper.take());
-            if stopped {
-                state.queue.clear();
-            }
-            state.child = None;
-            state.running = false;
+            let worker = state.worker(lane);
+            worker.child = None;
+            worker.running = false;
             drop(state);
             service.finished.notify_waiters();
             return None;
         }
         let (next, timeout) = service
-            .wake
+            .wake(lane)
             .wait_timeout(state, LINGER)
             .unwrap_or_else(|p| p.into_inner());
         state = next;
@@ -358,7 +465,8 @@ fn run(
         .filter(translatable)?;
     let settings = core.settings.snapshot().extensions.translate;
     let (first, second) = languages(&settings, core.language());
-    let (engine, timeout) = engine(core);
+    let engine = engine(settings.engine, || config::load(&core.paths));
+    let timeout = timeout_for(&engine);
     let request = TranslateRequest::Translate {
         job_id: job.id.clone(),
         text: crate::clipboard::fragment_source(&item).to_owned(),
@@ -368,8 +476,9 @@ fn run(
         engine,
     };
     // 进程起不来（被杀毒软件删了、系统不让运行）、超时、管道断开都走这里，按「其它」显示。
-    let outcome = match send(core, epoch, &exe, helper, request, timeout) {
+    let outcome = match send(core, epoch, &exe, helper, request, timeout, None) {
         Ok(TranslateResponse::Translate { outcome, .. }) => outcome,
+        Ok(TranslateResponse::Progress { .. }) => failed("unexpected translation progress".into()),
         Err(err) => failed(err.to_string()),
     };
     if let TranslateOutcome::Done {
@@ -397,25 +506,34 @@ fn run(
     Some(outcome)
 }
 
-/// 按设置选翻译服务和超时。
-fn engine(core: &CoreInner) -> (TranslateEngine, Duration) {
-    let free = |service| (TranslateEngine::Free { service }, FREE_TIMEOUT);
-    match core.settings.snapshot().extensions.translate.engine {
+/// 按本次请求的设置选择翻译服务，防止中途切换配置把同一张截图发往另一个端点。
+pub(super) fn engine(
+    kind: TranslateEngineKind,
+    load: impl FnOnce() -> super::TranslateAiConfig,
+) -> TranslateEngine {
+    let free = |service| TranslateEngine::Free { service };
+    match kind {
         TranslateEngineKind::Free => free(None),
         TranslateEngineKind::Google => free(Some(FreeService::Google)),
         TranslateEngineKind::Microsoft => free(Some(FreeService::Microsoft)),
         TranslateEngineKind::Volc => free(Some(FreeService::Volc)),
         TranslateEngineKind::Transmart => free(Some(FreeService::Transmart)),
         TranslateEngineKind::Ai => {
-            let ai = config::load(&core.paths);
-            let engine = TranslateEngine::OpenAi {
+            let ai = load();
+            TranslateEngine::OpenAi {
                 base_url: ai.base_url.trim().to_owned(),
                 api_key: ai.api_key.trim().to_owned(),
                 model: ai.model.trim().to_owned(),
                 prompt: Some(ai.prompt).filter(|prompt| !prompt.trim().is_empty()),
-            };
-            (engine, AI_TIMEOUT)
+            }
         }
+    }
+}
+
+fn timeout_for(engine: &TranslateEngine) -> Duration {
+    match engine {
+        TranslateEngine::Free { .. } => FREE_TIMEOUT,
+        TranslateEngine::OpenAi { .. } => AI_TIMEOUT,
     }
 }
 
@@ -427,26 +545,135 @@ fn run_raw(
     helper: &mut Option<Helper>,
 ) -> Option<TranslateOutcome> {
     let exe = core.extensions.resolve("translate")?;
-    let (engine, timeout) = engine(core);
+    if core.offline() {
+        return None;
+    }
+    let mut engine = raw.engine.clone();
+    let timeout = timeout_for(&engine);
+    let stream = engine.tokenhub_translation();
+    // 回放的帧不给出真实服务地址，即便误用了不支持自测的旧扩展也无法外发。
+    #[cfg(test)]
+    if std::env::var_os(protocol::HY_REPLAY_ENV).is_some() {
+        if let TranslateEngine::OpenAi { base_url, .. } = &mut engine {
+            base_url.clear();
+        }
+    }
+    let (text, numbered) = if stream {
+        (raw.text.clone(), None)
+    } else {
+        super::screenshot::numbered_input(&mut engine, &raw.text).map_or_else(
+            || (raw.text.clone(), None),
+            |(text, count)| (text, Some(count)),
+        )
+    };
     let request = TranslateRequest::Translate {
-        job_id: "screenshot".to_owned(),
-        text: raw.text.clone(),
+        job_id: if stream {
+            STREAM_SCREENSHOT_JOB
+        } else {
+            SCREENSHOT_JOB
+        }
+        .to_owned(),
+        text,
         first: raw.first.clone(),
         second: raw.second.clone(),
         auto: false,
         engine,
     };
-    Some(match send(core, epoch, &exe, helper, request, timeout) {
-        Ok(TranslateResponse::Translate { outcome, .. }) => outcome,
-        Err(err) => TranslateOutcome::Failed {
-            kind: TranslateFailure::Other,
-            message: err.to_string(),
+    let timeout = raw.deadline.map_or(timeout, |end| {
+        end.saturating_duration_since(Instant::now()).min(timeout)
+    });
+    if timeout.is_zero() {
+        return Some(TranslateOutcome::Failed {
+            kind: TranslateFailure::Network,
+            message: io::Error::from(io::ErrorKind::TimedOut).to_string(),
+        });
+    }
+    Some(
+        match send(core, epoch, &exe, helper, request, timeout, Some(raw)) {
+            Ok(TranslateResponse::Progress { .. }) => return None,
+            Ok(TranslateResponse::Translate { mut outcome, .. }) => {
+                if let (Some(count), TranslateOutcome::Done { text, .. }) = (numbered, &mut outcome)
+                {
+                    *text = super::screenshot::restore_order(text, count).unwrap_or_default();
+                }
+                outcome
+            }
+            Err(err) => TranslateOutcome::Failed {
+                kind: TranslateFailure::Other,
+                message: err.to_string(),
+            },
         },
-    })
+    )
 }
 
-/// 没有进程就先起一个，再发一帧等一帧。出错后 `ProcessHost::request` 已经结束了进程，这里丢掉它，
-/// 下一条任务重新起。
+/// 截图管道允许返回多帧，历史翻译仍使用一次请求一次响应。
+fn start_helper(
+    core: &CoreInner,
+    epoch: u64,
+    exe: &Path,
+    lane: Lane,
+    warm: bool,
+) -> io::Result<Helper> {
+    let host = match lane {
+        Lane::History => Helper::start("translate", exe)?,
+        Lane::Screenshot => {
+            let args = warm.then(|| protocol::TOKENHUB_WARM_ARG.into());
+            #[cfg(test)]
+            let args = if std::env::var_os(protocol::HY_REPLAY_ENV).is_some() {
+                Some(protocol::HY_REPLAY_ARG.into())
+            } else {
+                args
+            };
+            Helper::start_duplex("translate", exe, args.as_slice(), protocol::MAX_FRAME_BYTES)?
+        }
+    };
+    let mut state = core.translate.state();
+    if state.epoch != epoch {
+        return Err(io::Error::other("translate session stopped"));
+    }
+    state.worker(lane).child = Some(host.child.clone());
+    Ok(host)
+}
+
+/// 逐帧核对请求标识。超时、取消或协议错误后丢弃整个管道，防止迟到的译文串进下一张图。
+async fn screenshot_reply(
+    host: &mut Helper,
+    request: TranslateRequest,
+    raw: &Raw,
+) -> io::Result<TranslateResponse> {
+    let TranslateRequest::Translate { ref job_id, .. } = request;
+    let expected = job_id.clone();
+    host.sender()?
+        .try_send(request)
+        .map_err(|_| io::Error::other("translate helper unavailable"))?;
+    loop {
+        match host.next_event().await? {
+            TranslateResponse::Progress {
+                job_id,
+                index,
+                text,
+                target,
+            } if expected == STREAM_SCREENSHOT_JOB && job_id == expected => {
+                if raw.reply.is_closed() {
+                    return Err(io::Error::other("translation cancelled"));
+                }
+                if let Some(tx) = &raw.preview {
+                    let _ = tx.try_send((index, text, target));
+                }
+            }
+            frame @ TranslateResponse::Translate { .. } => {
+                if matches!(&frame, TranslateResponse::Translate {job_id, ..} if *job_id == expected)
+                {
+                    return Ok(frame);
+                }
+                return Err(io::Error::other("translation job mismatch"));
+            }
+            _ => return Err(io::Error::other("unexpected translation event")),
+        }
+    }
+}
+
+/// 截图的所有预览和最终帧共享同一个超时。
 fn send(
     core: &CoreInner,
     epoch: u64,
@@ -454,24 +681,77 @@ fn send(
     helper: &mut Option<Helper>,
     request: TranslateRequest,
     timeout: Duration,
+    raw: Option<&Raw>,
 ) -> io::Result<TranslateResponse> {
+    let lane = if raw.is_some() {
+        Lane::Screenshot
+    } else {
+        Lane::History
+    };
     if helper.is_none() {
-        let host = Helper::start("translate", exe)?;
-        let mut state = core.translate.state();
-        if state.epoch != epoch {
-            return Err(io::Error::other("translate session stopped"));
-        }
-        state.child = Some(host.child.clone());
-        drop(state);
-        *helper = Some(host);
+        *helper = Some(start_helper(core, epoch, exe, lane, false)?);
     }
     let Some(host) = helper.as_mut() else {
         return Err(io::Error::other("translate helper unavailable"));
     };
-    let result = host.request(request, timeout);
+    let result = if let Some(raw) = raw {
+        core.rt.block_on(async {
+            tokio::time::timeout(timeout, screenshot_reply(host, request, raw))
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        })
+    } else {
+        host.request(request, timeout)
+    };
     if result.is_err() {
+        process::kill(&host.child);
         *helper = None;
-        core.translate.state().child = None;
+        core.translate.state().worker(lane).child = None;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{block_on, Fixture};
+
+    #[test]
+    fn screenshot_jobs_do_not_wait_behind_history_or_clear_its_active_id() {
+        let fixture = Fixture::new();
+        let core = fixture.start();
+        let service = &core.0.translate;
+        // 模拟两条会话都已启动。手动取任务，无需联网或启动第三方进程。
+        let epoch = {
+            let mut state = service.state();
+            state.history.running = true;
+            state.shots.running = true;
+            state.active = Some("busy".into());
+            state.epoch
+        };
+        service.enqueue("background".into(), true);
+        let receiver = service.enqueue_raw(
+            "foreground".into(),
+            ("zh-Hans".into(), "en".into()),
+            TranslateEngine::Free { service: None },
+            None,
+            epoch,
+            None,
+        );
+        let job = next_job(&core.0, epoch, Lane::Screenshot, &mut None).unwrap();
+        assert_eq!(job.raw.as_ref().unwrap().text, "foreground");
+        assert!(service.pending("busy"));
+        assert!(service.pending("background"));
+        let history = next_job(&core.0, epoch, Lane::History, &mut None).unwrap();
+        assert_eq!(history.id, "background");
+        drop(job);
+        assert!(block_on(receiver).is_err());
+        {
+            let mut state = service.state();
+            state.history.running = false;
+            state.shots.running = false;
+            state.active = None;
+        }
+        block_on(core.shutdown()).unwrap();
+    }
 }

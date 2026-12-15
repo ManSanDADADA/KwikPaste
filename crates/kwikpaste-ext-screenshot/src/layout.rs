@@ -1,10 +1,5 @@
-//! 译文排版：每段译文盖在原文的段落框上，背景色和文字色取自截图，字号缩到放得下。
-//!
-//! - 背景色：段落框外侧 2 像素一圈的中位色（只取截图内的部分；一圈都在截图外时取框内的中位色）。
-//! - 文字色：框内与背景色 RGB 距离大于 60 的像素里，离背景最远的四分之一的中位色（抗锯齿的笔画边缘
-//!   比笔画本身多，全取会偏向底色）；取不到或与背景对比度低于 3:1 时，按背景用黑色或白色。
-//! - 字号：从行高中位数的 0.95 倍开始（识字框贴着笔画，高度约等于原文字号），行距 1.25，按框宽折行；放不下每次减 0.5，最小 9；
-//!   最小字号还放不下时框向下延伸。
+//! 译文排版。按原图像素采样，先找可用空间，再在逻辑像素里确定字号和行距。
+//! 原始文字、已排好的译文、打码区和分隔线都是不可侵占的边界。
 
 use crate::geometry::{Point, Rect};
 
@@ -12,9 +7,9 @@ pub type Rgb = [u8; 3];
 
 const RING: i32 = 2;
 const TEXT_DISTANCE: u32 = 60;
-const MIN_CONTRAST: f32 = 3.;
+const MIN_CONTRAST: f32 = 4.5;
 
-pub const START_RATIO: f32 = 0.95;
+pub const START_RATIO: f32 = 1.;
 pub const LINE_HEIGHT: f32 = 1.25;
 const STEP: f32 = 0.5;
 const MIN_SIZE: f32 = 9.;
@@ -168,25 +163,200 @@ fn luminance(rgb: Rgb) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// 排好的一段：字号和框高（逻辑像素）。
+/// 背景变化平缓时用两个端点复原渐变。边缘跳色通常是边框或邻近图标，不做插值。
+pub fn gradient(
+    area: Rect,
+    image: Rect,
+    pixel: impl Fn(Point) -> Option<Rgb>,
+) -> Option<(f32, Rgb, Rgb)> {
+    let edge = |horizontal: bool| -> Option<(u32, Rgb, Rgb)> {
+        let length = if horizontal {
+            area.width()
+        } else {
+            area.height()
+        };
+        if length < 12 {
+            return None;
+        }
+        let sample = |i: i32| {
+            let mut median = Median::default();
+            let mid = (length - 1) * i / 4;
+            for at in (mid - 2).max(0)..=(mid + 2).min(length - 1) {
+                for offset in [1, 2] {
+                    let points = if horizontal {
+                        [
+                            Point {
+                                x: area.left + at,
+                                y: area.top - offset,
+                            },
+                            Point {
+                                x: area.left + at,
+                                y: area.bottom + offset - 1,
+                            },
+                        ]
+                    } else {
+                        [
+                            Point {
+                                x: area.left - offset,
+                                y: area.top + at,
+                            },
+                            Point {
+                                x: area.right + offset - 1,
+                                y: area.top + at,
+                            },
+                        ]
+                    };
+                    for p in points {
+                        if image.contains(p)
+                            && let Some(rgb) = pixel(p)
+                        {
+                            median.add(rgb);
+                        }
+                    }
+                }
+            }
+            median.get()
+        };
+        let a = sample(0)?;
+        let b = sample(4)?;
+        let span = distance(a, b);
+        if !(7..=155).contains(&span) {
+            return None;
+        }
+        for i in 1..4 {
+            let expected = std::array::from_fn(|c| {
+                ((i32::from(a[c]) * (4 - i) + i32::from(b[c]) * i) / 4) as u8
+            });
+            if distance(sample(i)?, expected) > 9 {
+                return None;
+            }
+        }
+        Some((span, a, b))
+    };
+    [true, false]
+        .into_iter()
+        .filter_map(|horizontal| {
+            let (span, a, b) = edge(horizontal)?;
+            Some((span, if horizontal { 90. } else { 180. }, a, b))
+        })
+        .max_by_key(|t| t.0)
+        .map(|(_, angle, a, b)| (angle, a, b))
+}
+
+/// 同级的轻微高度抖动（OCR 框包含不同的上、下伸部）用相邻档位的中位数消除。
+pub fn font_heights(paragraphs: &[crate::paragraphs::Paragraph]) -> Vec<f32> {
+    let mut heights = paragraphs.iter().map(|p| p.line_height).collect::<Vec<_>>();
+    use crate::paragraphs::Kind::*;
+    for kind in [Heading, Label, Cell, Body] {
+        let mut order: Vec<_> = paragraphs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.kind == kind).then_some(i))
+            .collect();
+        order.sort_by(|&a, &b| heights[a].total_cmp(&heights[b]));
+        let mut remaining = order.as_slice();
+        while let Some(&first) = remaining.first() {
+            let ceiling = heights[first] * 1.35;
+            let n = remaining.partition_point(|&i| heights[i] <= ceiling).max(1);
+            // 小字的最矮框常常不含下伸部，用该组的中位高度再吸收一次相近的框。
+            let upper = heights[remaining[n / 2]] * 1.26;
+            let n = remaining.partition_point(|&i| heights[i] <= upper).max(n);
+            let (group, rest) = remaining.split_at(n);
+            let median = heights[group[n / 2]];
+            for &i in group {
+                heights[i] = median;
+            }
+            remaining = rest;
+        }
+    }
+    heights
+}
+
+/// 可用空间只向空白处扩展。每一列和每一行都检查背景，遇到控件边缘或其他内容立即停下。
+pub fn room(
+    area: Rect,
+    clip: Rect,
+    obstacles: &[Rect],
+    background: Rgb,
+    pixel: impl Fn(Point) -> Option<Rgb>,
+) -> Rect {
+    let mut bounds = area;
+    let mut right = clip.right.min(area.right + area.height().min(80) * 5);
+    let mut bottom = clip.bottom.min(area.bottom + area.height().min(80));
+    for other in obstacles {
+        if other.left >= area.right && other.top < area.bottom && other.bottom > area.top {
+            right = right.min(other.left - 1);
+        }
+    }
+    let blank = |x, y| pixel(Point { x, y }).is_some_and(|rgb| distance(rgb, background) < 22);
+    for x in area.right..right {
+        if !(area.top..area.bottom).all(|y| blank(x, y)) {
+            break;
+        }
+        bounds.right = x + 1;
+    }
+    for other in obstacles {
+        if other.top >= area.bottom && other.left < bounds.right && other.right > area.left {
+            bottom = bottom.min(other.top - 1);
+        }
+    }
+    for y in area.bottom..bottom {
+        if !(area.left..bounds.right).all(|x| blank(x, y)) {
+            break;
+        }
+        bounds.bottom = y + 1;
+    }
+    bounds
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fit {
     pub font_size: f32,
+    pub line_height: f32,
+    pub width: f32,
     pub height: f32,
 }
 
-/// 在 `height` 高的框里找字号：从 `start` 起，`rows(字号)` 给出按框宽折出的行数。
-pub fn fit(height: f32, start: f32, mut rows: impl FnMut(f32) -> usize) -> Fit {
+/// 同一字号先尝试原框，再用可用的宽度，最后压缩行距或缩字号。无法放下时不画覆盖块。
+pub fn fit(
+    base: (f32, f32),
+    room: (f32, f32),
+    start: f32,
+    mut rows: impl FnMut(f32, f32) -> usize,
+) -> Option<Fit> {
     let mut font_size = start.max(MIN_SIZE);
+    let minimum = MIN_SIZE.max(font_size * 0.72);
     loop {
-        let needed = rows(font_size) as f32 * font_size * LINE_HEIGHT;
-        if needed <= height || font_size <= MIN_SIZE {
-            return Fit {
-                font_size,
-                height: needed.max(height),
-            };
+        let mut best = None;
+        for width in [base.0, room.0] {
+            if width <= 1. {
+                continue;
+            }
+            let count = rows(font_size, width).max(1) as f32;
+            let line_height = (base.1 / count).clamp(font_size * 1.12, font_size * LINE_HEIGHT);
+            let needed = line_height * count;
+            if needed <= room.1 {
+                let fit = Fit {
+                    font_size,
+                    line_height,
+                    width,
+                    height: base.1.max(needed),
+                };
+                if needed <= base.1 {
+                    return Some(fit);
+                }
+                if best.is_none_or(|old: Fit| fit.height < old.height) {
+                    best = Some(fit);
+                }
+            }
+            if base.0 == room.0 {
+                break;
+            }
         }
-        font_size = (font_size - STEP).max(MIN_SIZE);
+        if best.is_some() || font_size <= minimum {
+            return best;
+        }
+        font_size = (font_size - STEP).max(minimum);
     }
 }
 
@@ -218,6 +388,22 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn small_labels_with_descenders_keep_the_same_size() {
+        use crate::paragraphs::{Area, Kind, Paragraph};
+        let labels = [10., 11., 12., 12., 12., 14., 15., 20.].map(|line_height| Paragraph {
+            text: String::new(),
+            area: Area::default(),
+            lines: vec![],
+            line_height,
+            kind: Kind::Cell,
+        });
+        assert_eq!(
+            font_heights(&labels),
+            [12., 12., 12., 12., 12., 12., 12., 20.]
+        );
     }
 
     #[test]
@@ -272,32 +458,44 @@ mod tests {
     }
 
     #[test]
-    fn the_font_shrinks_until_the_rows_fit() {
-        // 30 个字、每字宽等于字号，框宽 200：字号 20 折 3 行要 75 高，放不进 60；缩到 16 正好。
-        let rows = |size: f32| (30. * size / 200.).ceil() as usize;
+    fn spare_width_wins_over_shrinking_and_overflow_is_explicit() {
+        let rows = |size: f32, width: f32| (30. * size / width).ceil() as usize;
+        let fit = fit((200., 60.), (300., 60.), 20., rows).unwrap();
+        assert_eq!(fit.font_size, 20.);
+        assert_eq!(fit.width, 300.);
+        assert!(super::fit((40., 20.), (40., 20.), 16., |_, _| 4).is_none());
         assert_eq!(
-            fit(60., 20., rows),
-            Fit {
-                font_size: 16.,
-                height: 60.,
-            }
-        );
-        // 放得下就不缩。
-        assert_eq!(
-            fit(100., 20., rows),
-            Fit {
-                font_size: 20.,
-                height: 100.,
-            }
+            super::fit((40., 100.), (40., 100.), 6., |_, _| 1)
+                .unwrap()
+                .font_size,
+            9.
         );
     }
 
     #[test]
-    fn the_font_stops_at_nine_pixels_and_the_box_grows() {
-        let fit = fit(20., 16., |_| 4);
-        assert_eq!(fit.font_size, 9.);
-        assert_eq!(fit.height, 4. * 9. * LINE_HEIGHT);
-        // 起始字号本来就小：直接从 9 开始。
-        assert_eq!(super::fit(100., 6., |_| 1).font_size, 9.);
+    fn expansion_stops_at_ui_edges_and_other_blocks() {
+        let white = [255; 3];
+        let a = area(1, 1, 10, 10);
+        let room = room(a, IMAGE, &[area(20, 1, 35, 15)], white, |p| {
+            Some(if p.y == 13 { [0; 3] } else { white })
+        });
+        assert_eq!(room, area(1, 1, 19, 13));
+        assert!(room.intersect(area(20, 1, 35, 15)).is_none());
+    }
+
+    #[test]
+    fn smooth_backgrounds_follow_the_ramp_but_dividers_do_not() {
+        let a = area(4, 5, 36, 15);
+        let ramp = gradient(a, IMAGE, |p| Some([p.x as u8 * 2, 120, 240])).unwrap();
+        assert_eq!(ramp.0, 90.);
+        assert!(ramp.1[0] < ramp.2[0]);
+        assert!(
+            gradient(a, IMAGE, |p| Some([
+                if p.x < 20 { 10 } else { 110 },
+                120,
+                240
+            ]))
+            .is_none()
+        );
     }
 }

@@ -137,17 +137,18 @@
       "privacy": "Recognition happens entirely on this device. Neither images nor recognized text are uploaded.",
       "uninstallContent": "New images will no longer be recognized; recognized text is kept."
     },
+    "ocrModelUninstallContent": "Uninstall {{name}}? Choose another model for any feature using it. Previously recognized text will be kept.",
+    "ocrModelUninstallTitle": "Uninstall recognition model",
     "retry": "Retry",
     "screenshot": {
       "captureFailed": "Screen capture failed",
       "description": "Select an area of the screen to annotate, copy, save or pin it, take a scrolling capture, recognize its text or translate it.",
       "feature": "Press the shortcut and the screen freezes; drag to select an area or click a window, then annotate it and copy, save or pin it to the screen, or take a scrolling capture. After capturing you can also recognize the text, or put the translation right over the original.",
-      "how": "Capture and the interface run in the extension's own process, which waits in the background while the extension is enabled so the shortcut responds at once. Text recognition is done by the Image Text Recognition extension and translation by the Translate extension, so no recognition model is downloaded twice. Windows captures with GDI; macOS uses ScreenCaptureKit and needs macOS 12.3 or later.",
-      "installContent": "Screenshot uses Image Text Recognition to read the text in screenshots, and it is not installed on this computer. Install it too?",
-      "installTitle": "Install Screenshot",
+      "how": "Capture and annotations run locally. On Windows x64, choose a PP-OCRv6 model to read text and use the Translate extension to translate it. Capture on macOS requires version 12.3 or later.",
+      "modelUnsupported": "PP-OCR is unavailable on this platform. Capture, scrolling capture and annotations are still available.",
       "name": "Screenshot",
       "needed": "Required extensions",
-      "neededDescription": "Image Text Recognition reads the text and Translate translates it. Without Translate, translating a screenshot is unavailable.",
+      "neededDescription": "Recognition uses the local PP-OCR model. Enable the Translate extension for screenshot translation.",
       "neededInstalled": "Installed",
       "needsMac": "Requires macOS 12.3 or later",
       "openSettings": "Open System Settings",
@@ -171,17 +172,20 @@
         "model": "Model",
         "modelDescription": "Fast models such as flash or lite variants work best. Reasoning models are slower.",
         "preset": "Preset",
-        "presetDescription": "Choosing one fills in the address and a suggested model. You can change both afterwards.",
+        "presetDescription": "A preset fills in the endpoint and model. Re-enter the key when switching between Hunyuan and other services.",
         "presets": {
           "bailian": "Alibaba Cloud Bailian",
           "custom": "Custom",
           "deepseek": "DeepSeek",
+          "hyLite": "Tencent Hy-MT Lite",
+          "hyPlus": "Tencent Hy-MT Plus",
+          "hyPro": "Tencent Hy-MT Pro",
           "ollama": "Ollama (this computer)",
           "siliconflow": "SiliconFlow",
           "zhipu": "Zhipu"
         },
         "prompt": "Prompt",
-        "promptDescription": "Leave empty to use the built-in prompt. {to} is replaced with the English name of the target language."
+        "promptDescription": "Leave empty for the built-in prompt and streaming screenshots with Hy-MT presets. In custom prompts, {to} is replaced with the target language in English."
       },
       "auto": "Translate newly copied foreign text automatically",
       "autoDescription": "Only text copied after you turn this on is translated. Text in your first language, or text whose language is unclear, is not translated and is not sent anywhere.",
@@ -192,7 +196,7 @@
       "cleared": "Translations cleared",
       "description": "Translate text items and show the original and the translation together in the list and the preview.",
       "engine": "Translation engine",
-      "engineDescription": "Automatic tries Volcano, Tencent and Microsoft in turn. Google usually needs a proxy in mainland China.",
+      "engineDescription": "Automatic tries Volcano, Tencent and Microsoft in order. Screenshot translation briefly skips services that time out or limit requests. Google usually needs a proxy in mainland China.",
       "engines": {
         "ai": "AI endpoint",
         "free": "Free translation (automatic)",
@@ -404,21 +408,23 @@
       "memory": "Memory",
       "speed": "Per image"
     },
-    "description": "An engine runs only while recognizing, then exits and releases all of its memory. Switching affects images copied afterwards; use “Recognize all again” for older ones.",
+    "description": "For new clipboard images only. Switching keeps your screenshot selection. Downloaded models work offline.",
     "download": "Download {{size}}",
     "footnote": "Measured on 41 test images with a Ryzen 7 9850X3D. Memory is the peak while recognizing.",
     "medium": {
       "errors": "0.3%",
       "memory": "710 MB",
-      "name": "PP-OCRv6 High accuracy",
+      "name": "PP-OCRv6 Medium",
       "speed": "1.3 s",
-      "summary": "Most accurate, even on blurry images; not for PCs under 8 GB"
+      "summary": "For complex documents and blurred text. Requires more time and memory."
     },
     "recommended": "Recommended",
+    "screenshotDescription": "Screenshot recognition and translation use only the selected PP-OCRv6 model. Choose a model to download it. Other models stay installed. Plain capture needs no model.",
+    "screenshotTitle": "Screenshot recognition model",
     "small": {
       "errors": "0.5%",
       "memory": "320 MB",
-      "name": "PP-OCRv6 Standard",
+      "name": "PP-OCRv6 Small",
       "speed": "0.4 s",
       "summary": "More accurate on small text, code and URLs"
     },
@@ -432,12 +438,13 @@
     "tiny": {
       "errors": "1%",
       "memory": "210 MB",
-      "name": "PP-OCRv6 Light",
+      "name": "PP-OCRv6 Tiny",
       "speed": "0.2 s",
       "summary": "Good for most screenshots"
     },
     "title": "Recognition engine",
-    "unavailable": "Not available yet"
+    "unavailable": "Not available yet",
+    "useModel": "Use model"
   },
   "overview": {
     "categories": {

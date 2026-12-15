@@ -1,6 +1,7 @@
-//! 翻译扩展进程：读一帧、翻译、写一帧；stdin 关闭时退出。
+//! 翻译扩展进程：一次请求返回可选的截图预览帧和一帧最终结果，stdin 关闭时退出。
 mod direction;
 mod free;
+mod hy_mt;
 mod openai;
 
 use std::io::{self, Read, Write};
@@ -59,6 +60,10 @@ fn run(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
         .build()
         .map_err(io::Error::other)?;
     let mut buffer = Vec::new();
+    if !hy_mt::replaying() && std::env::args_os().any(|arg| arg == protocol::TOKENHUB_WARM_ARG) {
+        hy_mt::warm(client.clone());
+    }
+    let mut screenshot_services = free::ScreenshotServices::default();
     while let Some(request) = protocol::read_frame::<TranslateRequest>(&mut reader, &mut buffer)? {
         let TranslateRequest::Translate {
             job_id,
@@ -68,7 +73,36 @@ fn run(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
             auto,
             engine,
         } = request;
-        let outcome = translate(&client, &text, &first, &second, auto, &engine);
+        let outcome = if job_id == protocol::STREAM_SCREENSHOT_JOB
+            && (engine.tokenhub_translation() || hy_mt::replaying())
+        {
+            match plan(&text, &first, &second, auto) {
+                Plan::Skip => TranslateOutcome::Skipped,
+                Plan::Translate { target, .. } => {
+                    let result =
+                        hy_mt::translate(&client, &engine, &text, &target, |index, value| {
+                            let frame = TranslateResponse::Progress {
+                                job_id: job_id.clone(),
+                                index,
+                                text: value.to_owned(),
+                                target: target.clone(),
+                            };
+                            protocol::write_frame(&mut writer, &frame, &mut buffer)
+                        });
+                    outcome(result, target)
+                }
+            }
+        } else {
+            translate(
+                &client,
+                &text,
+                &first,
+                &second,
+                auto,
+                &engine,
+                (job_id == protocol::SCREENSHOT_JOB).then_some(&mut screenshot_services),
+            )
+        };
         let response = TranslateResponse::Translate { job_id, outcome };
         protocol::write_frame(&mut writer, &response, &mut buffer)?;
     }
@@ -82,13 +116,16 @@ fn translate(
     second: &str,
     auto: bool,
     engine: &TranslateEngine,
+    mut screenshot: Option<&mut free::ScreenshotServices>,
 ) -> TranslateOutcome {
     let (mut target, recheck) = match plan(text, first, second, auto) {
         Plan::Skip => return TranslateOutcome::Skipped,
         Plan::Translate { target, recheck } => (target, recheck),
     };
-    let call = |target: &str| match engine {
-        TranslateEngine::Free { service } => free::translate(client, *service, text, target),
+    let mut call = |target: &str| match engine {
+        TranslateEngine::Free { service } => {
+            free::translate(client, *service, text, target, screenshot.as_deref_mut())
+        }
         TranslateEngine::OpenAi {
             base_url,
             api_key,
@@ -115,6 +152,10 @@ fn translate(
         target = second.to_owned();
         result = call(&target);
     }
+    outcome(result, target)
+}
+
+fn outcome(result: Result<Translated, Failure>, target: String) -> TranslateOutcome {
     match result {
         Ok(done) => TranslateOutcome::Done {
             text: done.text,

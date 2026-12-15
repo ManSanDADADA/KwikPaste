@@ -5,6 +5,7 @@
 
 pub mod native;
 mod session;
+mod typeset;
 mod view;
 
 use std::time::Instant;
@@ -15,7 +16,7 @@ use gpui::{
 use kwikpaste_ext_protocol::{ScreenshotEvent, ScreenshotMode};
 
 pub(crate) use session::deliver;
-pub use session::{Action, Session, Stage, View};
+pub use session::{Action, Selection, Session, Stage, View};
 
 use crate::capture::{self, Capture};
 use crate::geometry::Rect;

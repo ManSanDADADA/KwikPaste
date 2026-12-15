@@ -19,10 +19,17 @@ use kwikpaste_ui::theme::{self, ThemePreference};
 
 use crate::overlay;
 
+type Progress = Box<dyn FnMut(usize, Vec<String>, &mut App)>;
+
+struct Pending {
+    reply: oneshot::Sender<ScreenshotReply>,
+    progress: Option<Progress>,
+}
+
 /// 主程序的 `Context`，加上还在等回复的请求。
 pub struct Host {
     context: ScreenshotContext,
-    pending: HashMap<String, oneshot::Sender<ScreenshotReply>>,
+    pending: HashMap<String, Pending>,
     next_job: u64,
 }
 
@@ -118,10 +125,28 @@ fn handle(command: ScreenshotCommand, cx: &mut App) {
             ATTACHED.store(true, Ordering::SeqCst);
             apply_context(context, cx);
         }
+        ScreenshotCommand::TranslationProgress {
+            job_id,
+            offset,
+            texts,
+        } => {
+            // 调用期间释放 Host 的可变借用，覆盖层可能需要读取主题或插件状态。
+            let update = cx
+                .default_global::<Host>()
+                .pending
+                .get_mut(&job_id)
+                .and_then(|pending| pending.progress.take());
+            if let Some(mut update) = update {
+                update(offset, texts, cx);
+                if let Some(pending) = cx.default_global::<Host>().pending.get_mut(&job_id) {
+                    pending.progress = Some(update);
+                }
+            }
+        }
         ScreenshotCommand::Reply { job_id, result } => {
             match cx.default_global::<Host>().pending.remove(&job_id) {
                 Some(waiter) => {
-                    let _ = waiter.send(result);
+                    let _ = waiter.reply.send(result);
                 }
                 None => log::warn!("reply for an unknown job {job_id}"),
             }
@@ -162,11 +187,49 @@ pub fn request(
     event: impl FnOnce(String) -> ScreenshotEvent,
     cx: &mut App,
 ) -> impl Future<Output = ScreenshotReply> + 'static {
+    request_inner(files, event, None, cx)
+}
+
+/// 只给支持按段显示的任务加标记；旧主程序会原样带回任务 ID，照常完成最终回复。
+pub fn translate(
+    paragraphs: Vec<String>,
+    target: Option<String>,
+    progress: impl FnMut(usize, Vec<String>, &mut App) + 'static,
+    cx: &mut App,
+) -> impl Future<Output = ScreenshotReply> + 'static {
+    request_inner(
+        Vec::new(),
+        |job_id| ScreenshotEvent::Translate {
+            job_id,
+            paragraphs,
+            target,
+        },
+        Some(Box::new(progress)),
+        cx,
+    )
+}
+
+fn request_inner(
+    files: Vec<PathBuf>,
+    event: impl FnOnce(String) -> ScreenshotEvent,
+    progress: Option<Progress>,
+    cx: &mut App,
+) -> impl Future<Output = ScreenshotReply> + 'static {
     let (waiter, reply) = oneshot::channel();
     let host = cx.default_global::<Host>();
     host.next_job += 1;
-    let job_id = host.next_job.to_string();
-    host.pending.insert(job_id.clone(), waiter);
+    let job_id = if progress.is_some() {
+        format!("{}{}", protocol::PROGRESS_JOB_PREFIX, host.next_job)
+    } else {
+        host.next_job.to_string()
+    };
+    host.pending.insert(
+        job_id.clone(),
+        Pending {
+            reply: waiter,
+            progress,
+        },
+    );
     let sent = send(&event(job_id.clone()));
     if sent.is_err() {
         cx.default_global::<Host>().pending.remove(&job_id);
