@@ -19,6 +19,8 @@ pub fn label(key: Key) -> &'static str {
         Key::FragmentUnavailable => "所选内容已不在这条记录中",
         Key::SelectionMixedKinds => "文本不能和图片、文件一起合并",
         Key::SelectionFilesMissing => "选中的图片和文件都已不存在",
+        Key::MergeEditTextOnly => "合并编辑需要至少两条文本记录",
+        Key::ContentNotCaptured => "按当前的采集设置，这段内容不会被保存",
         Key::QrCodeNotFound => "图片里没有识别到二维码",
         Key::SplitTextOnly => "只有文本记录可以拆词",
         Key::SplitSensitiveRedacted => "敏感内容已脱敏显示，不能拆词",

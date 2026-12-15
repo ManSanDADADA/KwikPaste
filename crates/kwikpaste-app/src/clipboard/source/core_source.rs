@@ -318,6 +318,29 @@ impl ClipboardSource for CoreSource {
         .boxed()
     }
 
+    fn merge_text(
+        &self,
+        ids: Vec<Arc<str>>,
+        query: ListQuery,
+        reverse: bool,
+    ) -> BoxFuture<'static, anyhow::Result<(String, usize)>> {
+        let core = self.core.clone();
+
+        async move {
+            let ids = ids.iter().map(|id| id.to_string()).collect();
+            Ok(core
+                .merge_selected_text(ids, item_query(&query), reverse)
+                .await?)
+        }
+        .boxed()
+    }
+
+    fn create_text_item(&self, content: String) -> BoxFuture<'static, anyhow::Result<Arc<str>>> {
+        let core = self.core.clone();
+
+        async move { Ok(shared(core.create_text_item(content).await?)) }.boxed()
+    }
+
     fn restore_original_content(
         &self,
         id: Arc<str>,

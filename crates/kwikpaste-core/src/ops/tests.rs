@@ -892,6 +892,85 @@ fn text_selection_joins_in_list_order_using_full_plain_text() {
 }
 
 #[test]
+fn merged_text_follows_list_order_or_its_reverse_and_saves_as_a_new_record() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let ids: Vec<String> = ["one", "two", "three"]
+        .into_iter()
+        .map(|value| copy_in(&core, text(value)).unwrap())
+        .collect();
+    let query = ClipboardItemQuery::default();
+    let refs = block_on(core.list_item_refs(query.clone())).unwrap();
+    let in_list_order = refs
+        .iter()
+        .map(|item| block_on(core.find_item(&item.id)).unwrap().unwrap().content)
+        .collect::<Vec<_>>();
+
+    let forward = block_on(core.merge_selected_text(ids.clone(), query.clone(), false)).unwrap();
+    assert_eq!(forward.1, 0);
+    let forward = forward.0;
+    let reversed = block_on(core.merge_selected_text(ids.clone(), query.clone(), true))
+        .unwrap()
+        .0;
+    assert_eq!(forward, in_list_order.join("\n"));
+    assert_eq!(
+        reversed,
+        in_list_order
+            .iter()
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(block_on(core.merge_selected_text(ids[..1].to_vec(), query, false)).is_err());
+
+    let before = block_on(core.list_item_refs(ClipboardItemQuery::default()))
+        .unwrap()
+        .len();
+    let created = block_on(core.create_text_item(forward.clone())).unwrap();
+    assert_eq!(
+        block_on(core.find_item(&created)).unwrap().unwrap().content,
+        forward
+    );
+    let after = block_on(core.list_item_refs(ClipboardItemQuery::default()))
+        .unwrap()
+        .len();
+    assert_eq!(after, before + 1);
+    for id in &ids {
+        assert!(block_on(core.find_item(id)).unwrap().is_some());
+    }
+    assert!(block_on(core.create_text_item(" \n".into())).is_err());
+}
+
+#[test]
+fn merged_text_ignores_non_text_items_when_two_texts_remain() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let one = copy_in(&core, text("one")).unwrap();
+    let files = copy_in(
+        &core,
+        MemoryState {
+            files: Some(vec!["C:/missing.txt".into()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let two = copy_in(&core, text("two")).unwrap();
+    let query = ClipboardItemQuery::default();
+
+    let (merged, ignored) = block_on(core.merge_selected_text(
+        vec![one.clone(), files.clone(), two.clone()],
+        query.clone(),
+        true,
+    ))
+    .unwrap();
+    assert_eq!(merged, "one\ntwo");
+    assert_eq!(ignored, 1);
+
+    let error = block_on(core.merge_selected_text(vec![one, files], query, false)).unwrap_err();
+    assert!(matches!(error, crate::error::AppError::Clipboard(_)));
+}
+#[test]
 fn selection_of_images_and_files_becomes_one_file_list() {
     let fixture = Fixture::new();
     let core = fixture.start();
