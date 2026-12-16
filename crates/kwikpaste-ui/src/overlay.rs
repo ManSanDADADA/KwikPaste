@@ -35,9 +35,25 @@ impl Overlays {
 
     pub(crate) fn push_toast(&mut self, toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
         let reduce_motion = cx.reduce_motion();
-        let (generation, duration) = self.toasts.push(toast);
+        let (generation, duration, evicted) = self.toasts.push(toast);
 
         cx.notify();
+
+        // 超出堆叠上限被挤退的旧提示：不等自然停留时长，立即退场、动画结束后移除。
+        for evicted_generation in evicted {
+            cx.spawn_in(window, async move |this, cx| {
+                let exit = theme::motion::duration(theme::motion::MID, reduce_motion);
+                if exit > Duration::ZERO {
+                    cx.background_executor().timer(exit).await;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.toasts.remove(evicted_generation);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(duration).await;
             let leaving = this.update(cx, |this, cx| {
