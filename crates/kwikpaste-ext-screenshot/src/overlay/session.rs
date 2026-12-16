@@ -152,11 +152,13 @@ pub enum Press {
     Erase,
     /// 用当前工具画新标注。
     Draw,
-    /// 选区里其余的地方：截图视图取消选中标注（双击复制），文字视图选文字。
-    Inside,
+    /// 「选择」工具下拖动空白处平移选区，双击复制。
+    MoveSelection,
+    /// 文字视图里拖选文字。
+    SelectText,
     /// 丢掉选区重新框选。
     Reselect,
-    /// 有标注时在选区外按下：什么都不做，免得误丢标注。
+    /// 译文视图内，或有标注时在选区外按下。
     Ignore,
 }
 
@@ -226,6 +228,8 @@ pub struct Cursor {
 pub enum Drag {
     /// 左键按下：移动不到 4 像素松开是单击（选中窗口），否则是拖动框选。
     Select { monitor: usize, from: Point },
+    /// 按下时的抓取点和选区，拖到屏幕边缘再移回来时仍按原偏移定位。
+    MoveSelection { from: Point, start: Selection },
     /// 拖手柄改大小。
     Handle {
         handle: Handle,
@@ -535,16 +539,15 @@ impl Session {
                 self.drag = Some(Drag::Erase { k });
             }
             Press::Draw => self.draw(at, window, cx),
-            Press::Inside => match self.view {
-                View::Shot => {
-                    self.annotations.selected = None;
-                    if clicks >= 2 {
-                        self.run(Action::Copy, cx);
-                    }
+            Press::MoveSelection => {
+                self.annotations.selected = None;
+                if clicks >= 2 {
+                    self.run(Action::Copy, cx);
+                } else if let Some(start) = self.selection {
+                    self.drag = Some(Drag::MoveSelection { from: at, start });
                 }
-                View::Text => self.press_text(at, clicks),
-                View::Translate => {}
-            },
+            }
+            Press::SelectText => self.press_text(at, clicks),
             Press::Reselect => {
                 self.drag = Some(Drag::Select { monitor, from: at });
                 self.drop_selection();
@@ -731,6 +734,20 @@ impl Session {
         };
     }
 
+    /// 单击取消选中标注时忽略轻微抖动。和方向键一样，只移动裁剪框，标注留在原图位置。
+    fn move_selection(&mut self, start: Selection, from: Point, at: Point) {
+        if self.selection == Some(start) && geometry::is_click(from, at) {
+            return;
+        }
+        let rect = geometry::nudge(
+            start.rect,
+            at.x - from.x,
+            at.y - from.y,
+            self.bounds(start.monitor),
+        );
+        self.select(Some(Selection { rect, ..start }));
+    }
+
     /// 光标移动。拖动中窗口捕获了鼠标，光标可能已在别的屏上，坐标仍按起点屏算，选区夹在屏内。
     pub fn moved(&mut self, monitor: usize, at: Point, cx: &mut Context<Self>) {
         self.cursor = Some(Cursor { monitor, at });
@@ -742,6 +759,7 @@ impl Session {
                 let rect = geometry::span(from, at, self.bounds(monitor));
                 self.select(Some(Selection { monitor, rect }));
             }
+            Some(Drag::MoveSelection { from, start }) => self.move_selection(start, from, at),
             Some(Drag::Handle {
                 handle,
                 from,
@@ -816,6 +834,7 @@ impl Session {
                 };
                 self.select(rect.map(|rect| Selection { monitor, rect }));
             }
+            Drag::MoveSelection { from, start } => self.move_selection(start, from, at),
             Drag::Draw { id, .. } => {
                 if self
                     .annotations
@@ -1735,7 +1754,7 @@ fn visible_line(line: &TextLine, rect: Rect, masks: &[Rect]) -> bool {
 
 /// 有选区的屏上按下时按顺序判断：选区手柄（优先于画图）→ 选中标注的抓点 → 标注
 /// （「选择」工具点哪个是哪个，画图工具只抓已选中的）→ 橡皮擦 → 在选区里画新标注 →
-/// 选区里其余的地方 → 选区外。文字、译文视图不显示标注，只有手柄、选区里、选区外。
+/// 平移选区 → 选区外。文字、译文视图不显示标注，选区内保留各自的交互。
 fn route(
     at: Point,
     selection: Rect,
@@ -1764,10 +1783,11 @@ fn route(
         }
     }
     if selection.contains(at) {
-        return if view == View::Shot && tool.draws() {
-            Press::Draw
-        } else {
-            Press::Inside
+        return match view {
+            View::Shot if tool.draws() => Press::Draw,
+            View::Shot => Press::MoveSelection,
+            View::Text => Press::SelectText,
+            View::Translate => Press::Ignore,
         };
     }
     if annotations.is_empty() {
@@ -2126,9 +2146,25 @@ mod tests {
     }
 
     #[test]
-    fn select_on_nothing_is_a_plain_press_inside() {
+    fn select_moves_the_capture_only_on_empty_space_in_shot_view() {
+        assert_eq!(
+            shot(p(150, 150), &Annotations::default(), Tool::Select),
+            Press::MoveSelection
+        );
         let (annotations, _) = one_rect(true);
-        assert_eq!(shot(p(150, 150), &annotations, Tool::Select), Press::Inside);
+        assert_eq!(
+            shot(p(150, 150), &annotations, Tool::Select),
+            Press::MoveSelection
+        );
+        assert_eq!(
+            shot(p(300, 100), &annotations, Tool::Select),
+            Press::Handle(Handle::Top)
+        );
+    }
+
+    #[test]
+    fn text_and_translation_keep_their_own_interactions() {
+        let (annotations, _) = one_rect(true);
         // 文字视图不显示标注：画图工具、标注都不算。
         assert_eq!(
             route(
@@ -2140,7 +2176,19 @@ mod tests {
                 View::Text,
                 1.
             ),
-            Press::Inside
+            Press::SelectText
+        );
+        assert_eq!(
+            route(
+                p(150, 150),
+                SELECTION,
+                8,
+                &annotations,
+                Tool::Select,
+                View::Translate,
+                1.
+            ),
+            Press::Ignore
         );
     }
 

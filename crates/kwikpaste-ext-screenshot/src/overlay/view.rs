@@ -383,6 +383,10 @@ impl Render for OverlayView {
         let chip = selection
             .or(hovered)
             .map(|rect| self.chip(session, rect, logical(rect, k), cx));
+        // 平移时收起工具条，等松手再定位；单击或双击时不让它闪烁。
+        let settled = settled.filter(|rect| {
+            !matches!(session.drag, Some(Drag::MoveSelection { start, .. }) if start.rect != *rect)
+        });
         let toolbar_bounds = settled.and_then(|rect| {
             let measured = self.toolbar.get()?;
             let origin = geometry::toolbar_origin(logical(rect, k), measured, viewport, px(GAP));
@@ -1274,7 +1278,6 @@ fn key(event: &KeyDownEvent) -> Option<Key> {
 }
 
 /// 拖动中按拖的东西定；没在拖时按在光标处按下会做什么定（见 [`Session::route`]）。
-/// GPUI 在 Windows 上没有“移动”光标，张开 / 握住的手在那里显示成箭头。
 fn cursor_style(session: &Session, monitor: usize, cursor: Option<Point>, k: f32) -> CursorStyle {
     match &session.drag {
         Some(
@@ -1284,7 +1287,7 @@ fn cursor_style(session: &Session, monitor: usize, cursor: Option<Point>, k: f32
                 ..
             },
         ) => return resize_cursor(*handle),
-        Some(Drag::Move { .. }) => return CursorStyle::ClosedHand,
+        Some(Drag::Move { .. } | Drag::MoveSelection { .. }) => return move_cursor(true),
         Some(_) => return CursorStyle::Crosshair,
         None => {}
     }
@@ -1293,8 +1296,8 @@ fn cursor_style(session: &Session, monitor: usize, cursor: Option<Point>, k: f32
     };
     match session.route(monitor, at, k) {
         Press::Handle(handle) | Press::Grip(_, Grip::Handle(handle)) => resize_cursor(handle),
-        Press::Move(_) => CursorStyle::OpenHand,
-        Press::Inside => {
+        Press::Move(_) | Press::MoveSelection => move_cursor(false),
+        Press::SelectText => {
             let on_text = session.text_layer().is_some_and(|layer| {
                 layer
                     .line_at((at.x as f32 + 0.5, at.y as f32 + 0.5))
@@ -1308,6 +1311,17 @@ fn cursor_style(session: &Session, monitor: usize, cursor: Option<Point>, k: f32
         }
         Press::Ignore => CursorStyle::Arrow,
         Press::Grip(..) | Press::Erase | Press::Draw | Press::Reselect => CursorStyle::Crosshair,
+    }
+}
+
+/// Windows 的 GPUI 把 OpenHand 和 ClosedHand 都显示成箭头，改用可见的手形提示。
+fn move_cursor(dragging: bool) -> CursorStyle {
+    if cfg!(target_os = "windows") {
+        CursorStyle::PointingHand
+    } else if dragging {
+        CursorStyle::ClosedHand
+    } else {
+        CursorStyle::OpenHand
     }
 }
 

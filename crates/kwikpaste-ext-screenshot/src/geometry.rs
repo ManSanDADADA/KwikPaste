@@ -159,7 +159,7 @@ pub fn drag_handle(start: Rect, handle: Handle, dx: i32, dy: i32, bounds: Rect) 
     )
 }
 
-/// 方向键微调：整体平移，碰到屏幕边缘就停，大小不变。
+/// 拖动或方向键微调选区：整体平移，碰到屏幕边缘就停，大小不变。
 pub fn nudge(rect: Rect, dx: i32, dy: i32, bounds: Rect) -> Rect {
     let dx = dx
         .max(bounds.left - rect.left)
@@ -294,6 +294,20 @@ mod tests {
             nudge(rect(5, 1075, 50, 1080), -10, 10, SCREEN),
             rect(0, 1075, 45, 1080)
         );
+    }
+
+    #[test]
+    fn dragging_past_the_screen_keeps_the_selection_size() {
+        let selection = rect(100, 100, 300, 200);
+        assert_eq!(
+            nudge(selection, -800, 1600, SCREEN),
+            rect(0, 980, 200, 1080)
+        );
+        assert_eq!(
+            nudge(selection, 2000, -500, SCREEN),
+            rect(1720, 0, 1920, 100)
+        );
+        assert_eq!(nudge(SCREEN, 500, -300, SCREEN), SCREEN);
     }
 
     fn ui_rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {

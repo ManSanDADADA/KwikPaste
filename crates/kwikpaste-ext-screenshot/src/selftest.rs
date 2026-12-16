@@ -201,7 +201,7 @@ async fn closed(cx: &mut AsyncApp) {
     cx.background_executor().timer(Duration::from_secs(1)).await;
 }
 
-/// 打开自测窗口并自动框选一块。
+/// 打开自测窗口，框选后拖到左上角再回到原位，保持后续标注和识别的样图范围不变。
 fn open(path: &Path, started: Instant, cx: &mut App) -> Option<Entity<Session>> {
     let monitor = match load(path) {
         Ok(monitor) => monitor,
@@ -250,6 +250,31 @@ fn open(path: &Path, started: Instant, cx: &mut App) -> Option<Entity<Session>> 
                 session.press(0, from, 1, 1., window, cx);
                 session.moved(0, to, cx);
                 session.released(to, cx);
+
+                let initial = session.selection?;
+                let rect = initial.rect;
+                // 小图的选区中心可能落在缩放手柄上。
+                if rect.width().min(rect.height()) >= 32 {
+                    let center = Point {
+                        x: rect.left + rect.width() / 2,
+                        y: rect.top + rect.height() / 2,
+                    };
+                    session.press(0, center, 1, 1., window, cx);
+                    session.moved(0, Point::default(), cx);
+                    let corner = session.selection.map(|s| s.rect);
+                    session.released(center, cx);
+                    let expected = Rect {
+                        right: rect.width(),
+                        bottom: rect.height(),
+                        ..Rect::default()
+                    };
+                    if corner != Some(expected) || session.selection != Some(initial) {
+                        log::error!(
+                            "selftest: selection drag failed: {initial:?} → {corner:?} → {:?}",
+                            session.selection
+                        );
+                    }
+                }
                 session.selection
             })
         })
@@ -416,7 +441,7 @@ async fn drive(session: &Entity<Session>, allow_fake: bool, cx: &mut AsyncApp) {
         let Some(selection) = session.selection else {
             return;
         };
-        session.view = View::Translate;
+        // 先在截图视图注入识别结果，否则 recognized 会向未连接的宿主发请求，覆盖模拟译文。
         let lines = fake_lines(selection.rect);
         session.recognized(
             ScreenshotReply::Recognized {
@@ -436,6 +461,7 @@ async fn drive(session: &Entity<Session>, allow_fake: bool, cx: &mut AsyncApp) {
                     .map(|paragraph| format!("自测译文：{}", paragraph.text))
                     .collect()
             });
+        session.view = View::Translate;
         session.translated(
             ScreenshotReply::Translated {
                 texts,
