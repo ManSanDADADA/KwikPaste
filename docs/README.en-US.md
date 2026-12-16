@@ -61,6 +61,15 @@ After that, KwikPaste keeps itself up to date. Every update package is signature
 
 Both shortcuts can be changed in preferences. On Windows, KwikPaste can also take over <kbd>Win</kbd> + <kbd>V</kbd> from the built-in clipboard panel.
 
+### Permissions on macOS 27.3 and later
+
+Copy a line of plain text in TextEdit and press ⌥C to check your history. Then open System Settings → Privacy & Security.
+
+- **No new entry.** If macOS asks to let KwikPaste paste from other apps, allow access to save clipboard history. You can change a previous denial under Paste from Other Apps.
+- **The entry appears but doesn’t paste.** Open System & App Protection Override, click + to add KwikPaste and choose the apps you paste into. If KwikPaste is already listed, click its info button to review the apps. You can also right-click a history item, choose Copy and press ⌘V in the destination app.
+
+Ordinary copy and paste works without Full Disk Access. See [Apple’s guide to choosing specific apps](https://support.apple.com/en-us/149699).
+
 ## Features
 
 - Capture clipboard history for plain text, HTML, RTF, images, files, and folders.

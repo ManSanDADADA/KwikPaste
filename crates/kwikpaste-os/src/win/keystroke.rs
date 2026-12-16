@@ -16,10 +16,6 @@ const VK_UNASSIGNED: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
 /// （不含扩展名，不区分大小写）的前缀匹配：MobaXterm 便携版叫 `MobaXterm_Personal_<版本>.exe`。
 const SHIFT_INSERT_PASTE_APPS: [&str; 4] = ["WindTerm", "NyaTerm", "putty", "MobaXterm"];
 
-pub fn ensure_accessibility_trusted() -> io::Result<()> {
-    Ok(())
-}
-
 /// 前台是 [`SHIFT_INSERT_PASTE_APPS`] 里的终端时发 Shift+Insert，否则发 Ctrl+V。
 pub fn simulate_paste() -> io::Result<()> {
     let shift_insert =

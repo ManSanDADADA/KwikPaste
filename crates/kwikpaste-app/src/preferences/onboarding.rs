@@ -657,25 +657,8 @@ impl Onboarding {
                     });
             rows.push(self.permission_tile(
                 i18n::t("preferences:schema.settings.permissions.accessibility.title"),
-                i18n::t("preferences:schema.settings.permissions.accessibility.description"),
+                text::paste_permission_description(),
                 accessibility,
-                cx,
-            ));
-            let disk = Button::new("onboarding-full-disk", i18n::t("common:actions.open"))
-                .accessibility_label(i18n::t(
-                    "preferences:schema.settings.permissions.fullDiskAccess.title",
-                ))
-                .on_click(|_, _, _| {
-                    if let Err(error) =
-                        kwikpaste_os::mac::permissions::open_full_disk_access_settings()
-                    {
-                        log::warn!("full disk access settings could not be opened: {error}");
-                    }
-                });
-            rows.push(self.permission_tile(
-                i18n::t("preferences:schema.settings.permissions.fullDiskAccess.title"),
-                i18n::t("preferences:schema.settings.permissions.fullDiskAccess.description"),
-                disk,
                 cx,
             ));
         }
@@ -698,7 +681,11 @@ impl Onboarding {
             .flex_col()
             .gap(space(3.))
             .child(self.step_heading(
-                i18n::t("onboarding:permissions.title"),
+                i18n::t(if cfg!(target_os = "macos") {
+                    "onboarding:permissions.macosTitle"
+                } else {
+                    "onboarding:permissions.title"
+                }),
                 i18n::t(description_key),
                 cx,
             ))

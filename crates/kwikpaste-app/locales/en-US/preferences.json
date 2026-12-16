@@ -1287,8 +1287,10 @@
       },
       "permissions": {
         "accessibility": {
-          "description": "Used for quick paste, window control, and more reliable system interactions.",
-          "title": "Accessibility Permission"
+          "description": "Allow KwikPaste to send ⌘V under Privacy & Security → Accessibility.",
+          "deviceControl": "Allow KwikPaste to send ⌘V under Privacy & Security → Device Control and Data Access.",
+          "protectionOverride": "In Privacy & Security → System & App Protection Override, click + to add KwikPaste and choose the apps you paste into. If KwikPaste is listed, click ⓘ to review the apps.",
+          "title": "Automatic Paste Permission"
         },
         "adminRestartConfirm": {
           "content": "KwikPaste needs to restart with administrator privileges for this change to take effect. Windows may show a User Account Control prompt.",
@@ -1296,8 +1298,8 @@
           "title": "Restart Required"
         },
         "fullDiskAccess": {
-          "description": "Used to read required local data and access system-protected app resources.",
-          "title": "Full Disk Access Permission"
+          "description": "Clipboard history and ordinary pastes work without this permission. For protected files, allow only the folders you need under Privacy & Security.",
+          "title": "Full Disk Access (Optional)"
         },
         "runAsAdministrator": {
           "description": "Turn on to paste into apps running as administrator. KwikPaste restarts elevated.",

@@ -60,9 +60,29 @@ pub fn setting_title(setting: &Setting) -> SharedString {
     t(&key)
 }
 
+/// 首次引导、偏好和粘贴失败提示共用当前系统里的权限名称。
+#[cfg(target_os = "macos")]
+pub fn paste_permission_description() -> SharedString {
+    use kwikpaste_os::mac::permissions::{PastePermission, paste_permission};
+
+    t(match paste_permission() {
+        PastePermission::Accessibility => {
+            "preferences:schema.settings.permissions.accessibility.description"
+        }
+        PastePermission::DeviceControl => {
+            "preferences:schema.settings.permissions.accessibility.deviceControl"
+        }
+        PastePermission::ProtectionOverride => {
+            "preferences:schema.settings.permissions.accessibility.protectionOverride"
+        }
+    })
+}
+
 /// 说明是可选的：标题已经说清楚的设置不写说明。官网、源码两行显示网址。
 pub fn setting_description(setting: &Setting) -> SharedString {
     match setting.id {
+        #[cfg(target_os = "macos")]
+        "permissions.accessibility" => return paste_permission_description(),
         "about.website" => return WEBSITE_URL.into(),
         "about.github" => return REPOSITORY_URL.into(),
         _ => {}

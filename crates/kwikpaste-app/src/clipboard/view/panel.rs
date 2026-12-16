@@ -75,6 +75,8 @@ pub struct ClipboardPanel {
     groups: Entity<GroupBar>,
     group_list: Vec<Group>,
     groups_loaded: bool,
+    #[cfg(target_os = "macos")]
+    pasteboard_denied: bool,
     key_hints: bool,
     /// 双栏布局的右栏；单栏时为 `None`。
     side: Option<SidePane>,
@@ -137,6 +139,8 @@ impl ClipboardPanel {
             groups,
             group_list: Vec::new(),
             groups_loaded: false,
+            #[cfg(target_os = "macos")]
+            pasteboard_denied: false,
             key_hints: false,
             side: None,
             side_active: false,
@@ -840,6 +844,8 @@ impl ClipboardPanel {
     /// 分类、分组；设置了默认聚焦搜索框时请求编辑态。
     fn on_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_layout(window, cx);
+        #[cfg(target_os = "macos")]
+        self.check_pasteboard_access(window, cx);
         // 左栏的列表显示时拿焦点（见 `ClipboardList::on_panel_event`），按键回到左栏。
         self.set_side_active(false, cx);
         self.reload_filter_apps(cx);
@@ -916,6 +922,27 @@ impl ClipboardPanel {
         if settings.search.default_focus {
             editing::begin(EditTarget::Search, EditTrigger::Keyboard, cx);
         }
+    }
+
+    /// 只在首次发现拒绝时解释历史停更的原因。恢复授权后，下次拒绝可以再次提示。
+    #[cfg(target_os = "macos")]
+    fn check_pasteboard_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use kwikpaste_os::mac::permissions;
+
+        let denied = permissions::pasteboard_read_denied();
+        let previously_denied = std::mem::replace(&mut self.pasteboard_denied, denied);
+        if !denied || previously_denied {
+            return;
+        }
+        log::warn!("macOS denies programmatic pasteboard reads");
+        let toast = Toast::warning(t("commands:messages.pasteboardDenied"))
+            .duration(std::time::Duration::from_secs(10))
+            .action(t("commands:labels.openSystemSettings"), |_, _| {
+                if let Err(err) = permissions::open_privacy_settings() {
+                    log::warn!("macOS privacy settings could not be opened: {err}");
+                }
+            });
+        toast::show(toast, window, cx);
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

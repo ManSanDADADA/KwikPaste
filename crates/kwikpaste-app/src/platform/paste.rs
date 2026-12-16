@@ -329,14 +329,60 @@ async fn yield_and_inject(cx: &mut AsyncApp, keep_visible: bool) -> Result<Injec
         cx.background_executor().timer(SETTLE_DELAY).await;
     }
 
-    kwikpaste_os::keystroke::ensure_accessibility_trusted()
-        .map_err(|err| AppError::Other(err.into()))?;
     let foreground = foreground_window();
-    keystroke::simulate_paste().map_err(|err| AppError::Other(err.into()))?;
+    if let Err(err) = keystroke::simulate_paste() {
+        #[cfg(target_os = "macos")]
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            return Err(paste_permission_error(
+                cx,
+                panel_was_visible && keep_visible,
+            ));
+        }
+        return Err(AppError::Other(err.into()));
+    }
     Ok(InjectReport {
         panel_was_visible,
         foreground,
     })
+}
+
+/// 此时内容已经写回剪贴板。固定面板沿用错误提示，面板隐藏时只提示一次，避免每次抢走焦点。
+#[cfg(target_os = "macos")]
+fn paste_permission_error(cx: &AsyncApp, panel_visible: bool) -> AppError {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use kwikpaste_os::dialogs::{self, DialogButton};
+    use kwikpaste_os::mac::permissions;
+
+    use crate::i18n::t;
+
+    static NOTIFIED: AtomicBool = AtomicBool::new(false);
+    let message = t("commands:messages.pasteManually");
+    log::warn!(
+        "macOS paste denied ({:?}), content left on clipboard",
+        permissions::paste_permission()
+    );
+    if !panel_visible && !NOTIFIED.swap(true, Ordering::Relaxed) {
+        let title = t("preferences:schema.settings.permissions.accessibility.title");
+        let body = format!(
+            "{message}\n\n{}",
+            crate::preferences::text::paste_permission_description()
+        );
+        let buttons = [
+            DialogButton::new(t("commands:labels.openSystemSettings")),
+            DialogButton::new(t("common:actions.cancel")),
+        ];
+        cx.background_executor()
+            .spawn(async move {
+                if dialogs::show(&title, &body, &buttons) == Some(0)
+                    && let Err(err) = permissions::open_accessibility_settings()
+                {
+                    log::warn!("macOS paste settings could not be opened: {err}");
+                }
+            })
+            .detach();
+    }
+    AppError::Other(anyhow::anyhow!("{message}"))
 }
 
 /// 等用户松开全部修饰键，最多等 [`MODIFIER_RELEASE_TIMEOUT`]；返回是否已全部松开。

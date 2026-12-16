@@ -56,6 +56,7 @@ features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
+libc.workspace = true
 block2.workspace = true
 dispatch2.workspace = true
 plist.workspace = true
@@ -96,7 +97,7 @@ features = [
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
 workspace = true
-features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"]
+features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "libc"]
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 workspace = true
@@ -108,9 +109,11 @@ features = [
     "NSGeometry",
     "NSLocale",
     "NSNotification",
+    "NSObject",
     "NSOperation",
     "NSString",
     "NSURL",
+    "NSValue",
     "NSDictionary",
     "NSError",
     "block2",

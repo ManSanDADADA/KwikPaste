@@ -34,9 +34,10 @@
   },
   "permissions": {
     "description": {
-      "macos": "快贴在 macOS 上需要辅助功能和完全磁盘访问权限来完成核心工作流。",
+      "macos": "如果系统询问是否允许快贴从其他 App 粘贴，请允许以记录剪贴板历史。你也可以跳过自动粘贴，复制历史记录后手动按 ⌘V。",
       "windows": "快贴在 Windows 上需要管理员权限启动来完成部分系统级工作流。"
     },
+    "macosTitle": "设置剪贴板权限",
     "title": "开启必要权限"
   },
   "shortcuts": {

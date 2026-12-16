@@ -4,21 +4,39 @@
 //!
 //! - Windows：`SendInput` 的 Ctrl+V。默认不用 Shift+Insert：Monaco 等编辑器把 Insert 当成切换改写模式；
 //!   只有 Ctrl+V 不是粘贴的几个终端（WindTerm、PuTTY 等）改发 Shift+Insert。
-//! - macOS：CGEvent 的 ⌘V，需要「辅助功能」权限，未授权时系统静默丢弃。
+//! - macOS：按事件投递权限发送 ⌘V，受限时只投给已授权的前台应用。
 
 #[cfg(target_os = "macos")]
 use crate::mac::keystroke as platform;
 #[cfg(target_os = "windows")]
 use crate::win::keystroke as platform;
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PasteTarget {
+    Global,
+    Process(i32),
+}
+
+/// 全局事件和按应用授权是两条独立路径。拒绝时不投递，也不从定向投递重试全局投递。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn paste_target(
+    can_post: bool,
+    supports_scoped: bool,
+    trusted_pid: impl FnOnce() -> Option<i32>,
+) -> std::io::Result<PasteTarget> {
+    if can_post {
+        return Ok(PasteTarget::Global);
+    }
+    if supports_scoped && let Some(pid) = trusted_pid() {
+        return Ok(PasteTarget::Process(pid));
+    }
+    Err(std::io::ErrorKind::PermissionDenied.into())
+}
+
 /// 向系统事件队列投递一次粘贴（Windows Ctrl+V，少数终端 Shift+Insert；macOS ⌘V），落到当前前台窗口。
 pub fn simulate_paste() -> std::io::Result<()> {
     platform::simulate_paste()
-}
-
-/// 确认 macOS 辅助功能权限；未授权时打开系统设置引导用户授权。
-pub fn ensure_accessibility_trusted() -> std::io::Result<()> {
-    platform::ensure_accessibility_trusted()
 }
 
 /// 全局快捷键命中时用户还按着修饰键；Windows 上 Alt / Win 在没有其它按键参与时松开，会激活目标窗口的
@@ -31,4 +49,37 @@ pub fn mask_modifier_release() -> std::io::Result<()> {
 /// 用户是否还按着任意修饰键（Ctrl / Shift / Alt / Win，macOS 是 ⌃ ⇧ ⌥ ⌘）。
 pub fn modifiers_pressed() -> bool {
     platform::modifiers_pressed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_post_access_needs_no_target_request() {
+        for scoped in [false, true] {
+            assert_eq!(
+                paste_target(true, scoped, || unreachable!()).unwrap(),
+                PasteTarget::Global
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_paste_checks_the_current_target_each_time() {
+        assert_eq!(
+            paste_target(false, true, || Some(42)).unwrap(),
+            PasteTarget::Process(42)
+        );
+        assert_eq!(
+            paste_target(false, true, || None).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            paste_target(false, false, || unreachable!())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
 }

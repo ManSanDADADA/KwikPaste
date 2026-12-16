@@ -34,9 +34,10 @@
   },
   "permissions": {
     "description": {
-      "macos": "On macOS, KwikPaste needs Accessibility and Full Disk Access for the core workflow.",
+      "macos": "If prompted, allow KwikPaste to paste from other apps to save clipboard history. You can skip automatic paste and press ⌘V after copying a history item.",
       "windows": "On Windows, KwikPaste needs administrator launch for some system-level workflows."
     },
+    "macosTitle": "Set Up Clipboard Access",
     "title": "Enable Permissions"
   },
   "shortcuts": {

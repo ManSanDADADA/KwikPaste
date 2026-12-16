@@ -1277,8 +1277,10 @@
       },
       "permissions": {
         "accessibility": {
-          "description": "用于快捷粘贴、窗口控制和更稳定的系统交互。",
-          "title": "辅助功能访问权限"
+          "description": "在「隐私与安全性 → 辅助功能」中允许快贴发送 ⌘V。",
+          "deviceControl": "在「隐私与安全性 → 设备控制和数据访问」中允许快贴发送 ⌘V。",
+          "protectionOverride": "在「隐私与安全性 → 系统与 App 保护覆盖」中点「＋」添加快贴，选择允许快贴粘贴到的 App。若已添加，请点快贴旁的 ⓘ 检查范围。",
+          "title": "自动粘贴权限"
         },
         "adminRestartConfirm": {
           "content": "快贴需要以管理员权限重启后，此设置才会生效。Windows 可能会弹出用户账户控制确认窗口。",
@@ -1286,8 +1288,8 @@
           "title": "需要重启"
         },
         "fullDiskAccess": {
-          "description": "用于读取必要的本地数据和访问受系统保护的应用资源。",
-          "title": "完全磁盘访问权限"
+          "description": "记录和粘贴普通内容无需此权限。访问受保护的文件时，可在「隐私与安全性」中只允许所需文件夹。",
+          "title": "完全磁盘访问权限（可选）"
         },
         "runAsAdministrator": {
           "description": "需要往以管理员身份运行的程序里粘贴时开启；开启后快贴会以管理员身份重启。",
