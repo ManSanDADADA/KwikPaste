@@ -17,6 +17,7 @@
 // --features <list> pass Cargo features through to `tauri bundle` (for example,
 //                    `e2e-overrides` in the local self-update driver).
 // --no-sign        skips the updater signatures (no TAURI_SIGNING_PRIVATE_KEY).
+// --local-extensions <dir> includes locally built helpers in unsigned Windows packages only.
 //
 // Usage: node scripts/release/package-native.mjs --target <triple> --out <dir> [options]
 import { spawnSync } from "node:child_process";
@@ -24,6 +25,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
 } from "node:fs";
@@ -136,6 +138,8 @@ const parseArgs = (argv) => {
       options.features = argv[++index];
     } else if (arg === "--no-sign") {
       options.sign = false;
+    } else if (arg === "--local-extensions") {
+      options.localExtensions = resolve(argv[++index]);
     } else {
       throw new Error(`unknown argument ${arg}`);
     }
@@ -150,6 +154,17 @@ const parseArgs = (argv) => {
   }
   if (options.osGateTest && options.identity !== "test") {
     throw new Error("--os-gate-test only goes with --identity test");
+  }
+  if (
+    options.localExtensions &&
+    (options.sign ||
+      options.identity !== "production" ||
+      targetInfo(options.target).os !== "windows" ||
+      process.env.KWIKPASTE_OFFICIAL_BUILD !== undefined)
+  ) {
+    throw new Error(
+      "--local-extensions requires a local Windows --no-sign build",
+    );
   }
 
   return options;
@@ -214,7 +229,22 @@ const packageWindows = (cli, options, version, info, release) => {
   const builtSetup = join(release, "bundle", "nsis", setupName);
   const renderDir = join(release, "nsis", info.arch);
 
-  bundle(cli, options, "nsis", []);
+  const configs = [];
+  if (options.localExtensions) {
+    const resources = {};
+    for (const name of readdirSync(options.localExtensions)) {
+      if (!/^kwikpaste-ext-[a-z0-9-]+\.exe$/.test(name)) {
+        throw new Error(`unexpected local extension file: ${name}`);
+      }
+      resources[join(options.localExtensions, name)] =
+        `local-extensions/${name}`;
+    }
+    if (!Object.keys(resources).length) {
+      throw new Error("no local extensions to package");
+    }
+    configs.push(JSON.stringify({ bundle: { resources } }));
+  }
+  bundle(cli, options, "nsis", configs);
   copyWithSig(builtSetup, join(options.out, setupName), options.sign);
   produced.push(setupName);
   const renderOut = join(options.out, "nsis", info.arch);
@@ -256,6 +286,9 @@ const packageWindows = (cli, options, version, info, release) => {
     info.arch,
     "-OutDir",
     options.out,
+    ...(options.localExtensions
+      ? ["-LocalExtensions", options.localExtensions]
+      : []),
   ]);
   const zipName = `KwikPaste_${version}_${info.arch}_portable.zip`;
   if (options.sign) {

@@ -296,6 +296,50 @@ fn real_ocr_install_disable_reinstall_and_uninstall_take_effect_without_restart(
 
 #[cfg(target_os = "windows")]
 #[test]
+fn local_package_uses_all_bundled_helpers_without_changing_installed_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = temp.path().join("local-extensions");
+    fs::create_dir(&local).unwrap();
+    let mut store = ExtensionStore::load(temp.path().join("extensions"));
+    store.local_dir = Some(local.clone());
+
+    for id in ["screenshot", "translate", "wetype", "ocr"]
+        .into_iter()
+        .chain(OCR_TIERS)
+    {
+        let name = executable_name(id).unwrap();
+        let bundled = local.join(&name);
+        fs::write(&bundled, b"current").unwrap();
+        assert!(store.resolve(id).is_none());
+        let source = staged(&temp, "stage", b"download");
+        store
+            .install(id, "1.0.0", known(id).unwrap(), &source)
+            .unwrap();
+        assert_eq!(store.resolve(id).as_ref(), Some(&bundled));
+        store.set_enabled(id, false).unwrap();
+        assert!(store.resolve(id).is_none());
+        store.set_enabled(id, true).unwrap();
+        let normal = ExtensionStore::load(store.dir.clone());
+        assert_eq!(fs::read(normal.resolve(id).unwrap()).unwrap(), b"download");
+    }
+
+    store.select_ocr(OcrTarget::History, "ocr-small").unwrap();
+    store
+        .select_ocr(OcrTarget::Screenshot, "ocr-medium")
+        .unwrap();
+    assert_eq!(store.resolve_ocr(), store.resolve("ocr-small"));
+    assert_eq!(
+        store.resolve_ppocr(OcrTarget::Screenshot).unwrap().1,
+        local.join(executable_name("ocr-medium").unwrap())
+    );
+    fs::remove_file(local.join(executable_name("ocr-medium").unwrap())).unwrap();
+    assert!(store.resolve_ppocr(OcrTarget::Screenshot).is_none());
+    fs::remove_file(local.join(executable_name("screenshot").unwrap())).unwrap();
+    assert!(store.resolve("screenshot").is_none());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
 fn ocr_engine_resolution_keeps_feature_gate_and_falls_back() {
     let temp = tempfile::tempdir().unwrap();
     let store = ExtensionStore::load(temp.path().join("extensions"));

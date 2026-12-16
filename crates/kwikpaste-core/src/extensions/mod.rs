@@ -60,6 +60,8 @@ pub type InstalledExtensions = BTreeMap<String, InstalledExtension>;
 
 pub(crate) struct ExtensionStore {
     dir: PathBuf,
+    #[cfg(any(kwikpaste_local_extensions, test))]
+    local_dir: Option<PathBuf>,
     installed: RwLock<InstalledExtensions>,
     operations: tokio::sync::Mutex<()>,
 }
@@ -136,6 +138,13 @@ impl ExtensionStore {
         });
         Self {
             dir,
+            #[cfg(all(kwikpaste_local_extensions, not(test)))]
+            local_dir: std::env::current_exe()
+                .map(|exe| exe.with_file_name("local-extensions"))
+                .inspect_err(|err| log::error!("cannot locate bundled extensions: {err}"))
+                .ok(),
+            #[cfg(test)]
+            local_dir: None,
             installed: RwLock::new(installed),
             operations: Default::default(),
         }
@@ -169,12 +178,19 @@ impl ExtensionStore {
         if entry.protocol != known(id).ok()? {
             return None;
         }
-        let exe = self
-            .dir
-            .join(id)
-            .join(&entry.version)
-            .join(executable_name(id).ok()?);
-        exe.is_file().then_some(exe)
+        let name = executable_name(id).ok()?;
+        let installed = self.dir.join(id).join(&entry.version).join(&name);
+        if !installed.is_file() {
+            return None;
+        }
+        // 仅本地包替换执行路径。保留安装、启用、协议和模型选择的原有约束；
+        // 随包文件缺失时不悄悄运行旧版本，也不覆盖用户下载的文件。
+        #[cfg(any(kwikpaste_local_extensions, test))]
+        if let Some(dir) = &self.local_dir {
+            let local = dir.join(name);
+            return local.is_file().then_some(local);
+        }
+        Some(installed)
     }
 
     /// 历史识别仍由图片文字识别扩展控制，未选 PP-OCR 时使用系统引擎。

@@ -8,7 +8,8 @@
         KwikPaste/portable.txt
     The exe is the same binary the installer ships; the marker file next to it
     (name must match MARKER_FILENAME in src-tauri/src/core/portable.rs) switches
-    the app into portable mode. The in-app updater extracts the only .exe entry.
+    the app into portable mode. Official update packages have exactly one .exe.
+    Local unsigned builds may additionally carry local-extensions/ beside the app.
 
     Used by the release workflows and the local packaging script. Kept ASCII-only
     so Windows PowerShell 5.1 reads it correctly without a BOM. Prints the zip path.
@@ -28,7 +29,9 @@ param(
     [string] $Arch,
 
     [Parameter(Mandatory = $true)]
-    [string] $OutDir
+    [string] $OutDir,
+
+    [string] $LocalExtensions
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +55,12 @@ $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.Zi
 try {
     [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $exe, 'KwikPaste/KwikPaste.exe', $level)
     [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $marker, 'KwikPaste/portable.txt', $level)
+    if ($LocalExtensions) {
+        foreach ($file in Get-ChildItem -LiteralPath $LocalExtensions -File -Filter 'kwikpaste-ext-*.exe') {
+            $entry = 'KwikPaste/local-extensions/' + $file.Name
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $entry, $level)
+        }
+    }
 }
 finally {
     $zip.Dispose()
