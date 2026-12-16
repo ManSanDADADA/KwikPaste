@@ -129,7 +129,12 @@ struct Entry {
     leaving: bool,
 }
 
-/// 正在显示的提示，按出现顺序自上而下排列。
+/// 同一时刻最多同时可见的 toast 数（堆叠上限，超出后最旧一条让位淡出）。
+const MAX_VISIBLE_TOASTS: usize = 3;
+/// 堆叠时旧 toast 露出的边缘高度（px）。
+const STACK_STEP: f32 = 10.;
+
+/// 正在显示的提示，全部堆叠在顶部同一锚点，最新在最上层，旧卡只露出上边缘。
 #[derive(Default)]
 pub(crate) struct ToastStack {
     entries: Vec<Entry>,
@@ -144,7 +149,9 @@ impl ToastStack {
     /// 加入一条提示，返回它的代次和停留时长，供调用方安排消失。
     ///
     /// 同 key 的提示原地替换内容并换成新代次，旧代次的计时到期后什么也不做。
-    pub(crate) fn push(&mut self, toast: Toast) -> (u64, Duration) {
+    /// 超出堆叠上限时，最旧且未在退场的提示提前让位（置退场态），其代次随返回值一并给出，
+    /// 调用方应在退场动画结束后移除它，而不是等到其自然停留时长。
+    pub(crate) fn push(&mut self, toast: Toast) -> (u64, Duration, Vec<u64>) {
         self.next_generation += 1;
         let generation = self.next_generation;
 
@@ -159,7 +166,7 @@ impl ToastStack {
             entry.message = toast.message;
             entry.action = toast.action;
             entry.leaving = false;
-            return (generation, toast.duration);
+            return (generation, toast.duration, Vec::new());
         }
 
         self.entries.push(Entry {
@@ -171,7 +178,22 @@ impl ToastStack {
             leaving: false,
         });
 
-        (generation, toast.duration)
+        // 只统计活跃（未退场）的提示，超出上限时最旧的一条让位。
+        let mut evicted = Vec::new();
+        while self.entries.iter().filter(|entry| !entry.leaving).count() > MAX_VISIBLE_TOASTS {
+            let Some(oldest) = self
+                .entries
+                .iter_mut()
+                .filter(|entry| !entry.leaving)
+                .min_by_key(|entry| entry.generation)
+            else {
+                break;
+            };
+            oldest.leaving = true;
+            evicted.push(oldest.generation);
+        }
+
+        (generation, toast.duration, evicted)
     }
 
     /// 开始退场；该代次已被替换或移除时返回 false。
@@ -195,24 +217,61 @@ impl ToastStack {
     pub(crate) fn render(&self, _: &mut Window, cx: &mut App) -> AnyElement {
         let reduce_motion = cx.reduce_motion();
 
-        // antd：容器距顶 8 px，每条提示外包 8 px 内边距。
+        // 堆叠布局：全部落在顶部同一锚点，活跃卡最新在最上层，旧卡仅露出上边缘；
+        // 退场卡沉底并淡出。层叠顺序由绘制顺序决定（后绘制者在上层），故数组依次为：
+        // [退场卡…, 活跃卡旧→新]，最旧先绘制在最下、最新最后绘制在最上。
+        let active: Vec<&Entry> = self.entries.iter().filter(|e| !e.leaving).collect();
+        let leaving: Vec<&Entry> = self.entries.iter().filter(|e| e.leaving).collect();
+
+        let mut children: Vec<AnyElement> = Vec::with_capacity(self.entries.len());
+        for (j, entry) in leaving.into_iter().enumerate() {
+            let top = (active.len() + j) as f32 * STACK_STEP;
+            children.push(toast_row(entry, top, reduce_motion));
+        }
+
+        // 活跃卡：先算出每张的 top（最新 top=0、最旧 top=(n-1)*STEP），再按旧→新入数组。
+        let mut stacked: Vec<(f32, &Entry)> = active
+            .into_iter()
+            .rev()
+            .enumerate()
+            .map(|(i, entry)| (i as f32 * STACK_STEP, entry))
+            .collect();
+        stacked.reverse();
+        for (top, entry) in stacked {
+            children.push(toast_row(entry, top, reduce_motion));
+        }
+
         v_flex()
             .absolute()
             .top(space(2.))
             .left_0()
             .right_0()
-            .items_center()
-            .children(self.entries.iter().map(|entry| {
-                let capsule = div().max_w_full().p(space(2.)).child(ToastCapsule {
-                    kind: entry.kind,
-                    message: entry.message.clone(),
-                    action: entry.action.clone(),
-                });
-
-                animate(capsule, entry.generation, entry.leaving, reduce_motion)
-            }))
+            .children(children)
             .into_any_element()
     }
+}
+
+/// 一行绝对定位的提示：占满容器宽度并把胶囊水平居中，`top` 控制堆叠位置。
+fn toast_row(entry: &Entry, top: f32, reduce_motion: bool) -> AnyElement {
+    let capsule = div().max_w_full().p(space(2.)).child(ToastCapsule {
+        kind: entry.kind,
+        message: entry.message.clone(),
+        action: entry.action.clone(),
+    });
+
+    h_flex()
+        .absolute()
+        .top(px(top))
+        .left_0()
+        .right_0()
+        .justify_center()
+        .child(animate(
+            capsule,
+            entry.generation,
+            entry.leaving,
+            reduce_motion,
+        ))
+        .into_any_element()
 }
 
 /// 进场：自上方 8 px 淡入；退场：淡出。系统关闭动画时直接显示与移除。
@@ -339,8 +398,8 @@ mod tests {
     #[test]
     fn same_key_replaces_in_place() {
         let mut stack = ToastStack::default();
-        let (first, _) = stack.push(Toast::success("one").key("copy"));
-        let (second, _) = stack.push(Toast::error("two").key("copy"));
+        let (first, _, _) = stack.push(Toast::success("one").key("copy"));
+        let (second, _, _) = stack.push(Toast::error("two").key("copy"));
 
         assert_eq!(stack.entries.len(), 1);
         assert_eq!(stack.entries[0].message, "two");
@@ -355,7 +414,7 @@ mod tests {
     #[test]
     fn toasts_without_key_stack_in_order() {
         let mut stack = ToastStack::default();
-        let (first, duration) = stack.push(Toast::info("a"));
+        let (first, duration, _) = stack.push(Toast::info("a"));
         stack.push(Toast::info("b").duration(Duration::from_secs(1)));
 
         assert_eq!(duration, motion::TOAST);
@@ -371,6 +430,29 @@ mod tests {
         stack.remove(first);
         assert_eq!(stack.entries.len(), 1);
         assert!(!stack.is_empty());
+    }
+
+    #[test]
+    fn visible_cap_evicts_oldest_active() {
+        let mut stack = ToastStack::default();
+        for i in 0..MAX_VISIBLE_TOASTS + 1 {
+            stack.push(Toast::info(format!("t{i}")));
+        }
+
+        // 最旧的一条被挤退，其余仍活跃。
+        assert_eq!(stack.entries.len(), MAX_VISIBLE_TOASTS + 1);
+        let active = stack
+            .entries
+            .iter()
+            .filter(|entry| !entry.leaving)
+            .collect::<Vec<_>>();
+        assert_eq!(active.len(), MAX_VISIBLE_TOASTS);
+        assert!(
+            active[0].message.to_string().starts_with('t'),
+            "t0 应已被挤退"
+        );
+        assert_eq!(stack.entries[0].message.to_string(), "t0");
+        assert!(stack.entries[0].leaving);
     }
 
     #[test]
