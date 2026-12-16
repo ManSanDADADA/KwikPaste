@@ -2,6 +2,27 @@
 
 All notable changes to KwikPaste are documented here.
 
+## 2.1.0 - 2026-12-17
+
+- New Screenshot extension (install it under Preferences → Extensions): press Alt+A (Control+Alt+A on macOS) to freeze the screen and select an area, mark it up with rectangles, ellipses, arrows, pen, highlighter, text, numbered steps, mosaic and blur, then copy, save or pin it to the screen. Long screenshots scroll manually or automatically. After capturing you can also recognize the text or translate the whole image; the translation is laid out where the original text was, and you can copy it or export the translated image.
+- The Translate extension's AI settings add Tencent Hunyuan Translation Lite, Plus and Pro presets. With them, screenshot translations appear while they are being translated.
+- Image Text Recognition can use a different PP-OCR model for screenshots and for clipboard history.
+- Redesigned Preferences: pages are grouped by purpose (General, Shortcuts, Look & Layout, Window & Preview, Copy & Paste, Capture & Privacy, Groups & Sorting, History & Storage, Sync, Extensions, About & Help); Look & Layout has a live preview at the top; press Ctrl+K (⌘K on macOS) to search settings and jump straight to a result; Extensions lists installed ones first, then the rest.
+- Redesigned Sync page: LAN sync and remote sync have their own tabs; you create or join a remote sync group right on the page, can test a self-hosted server before connecting, and are asked to confirm before turning on Sync Full History.
+- History & Storage can check for missing-file records: it counts the plain file records whose paths are all gone and removes them only after you confirm. The original files are never deleted, and favorite, pinned, grouped and annotated records are always kept.
+- New Offline Mode (Preferences → General): no update checks, announcements or extension catalog downloads; remote sync, translation and WeType sync pause. LAN sync keeps working.
+- Card times moved to the top right and turn into action buttons on hover.
+- PEM certificates and keys are previewed in a monospace font with their original line breaks.
+- Copied text is saved as copied, keeping its leading and trailing blank lines; the editor adds three text tools: trim whitespace, remove blank lines, and join lines within paragraphs.
+- In a narrow clipboard window, the filter chips in the search box shorten or collapse into +N, and the image viewer toolbar wraps instead of shifting while you zoom.
+- The update window opens on the screen that shows the clipboard window.
+- Clicking one of KwikPaste's own windows, such as Preferences, now hides the clipboard window like a click anywhere else.
+- On macOS, new installs open the clipboard with Control+Alt+C (Option-only shortcuts don't work in password fields), and Preferences explains why.
+- On macOS 27.3 and later, paste permission follows the new per-app authorization, and KwikPaste points you to the matching System Settings page when it is missing. Ordinary copy and paste doesn't need Full Disk Access.
+- Pasting into MobaXterm (including its portable build) uses Shift+Insert, so it no longer fails.
+- WPS: several pictures copied at once paste back as separate pictures; pictures embedded in text are captured too; and pictures in HTML records keep working after WPS removes its temporary files.
+- On Windows, pasting an HTML record no longer adds a duplicate record.
+
 ## 2.0.13 - 2026-11-29
 
 - New Smooth Scrolling option (Preferences → Window): choose how the list glides when you turn the mouse wheel (off, fast, default, slow). The default is smoother than before.
