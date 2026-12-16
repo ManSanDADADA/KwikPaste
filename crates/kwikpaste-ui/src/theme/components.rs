@@ -40,9 +40,13 @@ pub struct OnboardingTokens {
     pub done_background: Hsla,
 }
 
-/// 偏好设置导航的常态、悬停和选中状态，禁用的分段控件，以及材质磁贴示意图的着色。
+/// 偏好设置的内容底色、导航状态、分段控件和材质示意图。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreferencesTokens {
+    pub content_background: Hsla,
+    /// 偏好窗口正文直接承载长说明，在系统背板上使用独立的不透明度。
+    pub content_backdrop: Hsla,
+    pub sidebar_backdrop: Hsla,
     pub nav_selected: Hsla,
     pub nav_hover: Hsla,
     pub choice_disabled_opacity: f32,
@@ -219,13 +223,13 @@ fn kind_tag(foreground: Hsla) -> KindTag {
 pub fn icon_button(tokens: &super::semantic::SemanticTokens) -> IconButtonTokens {
     IconButtonTokens {
         foreground: tokens.text.secondary,
-        hover: tokens.fill.default,
+        hover: tokens.fill.subtle,
         pressed: tokens.fill.strong,
         selected: tokens.accent.solid.opacity(0.13),
         selected_hover: tokens.accent.solid.opacity(0.2),
         chip_foreground: tokens.text.primary,
-        chip_background: tokens.fill.default,
-        chip_hover: tokens.fill.strong,
+        chip_background: tokens.item.selected,
+        chip_hover: tokens.item.selected_hover,
     }
 }
 
@@ -239,6 +243,38 @@ pub fn input(tokens: &super::semantic::SemanticTokens) -> InputTokens {
     }
 }
 
+/// 外观页实时示例的桌面、控件及不同材质下的面板。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppearancePreviewTokens {
+    pub sky: [Hsla; 2],
+    pub wave: [Hsla; 2],
+    pub crest: [Hsla; 2],
+    pub caption: Hsla,
+    pub zoom: Hsla,
+    pub panel: Hsla,
+    pub mica: Hsla,
+    pub frosted: Hsla,
+    pub border: Hsla,
+}
+
+/// 跟随实际生效的窗口明暗，系统主题变化时一并更新模拟桌面。
+fn appearance_preview(light: bool) -> AppearancePreviewTokens {
+    use super::palette::{Color, DARK_PREVIEW, LIGHT_PREVIEW};
+    let p = if light { LIGHT_PREVIEW } else { DARK_PREVIEW };
+    let panel = p.panel.hsla();
+    AppearancePreviewTokens {
+        sky: p.sky.map(Color::hsla),
+        wave: p.wave.map(Color::hsla),
+        crest: p.crest.map(Color::hsla),
+        caption: p.caption.hsla(),
+        zoom: p.zoom.hsla(),
+        panel,
+        mica: panel.opacity(0.82),
+        frosted: panel.opacity(0.59),
+        border: p.border.hsla(),
+    }
+}
+
 /// 反复出现的组件状态集合，由语义层一次构建并驻留。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComponentTokens {
@@ -248,6 +284,7 @@ pub struct ComponentTokens {
     pub reorder: ReorderTokens,
     pub onboarding: OnboardingTokens,
     pub preferences: PreferencesTokens,
+    pub appearance_preview: AppearancePreviewTokens,
     pub input: InputTokens,
     pub group_chip: GroupChipTokens,
     pub card_row: CardRowTokens,
@@ -265,9 +302,19 @@ pub struct ComponentTokens {
 }
 
 impl ComponentTokens {
-    /// 从角色语义层生成全部组件状态，保留现有像素值。
+    /// 从角色语义层生成全部组件状态。
     pub fn from_semantic(s: &super::semantic::SemanticTokens) -> Self {
+        let light = s.surface.window.l > s.text.primary.l;
+        // 浅色用中性灰衬托白色分组，深色面板本身已与分组有明度差。
+        let content_background = if light {
+            s.surface.window
+        } else {
+            s.surface.panel
+        }
+        .alpha(1.);
+
         Self {
+            appearance_preview: appearance_preview(light),
             icon_button: icon_button(s),
             quick_action: QuickActionTokens {
                 disabled_opacity: 0.4,
@@ -283,7 +330,10 @@ impl ComponentTokens {
                 done_background: s.status.success.solid.opacity(0.12),
             },
             preferences: PreferencesTokens {
-                nav_selected: s.fill.default,
+                content_background,
+                content_backdrop: content_background.alpha(0.94),
+                sidebar_backdrop: s.surface.window.alpha(0.86),
+                nav_selected: s.item.selected,
                 nav_hover: s.fill.subtle,
                 choice_disabled_opacity: 0.5,
                 material_wallpaper: material_wallpaper(s),
@@ -298,12 +348,12 @@ impl ComponentTokens {
                 hover: s.fill.default,
                 selected: s.accent.subtle,
                 foreground: s.text.secondary,
-                selected_foreground: s.accent.solid,
+                selected_foreground: s.accent.text,
             },
             card_row: CardRowTokens {
                 background: s.surface.panel,
-                hover: s.item.text_hover,
-                active: s.accent.subtle,
+                hover: s.fill.faint,
+                active: s.item.selected,
                 checked: s.accent.subtle,
                 border: s.border.subtle,
             },
@@ -321,7 +371,7 @@ impl ComponentTokens {
                     },
                     TagStateTokens {
                         background: s.accent.subtle,
-                        foreground: s.accent.solid,
+                        foreground: s.accent.text,
                         border: s.accent.border,
                     },
                     TagStateTokens {
@@ -360,8 +410,8 @@ impl ComponentTokens {
                 foreground: s.text.primary,
                 hover: s.item.text_hover,
                 pressed: s.fill.strong,
-                danger: s.status.danger.solid,
-                disabled: s.text.muted,
+                danger: s.status.danger.text,
+                disabled: s.text.disabled,
             },
             tooltip: TooltipTokens {
                 background: s.surface.spotlight,

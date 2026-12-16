@@ -1,11 +1,10 @@
 //! 主面板快捷键说明。
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
-    rems,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Rems,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
-use kwikpaste_ui::theme::{TextSize, space};
+use kwikpaste_ui::theme::{TextSize, px_rems, space};
 use kwikpaste_ui::{DialogSpec, KpStyled as _, Shortcut, form_dialog, theme};
 
 use super::panel::ClipboardPanel;
@@ -115,7 +114,8 @@ fn keys_of(settings: &Settings, action: PanelAction) -> Vec<String> {
 }
 
 /// 弹框标题、按钮和上下内边距大约占的高度：列表最高为窗口高减去这些，放不下时在框内滚动。
-const DIALOG_CHROME: f32 = 200.;
+const DIALOG_CHROME: Rems = px_rems(200.);
+const ROW_HEIGHT: Rems = space(9.);
 
 /// 在当前面板窗口打开快捷键列表。只读说明，只有一个确定按钮。
 pub fn show(window: &mut Window, cx: &mut Context<ClipboardPanel>) {
@@ -133,9 +133,13 @@ fn content(window: &mut Window, cx: &mut App) -> AnyElement {
     let tokens = theme::semantic(cx);
     let settings = core_host::core(cx).map_or_else(Settings::default, |core| core.settings());
     let translate = core_host::core(cx).is_some_and(|core| core.translate_enabled());
-    let max_height = (window.viewport_size().height - px(DIALOG_CHROME))
-        .max(px(160.))
-        .min(rems(30.).to_pixels(window.rem_size()));
+
+    // 首屏按完整的单行快捷键分配高度，长文案依然允许换行和滚动。
+    let rem = window.rem_size();
+    let heading = TextSize::Xs.line_height().to_pixels(rem) + space(1.).to_pixels(rem);
+    let row = ROW_HEIGHT.to_pixels(rem);
+    let available = window.viewport_size().height - DIALOG_CHROME.to_pixels(rem) - heading;
+    let max_height = heading + row * (available / row).floor().clamp(4., 12.);
 
     div()
         .id("clipboard-shortcuts")
@@ -149,10 +153,11 @@ fn content(window: &mut Window, cx: &mut App) -> AnyElement {
                 .enumerate()
                 .flat_map(|(section, (title, actions))| {
                     let heading = div()
+                        .flex_none()
                         .when(section > 0, |heading| heading.mt(space(3.)))
                         .pb(space(1.))
                         .kp_text(TextSize::Xs)
-                        .text_color(tokens.text.muted)
+                        .text_color(tokens.text.secondary)
                         .child(t(title));
                     let listed = actions.iter().filter(move |action| {
                         translate || **action != PanelAction::TranslateSelected
@@ -165,8 +170,8 @@ fn content(window: &mut Window, cx: &mut App) -> AnyElement {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(space(4.))
-                            .min_h(rems(2.25))
+                            .gap(space(2.))
+                            .min_h(ROW_HEIGHT)
                             .py(space(1.))
                             .when(index > 0, |row| {
                                 row.border_t_1().border_color(tokens.border.divider)

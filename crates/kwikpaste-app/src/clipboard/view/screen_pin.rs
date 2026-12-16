@@ -25,8 +25,8 @@ use gpui::{
 };
 use kwikpaste_os::geometry::{Point, Rect, Size, follow_cursor};
 use kwikpaste_ui::{
-    Button, IconName,
-    theme::{self, TextSize, fonts, radius, space},
+    Button, ButtonSize, IconName,
+    theme::{self, TextSize, fonts, px_rems, radius, space},
 };
 
 use super::{host::ItemHost, image_cache::decode_rotated, list::error_toast};
@@ -46,7 +46,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 const MIN_SIDE: f64 = 40.;
 /// 最大放大倍数（设备像素 / 原图像素）。
 const MAX_ZOOM: f64 = 8.;
-/// 悬停按钮条要求的最小窗口（逻辑像素）；更小的窗口只靠双击关闭。
+/// 悬停按钮条要求的最小窗口（设计像素，随文字缩放）；更小的窗口只靠双击关闭。
 const BAR_ROOM: (f32, f32) = (132., 44.);
 /// 复制成功后对勾显示多久。
 const COPIED_FOR: Duration = Duration::from_secs(1);
@@ -543,7 +543,8 @@ impl ScreenPin {
         }));
     }
 
-    fn toolbar(&self, zoom: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 切换原图和译图时多一个操作，窄贴图上以图标代替文字，避免工具条被左边界切掉。
+    fn toolbar(&self, zoom: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = theme::semantic(cx);
         let reset = cx.entity().downgrade();
         let copy = reset.clone();
@@ -568,6 +569,13 @@ impl ScreenPin {
             }),
             _ => None,
         };
+        let compact = switch.is_some()
+            && window.viewport_size().width < px_rems(232.).to_pixels(window.rem_size());
+        let size = if compact {
+            ButtonSize::XSmall
+        } else {
+            ButtonSize::Small
+        };
         div()
             .absolute()
             .top(space(1.))
@@ -581,18 +589,20 @@ impl ScreenPin {
             .shadow(tokens.shadow.float())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(switch.map(|(id, label, tooltip)| {
-                Button::new(format!("pin-{id}"), label)
-                    .ghost()
-                    .small()
-                    .tooltip(tooltip)
-                    .on_click(move |_, _, cx| {
-                        toggle.update(cx, |pin, cx| pin.toggle_original(cx)).ok();
-                    })
+                let id = format!("pin-{id}");
+                let button = if compact {
+                    Button::icon(id, IconName::Languages, tooltip)
+                } else {
+                    Button::new(id, label).ghost().tooltip(tooltip)
+                };
+                button.size(size).on_click(move |_, _, cx| {
+                    toggle.update(cx, |pin, cx| pin.toggle_original(cx)).ok();
+                })
             }))
             .child(
                 Button::new("pin-zoom", format!("{:.0}%", zoom * 100.))
                     .ghost()
-                    .small()
+                    .size(size)
                     .tooltip(t("preview:pin.resetZoom"))
                     .on_click(move |_, window, cx| {
                         reset
@@ -610,14 +620,14 @@ impl ScreenPin {
                     },
                     t("preview:pin.copy"),
                 )
-                .small()
+                .size(size)
                 .on_click(move |_, window, cx| {
                     copy.update(cx, |pin, cx| pin.copy(window, cx)).ok();
                 }),
             )
             .child(
                 Button::icon("pin-close", IconName::Close, t("preview:pin.close"))
-                    .small()
+                    .size(size)
                     .on_click(|_, window, _| window.remove_window()),
             )
     }
@@ -660,8 +670,8 @@ impl Render for ScreenPin {
         };
 
         let bar = self.hovered
-            && viewport.width.as_f32() >= BAR_ROOM.0
-            && viewport.height.as_f32() >= BAR_ROOM.1;
+            && viewport.width >= px_rems(BAR_ROOM.0).to_pixels(window.rem_size())
+            && viewport.height >= px_rems(BAR_ROOM.1).to_pixels(window.rem_size());
         let pin = div()
             .id("screen-pin")
             .relative()
@@ -698,7 +708,7 @@ impl Render for ScreenPin {
                     .border_1()
                     .border_color(tokens.border.divider),
             )
-            .when(bar, |pin| pin.child(self.toolbar(zoom, cx)))
+            .when(bar, |pin| pin.child(self.toolbar(zoom, window, cx)))
     }
 }
 

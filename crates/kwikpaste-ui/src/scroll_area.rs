@@ -15,6 +15,7 @@ pub struct ScrollArea {
     id: ElementId,
     handle: ScrollHandle,
     content: Div,
+    direct: bool,
 }
 
 impl ScrollArea {
@@ -24,7 +25,13 @@ impl ScrollArea {
             id: id.into(),
             handle: handle.clone(),
             content: div(),
+            direct: false,
         }
+    }
+    /// 让每一行直接参与滚动布局，供 ScrollHandle::scroll_to_item 按真实行高定位。
+    pub fn direct_children(mut self) -> Self {
+        self.direct = true;
+        self
     }
 }
 
@@ -43,18 +50,21 @@ impl Styled for ScrollArea {
 
 impl RenderOnce for ScrollArea {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let body = if self.direct {
+            self.content
+        } else {
+            div().child(self.content)
+        };
         div()
             .relative()
             .size_full()
             .min_h_0()
             .overflow_hidden()
             .child(
-                div()
-                    .id(self.id.clone())
+                body.id(self.id.clone())
                     .size_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.handle)
-                    .child(self.content),
+                    .track_scroll(&self.handle),
             )
             .child(
                 Scrollbar::vertical(&self.handle)

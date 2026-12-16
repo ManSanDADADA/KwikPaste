@@ -12,7 +12,7 @@ use kwikpaste_ui::{
 };
 use kwikpaste_updater::extensions::{ExtensionStatus, OperationState};
 
-use super::extensions::{Action, status_text};
+use super::extensions::{Action, CatalogNotice, shared_catalog_error, status_text};
 use super::{Preferences, row_frame, text};
 use crate::i18n;
 
@@ -29,6 +29,7 @@ struct Choice {
     removable: Option<&'static str>,
     recommended: bool,
     trailing: Option<SharedString>,
+    error: Option<SharedString>,
     action: Option<(String, Action)>,
 }
 
@@ -139,6 +140,9 @@ impl Preferences {
             .map(|(id, _)| *id);
         let any_busy = tiers.iter().any(|(_, status)| busy(status));
 
+        let failed = shared_catalog_error(statuses);
+        let notice = model_notice(&tiers, self.settings.general.offline_mode, failed);
+
         let mut choices = Vec::new();
         if target == OcrTarget::History {
             choices.push(Choice {
@@ -146,6 +150,7 @@ impl Preferences {
                 checked: active.is_none(),
                 recommended: false,
                 trailing: None,
+                error: None,
                 removable: None,
                 action: (active.is_some() && !any_busy)
                     .then(|| ("ocr".into(), Action::SelectOcr(target))),
@@ -162,6 +167,8 @@ impl Preferences {
                     Some(i18n::t("preferences:ocrEngine.useModel")),
                     Some(Action::SelectOcr(target)),
                 )
+            } else if notice.is_some() {
+                (None, None)
             } else if matches!(status.operation, OperationState::Error { .. }) {
                 (
                     Some(i18n::t("preferences:extensions.retry")),
@@ -184,47 +191,49 @@ impl Preferences {
                 recommended: *id == RECOMMENDED,
                 removable: (status.installed.is_some() && !any_busy).then_some(*id),
                 trailing,
+                error: match &status.operation {
+                    OperationState::Error { message } if !failed => Some(message.clone().into()),
+                    _ => None,
+                },
                 action: action
                     .filter(|_| !any_busy)
                     .map(|action| ((*id).to_owned(), action)),
             });
         }
-        let error = tiers
-            .iter()
-            .find_map(|(_, status)| match &status.operation {
-                OperationState::Error { message } => Some(SharedString::from(message.clone())),
-                _ => None,
-            });
-
         let options = choices
             .into_iter()
             .map(|choice| {
                 let removable = choice.removable;
-                div()
+                let key = choice.key;
+                let option = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(space(2.))
                     .child(self.render_choice(choice, cx))
                     .when_some(removable, |row, id| {
                         row.child(
-                            Button::new(
-                                format!("ocr-remove-{id}"),
-                                i18n::t("preferences:extensions.uninstall"),
-                            )
-                            .small()
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.run_extension_action(
-                                        id.to_owned(),
-                                        Action::RemoveModel,
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
+                            div().ml_auto().child(
+                                Button::new(
+                                    format!("ocr-remove-{id}"),
+                                    i18n::t("preferences:extensions.uninstall"),
+                                )
+                                .small()
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.run_extension_action(
+                                            id.to_owned(),
+                                            Action::RemoveModel,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
                         )
                     })
-                    .into_any_element()
+                    .into_any_element();
+                self.target_row(key, option, cx)
             })
             .collect::<Vec<_>>();
         row_frame(first, tokens)
@@ -258,15 +267,11 @@ impl Preferences {
                                     })),
                             ),
                     )
-                    .child(div().flex().flex_col().gap(space(1.)).children(options))
-                    .when_some(error, |column, error| {
-                        column.child(
-                            div()
-                                .kp_text(TextSize::Xs)
-                                .text_color(tokens.status.danger.solid)
-                                .child(error),
-                        )
+                    .when_some(notice, |column, notice| {
+                        let banner = self.catalog_banner(notice, cx);
+                        column.child(self.target_row("ocr.modelNotice", banner, cx))
                     })
+                    .child(div().flex().flex_col().gap(space(1.5)).children(options))
                     .child(
                         div()
                             .kp_text(TextSize::Xs)
@@ -287,6 +292,7 @@ impl Preferences {
         div()
             .id(SharedString::from(format!("ocr-engine-{}", choice.key)))
             .flex_1()
+            .flex_basis(rems(16.))
             .min_w_0()
             .role(Role::RadioButton)
             .aria_label(name.clone())
@@ -310,6 +316,8 @@ impl Preferences {
             .when(choice.checked, |row| row.bg(tokens.accent.subtle))
             .when(clickable, |row| {
                 row.cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(|style| style.border_color(tokens.accent.solid))
                     .hover(|style| style.bg(tokens.item.hover))
             })
             .when_some(choice.action, |row, (id, action)| {
@@ -332,20 +340,22 @@ impl Preferences {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(space(2.))
-                            .child(div().kp_text(TextSize::Sm).child(name))
+                            .gap_x(space(2.))
+                            .gap_y(space(1.))
+                            .child(div().min_w_0().kp_text(TextSize::Sm).child(name))
                             .when(choice.recommended, |line| {
                                 line.child(
                                     Tag::new(i18n::t("preferences:ocrEngine.recommended"))
                                         .color(TagColor::Primary),
                                 )
                             })
-                            .child(div().flex_1())
                             .when_some(choice.trailing, |line, trailing| {
                                 line.child(
                                     div()
-                                        .flex_none()
+                                        .ml_auto()
+                                        .min_w_0()
                                         .kp_text(TextSize::Xs)
                                         .text_color(if clickable {
                                             tokens.accent.text
@@ -384,10 +394,41 @@ impl Preferences {
                                         &format!("preferences:ocrEngine.{}.{stat}", choice.key),
                                     )))
                             })),
-                    ),
+                    )
+                    .when_some(choice.error, |column, error| {
+                        column.child(
+                            div()
+                                .kp_text(TextSize::Xs)
+                                .text_color(tokens.status.danger.text)
+                                .child(error),
+                        )
+                    }),
             )
             .into_any_element()
     }
+}
+
+/// 已下载的档位可继续切换。只有需要下载的模型才受离线和目录不可用影响。
+fn model_notice(
+    tiers: &[(&str, &ExtensionStatus)],
+    offline: bool,
+    failed: bool,
+) -> Option<CatalogNotice> {
+    if !tiers.iter().any(|(_, s)| !s.ocr_model_ready && !busy(s)) {
+        return None;
+    }
+    if offline {
+        return Some(CatalogNotice::Offline);
+    }
+    if failed {
+        return Some(CatalogNotice::Failed);
+    }
+    tiers
+        .iter()
+        .all(|(_, s)| {
+            !s.ocr_model_ready && s.catalog.is_none() && matches!(s.operation, OperationState::Idle)
+        })
+        .then_some(CatalogNotice::ModelsUnavailable)
 }
 
 pub(super) fn busy(status: &ExtensionStatus) -> bool {
@@ -416,4 +457,44 @@ fn radio(checked: bool, tokens: &SemanticTokens) -> AnyElement {
             circle.child(div().size(space(2.)).rounded_full().bg(tokens.accent.solid))
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_notices_distinguish_downloads_from_local_choices_and_individual_errors() {
+        let mut model = ExtensionStatus {
+            id: "ocr-tiny".into(),
+            catalog: None,
+            installed: None,
+            operation: OperationState::Idle,
+            update_available: false,
+            ocr_model_ready: false,
+        };
+        let entries = [("ocr-tiny", &model)];
+        assert_eq!(
+            model_notice(&entries, false, false),
+            Some(CatalogNotice::ModelsUnavailable)
+        );
+        assert_eq!(
+            model_notice(&entries, true, true),
+            Some(CatalogNotice::Offline)
+        );
+
+        model.operation = OperationState::Error {
+            message: "test".into(),
+        };
+        let entries = [("ocr-tiny", &model)];
+        assert_eq!(model_notice(&entries, false, false), None);
+        assert_eq!(
+            model_notice(&entries, false, true),
+            Some(CatalogNotice::Failed)
+        );
+
+        model.ocr_model_ready = true;
+        assert_eq!(model_notice(&[("ocr-tiny", &model)], true, true), None);
+        assert_eq!(model_notice(&[], false, false), None);
+    }
 }

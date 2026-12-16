@@ -8,12 +8,12 @@ use std::{fmt, rc::Rc, time::Duration};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px, rems, svg,
+    Window, div, px, rems,
 };
 use gpui_base::{animation::cubic_bezier, h_flex, v_flex};
 
 use crate::{
-    overlay,
+    Icon, IconName, overlay,
     styled::KpStyled as _,
     theme::{self, TextSize, motion, radius, space},
 };
@@ -269,11 +269,11 @@ impl ToastCapsule {
 impl RenderOnce for ToastCapsule {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::semantic(cx);
-        let icon_color = match self.kind {
-            ToastKind::Info => tokens.status.info.solid,
-            ToastKind::Success => tokens.status.success.solid,
-            ToastKind::Warning => tokens.status.warning.solid,
-            ToastKind::Error => tokens.status.danger.solid,
+        let (icon, color) = match self.kind {
+            ToastKind::Info => (IconName::Info, tokens.status.info.text),
+            ToastKind::Success => (IconName::CircleCheck, tokens.status.success.text),
+            ToastKind::Warning => (IconName::TriangleAlert, tokens.status.warning.text),
+            ToastKind::Error => (IconName::CircleX, tokens.status.danger.text),
         };
 
         // antd message：内边距 9 px 12 px（(controlHeightLG − 22) / 2、paddingSM），圆角 borderRadiusLG，
@@ -292,12 +292,11 @@ impl RenderOnce for ToastCapsule {
             .kp_text(TextSize::Sm)
             .line_height(rems(1.375))
             .child(
-                svg()
+                div()
+                    .flex()
                     .flex_none()
-                    .mt(rems(0.1875))
-                    .size(rems(1.))
-                    .text_color(icon_color)
-                    .data(status_icon(self.kind)),
+                    .mt(space(0.75))
+                    .child(Icon::new(icon).size(space(4.)).color(color)),
             )
             .child(div().min_w_0().child(self.message))
             .children(self.action.map(|action| {
@@ -313,24 +312,6 @@ impl RenderOnce for ToastCapsule {
             }))
     }
 }
-
-/// antd message 的实心圆形状态图标（@ant-design/icons-svg 4.5.0，MIT 许可）。
-fn status_icon(kind: ToastKind) -> &'static [u8] {
-    match kind {
-        ToastKind::Info => INFO_CIRCLE_FILLED,
-        ToastKind::Success => CHECK_CIRCLE_FILLED,
-        ToastKind::Warning => EXCLAMATION_CIRCLE_FILLED,
-        ToastKind::Error => CLOSE_CIRCLE_FILLED,
-    }
-}
-
-pub(crate) const CHECK_CIRCLE_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896"><path d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448 448-200.6 448-448S759.4 64 512 64zm193.5 301.7l-210.6 292a31.8 31.8 0 01-51.7 0L318.5 484.9c-3.8-5.3 0-12.7 6.5-12.7h46.9c10.2 0 19.9 4.9 25.9 13.3l71.2 98.8 157.2-218c6-8.3 15.6-13.3 25.9-13.3H699c6.5 0 10.3 7.4 6.5 12.7z"/></svg>"#;
-
-pub(crate) const CLOSE_CIRCLE_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" fill-rule="evenodd" viewBox="64 64 896 896"><path d="M512 64c247.4 0 448 200.6 448 448S759.4 960 512 960 64 759.4 64 512 264.6 64 512 64zm127.98 274.82h-.04l-.08.06L512 466.75 384.14 338.88c-.04-.05-.06-.06-.08-.06a.12.12 0 00-.07 0c-.03 0-.05.01-.09.05l-45.02 45.02a.2.2 0 00-.05.09.12.12 0 000 .07v.02a.27.27 0 00.06.06L466.75 512 338.88 639.86c-.05.04-.06.06-.06.08a.12.12 0 000 .07c0 .03.01.05.05.09l45.02 45.02a.2.2 0 00.09.05.12.12 0 00.07 0c.02 0 .04-.01.08-.05L512 557.25l127.86 127.87c.04.04.06.05.08.05a.12.12 0 00.07 0c.03 0 .05-.01.09-.05l45.02-45.02a.2.2 0 00.05-.09.12.12 0 000-.07v-.02a.27.27 0 00-.05-.06L557.25 512l127.87-127.86c.04-.04.05-.06.05-.08a.12.12 0 000-.07c0-.03-.01-.05-.05-.09l-45.02-45.02a.2.2 0 00-.09-.05.12.12 0 00-.07 0z"/></svg>"#;
-
-pub(crate) const EXCLAMATION_CIRCLE_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896"><path d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448 448-200.6 448-448S759.4 64 512 64zm-32 232c0-4.4 3.6-8 8-8h48c4.4 0 8 3.6 8 8v272c0 4.4-3.6 8-8 8h-48c-4.4 0-8-3.6-8-8V296zm32 440a48.01 48.01 0 010-96 48.01 48.01 0 010 96z"/></svg>"#;
-
-pub(crate) const INFO_CIRCLE_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896"><path d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448 448-200.6 448-448S759.4 64 512 64zm32 664c0 4.4-3.6 8-8 8h-48c-4.4 0-8-3.6-8-8V456c0-4.4 3.6-8 8-8h48c4.4 0 8 3.6 8 8v272zm-32-344a48.01 48.01 0 010-96 48.01 48.01 0 010 96z"/></svg>"#;
 
 #[cfg(test)]
 mod tests {
@@ -371,14 +352,5 @@ mod tests {
         stack.remove(first);
         assert_eq!(stack.entries.len(), 1);
         assert!(!stack.is_empty());
-    }
-
-    #[test]
-    fn status_icons_are_svg() {
-        for kind in ToastKind::ALL {
-            let svg = std::str::from_utf8(status_icon(kind)).unwrap();
-            assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
-            assert!(svg.ends_with("</svg>"));
-        }
     }
 }

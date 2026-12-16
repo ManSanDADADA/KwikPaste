@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase,
     Div, ElementId, Entity, EventEmitter, FontStyle, FontWeight, HighlightStyle, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, ParentElement as _, Render, RenderImage, Role, ScrollDelta, ScrollHandle,
+    MouseMoveEvent, ParentElement as _, Render, RenderImage, ScrollDelta, ScrollHandle,
     ScrollWheelEvent, SharedString, Stateful, StatefulInteractiveElement as _, StrikethroughStyle,
     Styled as _, StyledText, UnderlineStyle, UniformListScrollHandle, WeakEntity, Window,
     WindowBounds, WindowKind, WindowOptions, canvas, div, img, point, prelude::FluentBuilder as _,
@@ -25,7 +25,8 @@ use kwikpaste_core::{
     translate::{TranslateFailure, TranslationState, TranslationView},
 };
 use kwikpaste_ui::{
-    Button, Icon, IconName, KpStyled as _, MenuEntry, MenuItem, MenuTrigger, dismiss_menu,
+    Button, Glyph, Icon, IconButtonLook, IconName, KpStyled as _, MenuEntry, MenuItem, MenuTrigger,
+    dismiss_menu, icon_button,
     theme::{self, TextSize, px_rems, radius, space},
 };
 
@@ -554,13 +555,15 @@ impl PreviewPanel {
                             .window_drag_area()
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .kp_text(TextSize::Xs)
-                            .text_color(tokens.text.secondary)
-                            .child(meta),
-                    ),
+                    .when(!meta.is_empty(), |title| {
+                        title.child(
+                            div()
+                                .truncate()
+                                .kp_text(TextSize::Xs)
+                                .text_color(tokens.text.secondary)
+                                .child(meta),
+                        )
+                    }),
             )
             .when_some(payload, |header, payload| {
                 header.child(
@@ -571,25 +574,19 @@ impl PreviewPanel {
                         .gap(space((8.) / 4.))
                         .when(self.can_translate(), |row| {
                             row.child(
-                                div()
-                                    .id("preview-translate")
-                                    .role(Role::Button)
-                                    .aria_label(t("preview:translation.translate"))
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(space((24.) / 4.))
-                                    .rounded(radius::SM)
-                                    .cursor_pointer()
-                                    .text_color(tokens.text.secondary)
-                                    .hover(|style| {
-                                        style.bg(tokens.fill.subtle).text_color(tokens.text.primary)
-                                    })
-                                    .on_click(cx.listener(|_, _, _, cx| {
+                                icon_button(
+                                    cx,
+                                    "preview-translate",
+                                    Glyph::Icon(IconName::Languages),
+                                    t("preview:translation.translate"),
+                                    None,
+                                    IconButtonLook::Text,
+                                )
+                                .on_click(cx.listener(
+                                    |_, _, _, cx| {
                                         cx.emit(PreviewEvent::Translate);
-                                    }))
-                                    .child(Icon::new(IconName::Languages).size(space(4.))),
+                                    },
+                                )),
                             )
                         })
                         .when_some(self.image_text, |row, current| {
@@ -1286,7 +1283,7 @@ impl PreviewPanel {
                         .gap(space((8.) / 4.))
                         .rounded(radius::MD)
                         .px(space((8.) / 4.))
-                        .py(space((6.) / 4.))
+                        .py(space(1.))
                         .when(!file.exists, |row| {
                             row.opacity(theme::components(cx).preview_file.missing_opacity)
                         })
@@ -1388,8 +1385,12 @@ fn segment(key: &str, selected: bool, cx: &App) -> Stateful<Div> {
         theme::Appearance::Dark => tokens.fill.default,
     };
 
+    let label = t(key);
     div()
         .id(SharedString::from(format!("preview-view-{key}")))
+        .role(gpui::Role::Tab)
+        .aria_label(label.clone())
+        .aria_selected(selected)
         .flex()
         .items_center()
         .h(space((20.) / 4.))
@@ -1409,7 +1410,7 @@ fn segment(key: &str, selected: bool, cx: &App) -> Stateful<Div> {
                     .hover(|style| style.text_color(tokens.text.primary))
             }
         })
-        .child(t(key))
+        .child(label)
 }
 
 /// 分段切换的底框（1.x antd `Segmented size="small"`）。

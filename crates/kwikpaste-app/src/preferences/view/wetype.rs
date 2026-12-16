@@ -12,11 +12,11 @@ use kwikpaste_ui::{
     toast::{self, Toast},
 };
 
-use super::{Preferences, note_row, setting_row};
+use super::{Preferences, note_row, section_block, setting_row};
 use crate::{core_host, i18n};
 
 impl Preferences {
-    /// 启用中的微信输入法扩展的设置行，是它那一页的第二块；第一行不画分隔线。
+    /// 配对进度和设备状态一起展示，收发选项独立成组。
     pub(super) fn render_wetype(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tokens = theme::semantic(cx);
         let state = core_host::core(cx)
@@ -108,6 +108,17 @@ impl Preferences {
             rows.push(note_row(false, text, color, tokens));
         }
 
+        let pairing = section_block(
+            Some(i18n::t("preferences:extensions.wetype.pairingGroup")),
+            None,
+            vec![self.target_row(
+                "extensions.wetype.pair",
+                div().flex().flex_col().children(rows).into_any_element(),
+                cx,
+            )],
+            tokens,
+        );
+        let mut transfers = Vec::new();
         let options = &self.settings.extensions.wetype;
         for (path, key, checked) in [
             ("extensions.wetype.sendText", "sendText", options.send_text),
@@ -123,15 +134,24 @@ impl Preferences {
             ),
         ] {
             let title = i18n::t(&format!("preferences:extensions.wetype.{key}"));
-            rows.push(setting_row(
-                false,
+            let row = setting_row(
+                transfers.is_empty(),
                 title.clone(),
                 SharedString::default(),
                 Some(self.render_lan_switch(path, checked, title, cx)),
                 tokens,
-            ));
+            );
+            transfers.push(self.target_row(path, row, cx));
         }
-        rows
+        vec![
+            pairing,
+            section_block(
+                Some(i18n::t("preferences:schema.sections.lanContent.title")),
+                None,
+                transfers,
+                tokens,
+            ),
+        ]
     }
 
     /// 输入手机上显示的 6 位配对码；配对最多等 90 秒，结果用 toast 告知。

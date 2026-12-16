@@ -20,7 +20,7 @@ use kwikpaste_ui::{
 };
 use serde_json::json;
 
-use super::{CONTROL_WIDTH, Preferences, row_frame, row_label, setting_row};
+use super::{CONTROL_WIDTH, Preferences, row_frame, row_label, section_block, setting_row};
 use crate::{clipboard::model::translation::language_name, core_host, i18n};
 
 /// AI 接口预设：标识、地址、建议的模型。选了就填好地址和模型，都可以再改。
@@ -139,7 +139,8 @@ pub(super) struct TranslateControls {
     /// 是否有写入在跑。
     writing: Rc<Cell<bool>>,
     /// 「更多选项」（提示词）是否展开，只在这个窗口存活期间保留。
-    more: bool,
+    /// 展开提示词后只在首次布局时补齐编辑框，手动滚动不再触发。
+    prompt_reveal: Option<Rc<Cell<bool>>>,
 }
 
 impl TranslateControls {
@@ -242,7 +243,7 @@ impl TranslateControls {
             saved,
             pending: Rc::default(),
             writing: Rc::default(),
-            more: false,
+            prompt_reveal: None,
         };
         (controls, subscriptions)
     }
@@ -333,7 +334,8 @@ impl Preferences {
                 && (self.translate.base_url.value(cx).as_ref() == TOKENHUB_URL)
                     == (id != "deepseek")
                 && self.translate.api_key.value(cx).as_ref() == expected_key
-                && self.render_translate(cx).len() > 5;
+                && self.render_translate(cx).len() == 4
+                && self.translate_ai_rows(cx).len() >= 5;
         }
         self.translate
             .base_url
@@ -409,7 +411,26 @@ impl Preferences {
         .detach();
     }
 
-    /// 启用中的翻译扩展的设置行，是翻译页的第二块。
+    /// 用稳定的字段名追踪焦点，让键盘进入下一组时滚动到对应的整行。
+    fn translation_row(
+        &self,
+        first: bool,
+        name: &'static str,
+        description: SharedString,
+        control: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let row = setting_row(
+            first,
+            key(name),
+            description,
+            Some(control),
+            theme::semantic(cx),
+        );
+        self.target_row(name, row, cx)
+    }
+
+    /// 先选择引擎和语言，AI 配置紧随其后。显示行为和批量清理分别操作。
     pub(super) fn render_translate(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tokens = theme::semantic(cx);
         let controls = &self.translate;
@@ -420,97 +441,157 @@ impl Preferences {
                 .accessibility_label(label)
                 .into_any_element()
         };
+        let none = SharedString::default;
+
+        let languages = vec![
+            self.translation_row(
+                true,
+                "engine",
+                if options.engine == TranslateEngineKind::Ai {
+                    none()
+                } else {
+                    key("engineDescription")
+                },
+                select(&controls.engine, key("engine")),
+                cx,
+            ),
+            self.translation_row(
+                false,
+                "firstLanguage",
+                key("firstLanguageDescription"),
+                select(&controls.first, key("firstLanguage")),
+                cx,
+            ),
+            self.translation_row(
+                false,
+                "secondLanguage",
+                none(),
+                select(&controls.second, key("secondLanguage")),
+                cx,
+            ),
+        ];
+        let mut blocks = vec![section_block(
+            Some(key("languageGroup")),
+            None,
+            languages,
+            tokens,
+        )];
+        if options.engine == TranslateEngineKind::Ai {
+            blocks.push(section_block(
+                Some(key("engines.ai")),
+                None,
+                self.translate_ai_rows(cx),
+                tokens,
+            ));
+        }
+        let behavior = vec![
+            self.translation_row(
+                true,
+                "showOnCards",
+                key("showOnCardsDescription"),
+                self.render_lan_switch(
+                    "extensions.translate.showOnCards",
+                    options.show_on_cards,
+                    key("showOnCards"),
+                    cx,
+                ),
+                cx,
+            ),
+            self.translation_row(
+                false,
+                "auto",
+                key("autoDescription"),
+                self.render_lan_switch("extensions.translate.auto", options.auto, key("auto"), cx),
+                cx,
+            ),
+        ];
+        blocks.push(section_block(
+            Some(key("behaviorGroup")),
+            None,
+            behavior,
+            tokens,
+        ));
+
+        let clear = {
+            let entity = cx.entity().downgrade();
+            Button::new("translate-clear", key("clearConfirm")).on_click(move |_, window, cx| {
+                if let Some(entity) = entity.upgrade() {
+                    entity.update(cx, |this, cx| this.clear_translations(window, cx));
+                }
+            })
+        };
+        let clear = self.translation_row(
+            true,
+            "clear",
+            key("clearDescription"),
+            clear.into_any_element(),
+            cx,
+        );
+        blocks.push(section_block(None, None, vec![clear], tokens));
+        blocks
+    }
+
+    /// 接口预设和凭据只在选择 AI 引擎时显示，提示词按需展开。
+    fn translate_ai_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let tokens = theme::semantic(cx);
+        let controls = &self.translate;
         let input = |state: &TextInput, label: SharedString| {
             Input::new(state)
                 .width(CONTROL_WIDTH)
                 .accessibility_label(label)
                 .into_any_element()
         };
-        let none = SharedString::default;
-
         let mut rows = vec![
-            setting_row(
+            self.translation_row(
                 true,
-                key("engine"),
-                key("engineDescription"),
-                Some(select(&controls.engine, key("engine"))),
-                tokens,
+                "ai.preset",
+                key("ai.presetDescription"),
+                Select::new(&controls.preset)
+                    .width(CONTROL_WIDTH)
+                    .accessibility_label(key("ai.preset"))
+                    .into_any_element(),
+                cx,
             ),
-            setting_row(
+            self.translation_row(
                 false,
-                key("firstLanguage"),
-                key("firstLanguageDescription"),
-                Some(select(&controls.first, key("firstLanguage"))),
-                tokens,
+                "ai.baseUrl",
+                key("ai.baseUrlDescription"),
+                input(&controls.base_url, key("ai.baseUrl")),
+                cx,
             ),
-            setting_row(
+            self.translation_row(
                 false,
-                key("secondLanguage"),
-                none(),
-                Some(select(&controls.second, key("secondLanguage"))),
-                tokens,
+                "ai.apiKey",
+                SharedString::default(),
+                input(&controls.api_key, key("ai.apiKey")),
+                cx,
             ),
-            setting_row(
+            self.translation_row(
                 false,
-                key("showOnCards"),
-                key("showOnCardsDescription"),
-                Some(self.render_lan_switch(
-                    "extensions.translate.showOnCards",
-                    options.show_on_cards,
-                    key("showOnCards"),
-                    cx,
-                )),
-                tokens,
-            ),
-            setting_row(
-                false,
-                key("auto"),
-                key("autoDescription"),
-                Some(self.render_lan_switch(
-                    "extensions.translate.auto",
-                    options.auto,
-                    key("auto"),
-                    cx,
-                )),
-                tokens,
+                "ai.model",
+                key("ai.modelDescription"),
+                input(&controls.model, key("ai.model")),
+                cx,
             ),
         ];
-
-        if options.engine == TranslateEngineKind::Ai {
-            rows.push(setting_row(
-                false,
-                key("ai.preset"),
-                key("ai.presetDescription"),
-                Some(select(&controls.preset, key("ai.preset"))),
-                tokens,
-            ));
-            rows.push(setting_row(
-                false,
-                key("ai.baseUrl"),
-                key("ai.baseUrlDescription"),
-                Some(input(&controls.base_url, key("ai.baseUrl"))),
-                tokens,
-            ));
-            rows.push(setting_row(
-                false,
-                key("ai.apiKey"),
-                none(),
-                Some(input(&controls.api_key, key("ai.apiKey"))),
-                tokens,
-            ));
-            rows.push(setting_row(
-                false,
-                key("ai.model"),
-                key("ai.modelDescription"),
-                Some(input(&controls.model, key("ai.model"))),
-                tokens,
-            ));
-            let expanded = controls.more;
-            rows.push(
+        let expanded = controls.prompt_reveal.is_some();
+        rows.push(
+            self.target_row(
+                "extensions.translate.expandPrompt",
                 row_frame(false, tokens)
                     .child(
                         div()
                             .id("translate-more-options")
+                            .role(gpui::Role::Button)
+                            .aria_label(key("ai.prompt"))
+                            .aria_expanded(expanded)
+                            .tab_index(0)
+                            .rounded(theme::radius::MD)
+                            .hover(|style| style.bg(tokens.fill.faint))
+                            .focus_visible(|style| style.bg(tokens.accent.subtle))
+                            .mx(space(-1.))
+                            .px(space(1.))
+                            .min_h(space(8.))
                             .flex()
                             .items_center()
                             .gap(space(2.))
@@ -519,7 +600,11 @@ impl Preferences {
                             .kp_text(TextSize::Sm)
                             .text_color(tokens.text.secondary)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.translate.more = !this.translate.more;
+                                this.translate.prompt_reveal = this
+                                    .translate
+                                    .prompt_reveal
+                                    .is_none()
+                                    .then(|| Rc::new(Cell::new(true)));
                                 cx.notify();
                             }))
                             .child(
@@ -530,13 +615,25 @@ impl Preferences {
                                         icon.rotate(radians(-std::f32::consts::FRAC_PI_2))
                                     }),
                             )
-                            .child(i18n::t("preferences:controls.moreOptions")),
+                            .child(key("ai.prompt")),
                     )
                     .into_any_element(),
-            );
-            if expanded {
-                rows.push(
+                cx,
+            ),
+        );
+        if let Some(reveal) = controls.prompt_reveal.clone() {
+            let scroll = self.detail_scroll.clone();
+            rows.push(
+                self.target_row(
+                    "extensions.translate.prompt",
                     row_frame(false, tokens)
+                        .on_children_prepainted(move |bounds, window, _| {
+                            if reveal.replace(false)
+                                && let Some(editor) = bounds.first()
+                            {
+                                super::search::scroll_row_into_view(&scroll, *editor, None, window);
+                            }
+                        })
                         .child(
                             div()
                                 .flex()
@@ -545,32 +642,20 @@ impl Preferences {
                                 .min_w_0()
                                 .gap(space(2.))
                                 .child(row_label(
-                                    key("ai.prompt"),
+                                    SharedString::default(),
                                     key("ai.promptDescription"),
                                     tokens,
                                 ))
-                                .child(TextArea::new(&controls.prompt)),
+                                .child(
+                                    TextArea::new(&controls.prompt)
+                                        .accessibility_label(key("ai.prompt")),
+                                ),
                         )
                         .into_any_element(),
-                );
-            }
+                    cx,
+                ),
+            );
         }
-
-        let clear = {
-            let entity = cx.entity().downgrade();
-            Button::new("translate-clear", key("clearConfirm")).on_click(move |_, window, cx| {
-                if let Some(entity) = entity.upgrade() {
-                    entity.update(cx, |this, cx| this.clear_translations(window, cx));
-                }
-            })
-        };
-        rows.push(setting_row(
-            false,
-            key("clear"),
-            key("clearDescription"),
-            Some(clear.into_any_element()),
-            tokens,
-        ));
         rows
     }
 

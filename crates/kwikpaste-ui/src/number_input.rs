@@ -15,6 +15,7 @@ pub struct NumberInputState {
     state: Entity<InputState>,
     min: u64,
     max: u64,
+    zero_placeholder: bool,
 }
 
 impl NumberInputState {
@@ -26,12 +27,76 @@ impl NumberInputState {
                 .default_value(value.to_string())
         });
 
-        Self { state, min, max }
+        Self {
+            state,
+            min,
+            max,
+            zero_placeholder: false,
+        }
+    }
+
+    /// 对“0 代表不限”的数字框，非编辑态用语义提示代替数字，聚焦后仍可直接编辑 0。
+    pub fn with_zero_placeholder(
+        mut self,
+        label: SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        if self.min == 0 {
+            self.zero_placeholder = true;
+            self.set_placeholder(label, window, cx);
+            if self.clamped(cx) == 0 {
+                self.set_value(0, window, cx);
+            }
+        }
+        self
+    }
+
+    /// 跟随应用语言切换占位文字。
+    pub fn set_placeholder(&self, label: SharedString, window: &mut Window, cx: &mut App) {
+        self.state
+            .update(cx, |state, cx| state.set_placeholder(label, window, cx));
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// 正在编辑的数值仅用于界面预览，不触发保存。
+    pub fn on_edit_in<V: 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        handler: impl Fn(&mut V, bool, &mut Window, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        cx.subscribe_in(
+            &self.state,
+            window,
+            move |view, state, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::Focus | InputEvent::Blur | InputEvent::Change
+                ) {
+                    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+                    if focused || matches!(event, InputEvent::Blur) {
+                        handler(view, focused, window, cx);
+                    }
+                }
+            },
+        )
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.state.read(cx).focus_handle(cx).is_focused(window)
     }
 
     /// 外部取值变了（例如设置从别处改动）时写回，不触发提交。
     pub fn set_value(&self, value: u64, window: &mut Window, cx: &mut App) {
-        let text = value.to_string();
+        let text = if self.zero_placeholder && value == 0 && !self.is_focused(window, cx) {
+            String::new()
+        } else {
+            value.to_string()
+        };
         if self.state.read(cx).value().as_ref() == text {
             return;
         }
@@ -59,15 +124,30 @@ impl NumberInputState {
         handler: impl Fn(&mut V, u64, &mut Window, &mut Context<V>) + 'static,
     ) -> Subscription {
         let (min, max) = (self.min, self.max);
+        let zero_placeholder = self.zero_placeholder;
         cx.subscribe_in(
             &self.state,
             window,
             move |view, state, event: &InputEvent, window, cx| {
+                if zero_placeholder
+                    && matches!(event, InputEvent::Focus)
+                    && state.read(cx).value().is_empty()
+                {
+                    state.update(cx, |state, cx| {
+                        state.set_value("0", window, cx);
+                        state.select_all(window, cx);
+                    });
+                    return;
+                }
                 if !matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
                     return;
                 }
                 let value = clamp(state.read(cx).value().as_ref(), min, max);
-                let text = value.to_string();
+                let text = if zero_placeholder && value == 0 && matches!(event, InputEvent::Blur) {
+                    String::new()
+                } else {
+                    value.to_string()
+                };
                 if state.read(cx).value().as_ref() != text {
                     state.update(cx, |state, cx| state.set_value(text, window, cx));
                 }
@@ -135,10 +215,13 @@ impl RenderOnce for NumberInput {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::semantic(cx);
 
+        let suffix = self.suffix.filter(|_| {
+            !self.state.zero_placeholder || !self.state.state.read(cx).value().is_empty()
+        });
         KitInput::new(&self.state.state)
             .when_some(self.width, |input, width| input.w(width).max_w_full())
             .disabled(self.disabled)
-            .when_some(self.suffix, |input, suffix| {
+            .when_some(suffix, |input, suffix| {
                 input.suffix(
                     div()
                         .flex_none()

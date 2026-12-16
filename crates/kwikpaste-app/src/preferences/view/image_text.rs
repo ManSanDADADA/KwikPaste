@@ -50,21 +50,23 @@ impl Preferences {
         // 以扩展实时状态作为门控，并丢弃较早生命周期事件的状态与探测结果。
         self.ocr_refresh = self.ocr_refresh.wrapping_add(1);
         let refresh = self.ocr_refresh;
-        let probe = core.ocr_enabled() && self.ocr_support.is_none();
 
         cx.spawn(async move |this, cx| {
             let status = core.ocr_status().await;
-            let _ = this.update(cx, |this, cx| {
+            let probe = this.update(cx, |this, cx| {
                 if this.ocr_refresh != refresh {
-                    return;
+                    return false;
                 }
+                // 后台状态已检查扩展文件，切换页面时无需在主线程再查一次。
+                let probe = this.ocr_support.is_none() && status.as_ref().is_ok_and(|s| s.enabled);
                 match status {
                     Ok(status) => this.ocr_status = Some(status),
                     Err(error) => log::warn!("image text status failed: {error:#}"),
                 }
                 cx.notify();
+                probe
             });
-            if !probe {
+            if !matches!(probe, Ok(true)) {
                 return;
             }
             let support = core.ocr_support().await;

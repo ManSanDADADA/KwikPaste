@@ -73,11 +73,11 @@ fn presentation(
             return (
                 IconName::PushPin,
                 t("clipboard:quickActions.pinItemActive"),
-                tokens.accent.solid,
+                tokens.text.primary,
             );
         }
-        QuickAction::Note if item.note.is_some() => tokens.accent.solid,
-        QuickAction::Delete => tokens.status.danger.solid,
+        QuickAction::Note if item.note.is_some() => tokens.accent.text,
+        QuickAction::Delete => tokens.status.danger.text,
         _ => tokens.text.secondary,
     };
     let (icon, label) = quick_action_glyph(action);
@@ -100,6 +100,18 @@ fn action_name(action: QuickAction) -> &'static str {
         QuickAction::PinItem => "pin-item",
         QuickAction::Delete => "delete",
     }
+}
+
+/// 浏览与多选共用同一高度和基线，切换时列表不移动。
+fn footer() -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .h(space(9.))
+        .items_center()
+        .justify_between()
+        .gap(space(2.))
+        .px(space(3.))
 }
 
 impl ClipboardList {
@@ -128,10 +140,17 @@ impl ClipboardList {
             } else {
                 color
             };
+            let hover = if action == QuickAction::Delete {
+                tokens.status.danger.subtle
+            } else {
+                tokens.fill.default
+            };
             let item = item.clone();
 
             div()
                 .id(ElementId::Name(action_name(action).into()))
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
                 .flex()
                 .flex_none()
                 .size(space((20.) / 4.))
@@ -143,9 +162,10 @@ impl ClipboardList {
                     if protected {
                         button.cursor_default().opacity(disabled_opacity)
                     } else {
-                        button.cursor_pointer().hover(move |style| {
-                            style.bg(tokens.fill.subtle).text_color(hover_color)
-                        })
+                        button
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(hover).text_color(hover_color))
+                            .active(move |style| style.bg(tokens.fill.pressed))
                     }
                 })
                 .child(
@@ -212,8 +232,14 @@ impl ClipboardList {
         }
 
         // 图标放在浅灰圆底里；整组略高于正中（底部留白），视觉上才显得居中。
-        let icon = if text.searching || text.filtered {
+        let icon = if text.searching {
             IconName::Search
+        } else if text.filtered {
+            IconName::ListFilter
+        } else if filter.favorites() {
+            IconName::Star
+        } else if group.is_some() {
+            IconName::Folder
         } else {
             IconName::Inbox
         };
@@ -254,6 +280,8 @@ impl ClipboardList {
                     .kp_text(TextSize::Sm)
                     .text_color(tokens.text.muted)
                     .text_center()
+                    .line_clamp(3)
+                    .text_ellipsis()
                     .child(t_args(text.key, &args)),
             )
             .when(clearable, |column| {
@@ -298,13 +326,7 @@ impl ClipboardList {
             status
         };
 
-        div()
-            .flex()
-            .flex_none()
-            .h(space((32.) / 4.))
-            .items_center()
-            .justify_between()
-            .px(space((12.) / 4.))
+        footer()
             .child(
                 div()
                     .flex()
@@ -315,7 +337,7 @@ impl ClipboardList {
                     .window_drag_area()
                     .kp_text(TextSize::Xs)
                     .text_color(tokens.text.muted)
-                    .child(status),
+                    .child(div().min_w_0().truncate().child(status)),
             )
             .child(
                 div()
@@ -409,14 +431,7 @@ impl ClipboardList {
             t("clipboard:selection.selectAll")
         };
 
-        div()
-            .flex()
-            .flex_none()
-            .h(space((32.) / 4.))
-            .items_center()
-            .justify_between()
-            .gap(space((8.) / 4.))
-            .px(space((12.) / 4.))
+        footer()
             .child(
                 div()
                     .min_w_0()

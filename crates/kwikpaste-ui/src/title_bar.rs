@@ -8,11 +8,11 @@
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
-    WindowControlArea, div, prelude::FluentBuilder as _, px, rems,
+    WindowControlArea, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::theme::{self, TextSize, space};
-use crate::{Icon, IconName, KpStyled as _};
+use crate::{IconName, KpStyled as _};
 
 /// 应用是否自己画标题栏（Windows）；为 false 时窗口用系统标题栏。
 pub const DRAWS_TITLE_BAR: bool = cfg!(target_os = "windows");
@@ -80,9 +80,10 @@ impl RenderOnce for TitleBar {
                     .items_center()
                     .px(space(3.))
                     .kp_text(TextSize::Xs)
+                    .line_height(TITLE_BAR_HEIGHT)
                     .text_color(foreground)
                     .when_some(self.title, |bar, title| {
-                        bar.child(div().truncate().child(title))
+                        bar.child(div().min_w_0().truncate().child(title))
                     }),
             )
             .child(caption_button(
@@ -140,5 +141,6 @@ fn caption_button(
         .text_color(foreground)
         .hover(|style| style.bg(hover).text_color(hover_foreground))
         .active(|style| style.bg(pressed).text_color(hover_foreground))
-        .child(Icon::new(icon).size(rems(0.9375)))
+        // 与固定高度的系统热区同步，避免文本放大时字形越出按钮。
+        .child(icon.kit_icon().size(px(15.)))
 }

@@ -1,10 +1,10 @@
-//! 数据概览页：存储空间、四个数字卡、每日新增、内容构成与来源应用、分组与标记。
-//! 卡片与其它偏好页的分组卡片同一套底色和描边；排行行悬停时才露出清理按钮。
+//! 历史与存储的用量摘要和统计详情。首页与详情共用实际占用、上限和各类文件的比例。
 
 use chrono::{Local, NaiveDate};
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, div, prelude::FluentBuilder as _, relative, rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    relative, rems,
 };
 use kwikpaste_core::{
     db::overview::{
@@ -19,7 +19,7 @@ use kwikpaste_ui::{
     theme::{self, SemanticTokens, TextSize, space},
 };
 
-use super::{Preferences, category_label};
+use super::{Preferences, SECTION_INSET, category_label};
 use crate::{
     i18n,
     preferences::{icons::PrefIcon, text::format_bytes},
@@ -37,6 +37,72 @@ const TREND_GUTTER: gpui::Rems = gpui::Rems(2.25);
 const SPACE_WARNING_RATIO: f64 = 0.8;
 
 impl Preferences {
+    /// 用量和详情共用加载状态，避免把失败误读为零占用。
+    fn storage_placeholder(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let failed = self.storage_failed;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space(2.))
+            .py(space(3.))
+            .kp_text(TextSize::Sm)
+            .text_color(tokens.text.secondary)
+            .child(i18n::t(if failed {
+                "preferences:storage.error"
+            } else {
+                "preferences:storage.loading"
+            }))
+            .when(failed, |row| {
+                row.child(
+                    Button::new(
+                        "retry-storage-overview",
+                        i18n::t("preferences:storage.retry"),
+                    )
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_storage_overview(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 整个用量区都能进入统计详情，读屏也能获取当前占用与上限。
+    pub(super) fn render_storage_summary(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let Some(overview) = &self.storage_overview else {
+            return self.storage_placeholder(cx);
+        };
+        let limit = self.settings.clipboard.history.storage_limit_bytes();
+        let title = i18n::t("preferences:overview.space.title");
+        let used = format_bytes(overview.usage.total_bytes);
+        let cap = i18n::t_args(
+            "preferences:overview.space.cap",
+            &[("limit", &format_bytes(limit))],
+        );
+
+        div()
+            .id("storage-summary")
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "{title} {used} {cap} {}",
+                i18n::t("preferences:navigation.details")
+            ))
+            .tab_index(0)
+            .cursor_pointer()
+            .mx(-SECTION_INSET)
+            .px(SECTION_INSET)
+            .py(space(3.))
+            .rounded(space(2.5))
+            .hover(|style| style.bg(tokens.fill.faint))
+            .focus_visible(|style| style.bg(tokens.accent.subtle))
+            .child(storage_meter(overview, limit, true, tokens))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings_detail("overview.dashboard", window, cx);
+            }))
+            .into_any_element()
+    }
+
     pub(super) fn render_storage_overview(
         &self,
         window: &mut gpui::Window,
@@ -44,39 +110,31 @@ impl Preferences {
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
         let Some(overview) = self.storage_overview.as_ref() else {
-            return div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space(3.))
-                .pt(space(16.))
-                .kp_text(TextSize::Sm)
-                .text_color(tokens.text.muted)
-                .child(PrefIcon::Loader.view(rems(1.5), tokens.text.faint))
-                .child(i18n::t("preferences:storage.loading"))
-                .into_any_element();
+            return self.storage_placeholder(cx);
         };
 
         let history = &overview.history;
+        let compact = self.compact_page(window);
         let category_rows = self.category_rows(&history.categories, cx);
         let source_rows = self.source_rows(&history.source_apps, window, cx);
         div()
             .flex()
             .flex_col()
-            .gap(space(4.))
+            .gap(space(6.))
             .child(self.storage_card(overview, cx))
             .child(stat_tiles(
                 &history.totals,
                 &history.daily,
                 history.oldest_date,
+                compact,
                 tokens,
             ))
             .child(trend_card(&history.daily, tokens))
             .child(
                 div()
                     .grid()
-                    .grid_cols(2)
-                    .gap(space(4.))
+                    .grid_cols(if compact { 1 } else { 2 })
+                    .gap(space(6.))
                     .child(ranking_card(
                         PrefIcon::Shapes,
                         i18n::t("preferences:overview.categories.title"),
@@ -92,7 +150,7 @@ impl Preferences {
                         tokens,
                     )),
             )
-            .child(self.organize_card(&history.groups, &history.totals, cx))
+            .child(self.organize_card(&history.groups, &history.totals, compact, cx))
             .into_any_element()
     }
 
@@ -100,7 +158,7 @@ impl Preferences {
     fn storage_card(&self, overview: &StorageOverview, cx: &mut Context<Self>) -> AnyElement {
         let tokens = theme::semantic(cx);
         let history_settings = &self.settings.clipboard.history;
-        let limit = u64::from(history_settings.storage_limit_mb) * 1024 * 1024;
+        let limit = history_settings.storage_limit_bytes();
         let total = overview.usage.total_bytes;
         let ratio = if limit == 0 {
             0.
@@ -115,70 +173,6 @@ impl Preferences {
         } else {
             ("ok", TagColor::Success)
         };
-        let breakdown = &overview.breakdown;
-        let segments = [
-            ("database", breakdown.database_bytes, tokens.accent.solid),
-            ("image", breakdown.image_bytes, tokens.hues.cyan_6),
-            ("icon", breakdown.icon_bytes, tokens.hues.orange_6),
-            ("other", breakdown.other_bytes, tokens.text.faint),
-        ];
-        // 满格代表上限；超出上限时满格改成实际占用，并在上限处画一条竖线。
-        let scale = limit.max(total).max(1) as f32;
-        let bar = div()
-            .relative()
-            .h(rems(0.625))
-            .w_full()
-            .child(
-                div()
-                    .flex()
-                    .size_full()
-                    .overflow_hidden()
-                    .rounded_full()
-                    .bg(tokens.fill.default)
-                    .children(segments.iter().filter(|(_, bytes, _)| *bytes > 0).map(
-                        |(_, bytes, color)| {
-                            div().h_full().w(relative(*bytes as f32 / scale)).bg(*color)
-                        },
-                    )),
-            )
-            .when(limit > 0 && total > limit, |bar| {
-                bar.child(
-                    div()
-                        .id("overview-limit-marker")
-                        .absolute()
-                        .top(rems(-0.25))
-                        .left(relative(limit as f32 / scale))
-                        .w(rems(0.125))
-                        .h(rems(1.125))
-                        .rounded_full()
-                        .bg(tokens.text.primary)
-                        .kp_tooltip(i18n::t("preferences:overview.space.limitMarker")),
-                )
-            });
-        let legend = div()
-            .flex()
-            .flex_wrap()
-            .gap_x(space(5.))
-            .gap_y(space(1.5))
-            .children(segments.iter().map(|(key, bytes, color)| {
-                div()
-                    .id(SharedString::from(format!("overview-segment-{key}")))
-                    .flex()
-                    .items_center()
-                    .gap(space(1.5))
-                    .kp_text(TextSize::Xs)
-                    .kp_tooltip(i18n::t(&format!("preferences:overview.space.hints.{key}")))
-                    .child(div().flex_none().size(rems(0.5)).rounded_full().bg(*color))
-                    .child(
-                        div()
-                            .text_color(tokens.text.secondary)
-                            .child(i18n::t(&format!(
-                                "preferences:overview.space.segments.{key}"
-                            ))),
-                    )
-                    .child(div().child(format_bytes(*bytes)))
-            }));
-
         let limit_action = match history_settings.storage_limit_action {
             StorageLimitAction::Remind => "remind",
             StorageLimitAction::Cleanup => "cleanup",
@@ -204,7 +198,7 @@ impl Preferences {
                 .xsmall()
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.navigate_to(
-                        super::TabId::Capture,
+                        super::TabId::Data,
                         Some("localData.storageLimit"),
                         window,
                         cx,
@@ -215,7 +209,8 @@ impl Preferences {
         let cache = if reclaimable.bytes > 0 {
             div()
                 .flex()
-                .flex_none()
+                .max_w_full()
+                .flex_wrap()
                 .ml_auto()
                 .items_center()
                 .gap(space(2.))
@@ -230,10 +225,16 @@ impl Preferences {
                 .child(
                     Button::new(
                         "storage-clean",
-                        i18n::t("preferences:overview.space.cleanCache"),
+                        self.changes.action_label(
+                            "localData.cleanCache",
+                            i18n::t("preferences:overview.space.cleanCache"),
+                        ),
                     )
                     .small()
-                    .on_click(cx.listener(|this, _, _, cx| this.clean_resource_cache(cx))),
+                    .disabled(self.changes.pending())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.clean_up("localData.cleanCache", window, cx)
+                    })),
                 )
         } else {
             div()
@@ -247,7 +248,7 @@ impl Preferences {
                 .child(i18n::t("preferences:overview.space.cacheClean"))
         };
 
-        overview_card(tokens)
+        overview_section()
             .child(card_header(
                 PrefIcon::HardDrive,
                 i18n::t("preferences:overview.space.title"),
@@ -281,28 +282,9 @@ impl Preferences {
             ))
             .child(
                 div()
-                    .flex()
-                    .items_baseline()
-                    .gap(space(2.))
-                    .mt(space(3.))
-                    .child(
-                        div()
-                            .kp_text(TextSize::TwoXl)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format_bytes(total)),
-                    )
-                    .child(
-                        div()
-                            .kp_text(TextSize::Sm)
-                            .text_color(tokens.text.muted)
-                            .child(i18n::t_args(
-                                "preferences:overview.space.limit",
-                                &[("limit", &format_bytes(limit))],
-                            )),
-                    ),
+                    .mt(space(2.))
+                    .child(storage_meter(overview, limit, false, tokens)),
             )
-            .child(div().mt(space(3.)).child(bar))
-            .child(div().mt(space(3.)).child(legend))
             .child(
                 div()
                     .flex()
@@ -472,7 +454,7 @@ impl Preferences {
         };
         Button::icon(SharedString::from(id), IconName::Trash2, label)
             .small()
-            .disabled(removable == 0)
+            .disabled(removable == 0 || self.changes.pending())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.clear_storage_scope(scope.clone(), title.clone(), content.clone(), window, cx);
             }))
@@ -484,6 +466,7 @@ impl Preferences {
         &self,
         groups: &[GroupStat],
         totals: &ItemTotals,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
@@ -581,7 +564,7 @@ impl Preferences {
                 )
             }));
 
-        overview_card(tokens)
+        overview_section()
             .child(card_header(
                 PrefIcon::FolderTree,
                 i18n::t("preferences:overview.organize.title"),
@@ -592,8 +575,8 @@ impl Preferences {
             .child(
                 div()
                     .grid()
-                    .grid_cols(2)
-                    .gap(space(8.))
+                    .grid_cols(if compact { 1 } else { 2 })
+                    .gap(if compact { space(4.) } else { space(8.) })
                     .mt(space(3.))
                     .child(groups_column)
                     .child(marks_column),
@@ -602,20 +585,145 @@ impl Preferences {
     }
 }
 
-/// 概览卡片：与设置分组卡片同样的淡底、细描边和圆角。
-fn overview_card(tokens: &SemanticTokens) -> gpui::Div {
-    div()
+/// 同一条用量尺覆盖未满、达到和超过上限的状态。各段按磁盘实际分类，超限时保留上限标记。
+fn storage_meter(
+    overview: &StorageOverview,
+    limit: u64,
+    show_details: bool,
+    tokens: &SemanticTokens,
+) -> gpui::Div {
+    let total = overview.usage.total_bytes;
+    let breakdown = &overview.breakdown;
+    let segments = [
+        ("image", breakdown.image_bytes, tokens.accent.solid),
+        ("database", breakdown.database_bytes, tokens.accent.border),
+        ("icon", breakdown.icon_bytes, tokens.hues.cyan_6),
+        ("other", breakdown.other_bytes, tokens.text.faint),
+    ];
+    // 满格代表上限；超出上限时满格改成实际占用，并在上限处画一条竖线。
+    let scale = limit.max(total).max(1) as f32;
+    let bar = div()
+        .relative()
+        .h(space(2.25))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .size_full()
+                .overflow_hidden()
+                .rounded_full()
+                .bg(tokens.fill.default)
+                .children(segments.iter().filter(|(_, bytes, _)| *bytes > 0).map(
+                    |(_, bytes, color)| {
+                        div().h_full().w(relative(*bytes as f32 / scale)).bg(*color)
+                    },
+                )),
+        )
+        .when(limit > 0 && total > limit, |bar| {
+            bar.child(
+                div()
+                    .id("overview-limit-marker")
+                    .absolute()
+                    .top(rems(-0.25))
+                    .left(relative(limit as f32 / scale))
+                    .w(rems(0.125))
+                    .h(rems(1.125))
+                    .rounded_full()
+                    .bg(tokens.text.primary)
+                    .kp_tooltip(i18n::t("preferences:overview.space.limitMarker")),
+            )
+        });
+    let legend = div()
         .flex()
-        .flex_col()
-        .min_w_0()
-        .p(space(4.))
-        .rounded(theme::radius::LG)
-        .bg(tokens.fill.faint)
-        .border_1()
-        .border_color(tokens.border.subtle)
+        .flex_wrap()
+        .gap_x(space(4.))
+        .gap_y(space(1.5))
+        .children(segments.iter().map(|(key, bytes, color)| {
+            div()
+                .id(SharedString::from(format!("overview-segment-{key}")))
+                .flex()
+                .items_center()
+                .gap(space(1.))
+                .whitespace_nowrap()
+                .kp_text(TextSize::Xs)
+                .kp_tooltip(i18n::t(&format!("preferences:overview.space.hints.{key}")))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(space(1.75))
+                        .rounded(space(0.5))
+                        .bg(*color),
+                )
+                .child(
+                    div()
+                        .text_color(tokens.text.secondary)
+                        .child(i18n::t(&format!(
+                            "preferences:overview.space.segments.{key}"
+                        ))),
+                )
+                .child(
+                    div()
+                        .text_color(tokens.text.secondary)
+                        .child(format_bytes(*bytes)),
+                )
+        }));
+
+    overview_section()
+        .gap(space(3.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .justify_between()
+                .gap(space(1.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(space(1.))
+                        .child(
+                            div()
+                                .kp_text(TextSize::TwoXl)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format_bytes(total)),
+                        )
+                        .child(
+                            div()
+                                .kp_text(TextSize::Xs)
+                                .text_color(tokens.text.secondary)
+                                .child(i18n::t("preferences:overview.space.used")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space(1.))
+                        .kp_text(TextSize::Xs)
+                        .text_color(if total > limit {
+                            tokens.status.danger.text
+                        } else {
+                            tokens.text.secondary
+                        })
+                        .child(i18n::t_args(
+                            "preferences:overview.space.cap",
+                            &[("limit", &format_bytes(limit))],
+                        ))
+                        .when(show_details, |line| {
+                            line.child(PrefIcon::ChevronRight.view(rems(1.), tokens.text.muted))
+                        }),
+                ),
+        )
+        .child(bar)
+        .child(legend)
 }
 
-/// 卡片标题行：主色图标、加粗标题、可选的灰色副标题，右侧放操作。
+fn overview_section() -> gpui::Div {
+    div().flex().flex_col().min_w_0()
+}
+
+/// 各统计分区共用与设置页相同的灰色小标题，右侧可放操作。
 fn card_header(
     icon: PrefIcon,
     title: SharedString,
@@ -627,20 +735,21 @@ fn card_header(
         .flex()
         .items_center()
         .justify_between()
-        .gap(space(3.))
+        .flex_wrap()
+        .gap(space(2.))
         .min_h(rems(1.5))
         .child(
             div()
                 .flex()
                 .min_w_0()
                 .items_center()
-                .gap(space(2.))
-                .child(icon.view(rems(1.), tokens.accent.solid))
+                .gap(space(1.5))
+                .child(icon.view(rems(0.875), tokens.text.secondary))
                 .child(
                     div()
-                        .flex_none()
-                        .kp_text(TextSize::Sm)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .kp_text(TextSize::Xs)
+                        .text_color(tokens.text.secondary)
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .child(title),
                 )
                 .children(subtitle.map(|subtitle| {
@@ -660,6 +769,7 @@ fn stat_tiles(
     totals: &ItemTotals,
     daily: &[DailyCount],
     oldest: Option<NaiveDate>,
+    compact: bool,
     tokens: &SemanticTokens,
 ) -> AnyElement {
     let today = daily
@@ -728,12 +838,10 @@ fn stat_tiles(
     ];
     div()
         .grid()
-        .grid_cols(4)
+        .grid_cols(if compact { 2 } else { 4 })
         .gap(space(4.))
         .children(tiles.into_iter().map(|(icon, label, value, hint)| {
-            overview_card(tokens)
-                .px(space(4.))
-                .py(space(3.5))
+            overview_section()
                 .child(
                     div()
                         .flex()
@@ -742,20 +850,19 @@ fn stat_tiles(
                         .kp_text(TextSize::Xs)
                         .text_color(tokens.text.secondary)
                         .child(icon.view(rems(0.875), tokens.text.muted))
-                        .child(div().min_w_0().truncate().child(label)),
+                        .child(div().min_w_0().child(label)),
                 )
                 .child(
                     div()
                         .mt(space(1.5))
                         .truncate()
-                        .kp_text(TextSize::TwoXl)
+                        .kp_text(TextSize::Lg)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(value),
                 )
                 .child(
                     div()
                         .mt(space(0.5))
-                        .truncate()
                         .kp_text(TextSize::Xs)
                         .text_color(tokens.text.muted)
                         .child(hint),
@@ -832,11 +939,17 @@ fn trend_card(daily: &[DailyCount], tokens: &SemanticTokens) -> AnyElement {
             div()
                 .absolute()
                 .top_0()
-                .left(relative((index as f32 + 0.5) / days.max(1) as f32))
-                .ml(rems(-2.))
-                .w(rems(4.))
                 .flex()
-                .justify_center()
+                .map(|tick| {
+                    if index == last {
+                        tick.right_0().justify_end()
+                    } else {
+                        tick.left(relative((index as f32 + 0.5) / days.max(1) as f32))
+                            .ml(rems(-2.))
+                            .w(rems(4.))
+                            .justify_center()
+                    }
+                })
                 .child(label),
         )
     });
@@ -917,7 +1030,7 @@ fn trend_card(daily: &[DailyCount], tokens: &SemanticTokens) -> AnyElement {
                 .child(div().relative().flex_1().min_w_0().children(ticks)),
         );
 
-    overview_card(tokens)
+    overview_section()
         .child(card_header(
             PrefIcon::ChartColumn,
             i18n::t("preferences:overview.trend.title"),
@@ -953,7 +1066,7 @@ fn ranking_card(
     tokens: &SemanticTokens,
 ) -> AnyElement {
     let empty = rows.is_empty();
-    overview_card(tokens)
+    overview_section()
         .child(card_header(icon, title, None, None, tokens))
         .child(
             div()

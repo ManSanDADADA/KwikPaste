@@ -1,24 +1,23 @@
-//! antd `modal.confirm` 式的确认框：图标 + 标题 + 内容，按钮在右下，危险操作的确定按钮为红色。
+//! 确认框：图标、标题、说明和操作区，危险操作的图标与确定按钮使用警示色。
 //!
 //! 外壳用 gpui-component 的 Dialog（遮罩、Esc、Enter、焦点陷阱），内容和按钮自己画。
 
-use std::{cell::RefCell, rc::Rc};
-
 use futures::channel::oneshot;
 use gpui::{
-    App, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, SharedString, Styled as _,
-    Window, px, rems, svg,
+    App, Div, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _, Window,
+    div, rems,
 };
 use gpui_base::{h_flex, v_flex};
 use gpui_component::WindowExt as _;
 
 use crate::{
+    Icon, IconName,
     button::Button,
+    dialog::{Answer, DIALOG_GAP, DIALOG_PADDING, dialog_actions, dialog_frame, dialog_width},
     kinsoku::kinsoku_wrap,
     strings::ui_strings,
     styled::KpStyled as _,
-    theme::{self, TextSize, radius, space},
-    toast::EXCLAMATION_CIRCLE_FILLED,
+    theme::{self, TextSize, space},
 };
 
 /// 确认框的内容。
@@ -66,18 +65,6 @@ impl ConfirmSpec {
     }
 }
 
-/// 只回答一次：先到的那个（按钮、Esc、Enter）生效。
-#[derive(Clone)]
-struct Answer(Rc<RefCell<Option<oneshot::Sender<bool>>>>);
-
-impl Answer {
-    fn send(&self, confirmed: bool) {
-        if let Some(sender) = self.0.borrow_mut().take() {
-            let _ = sender.send(confirmed);
-        }
-    }
-}
-
 /// 打开确认框。确定得到 `true`；取消、Esc 得到 `false`；窗口关闭时接收端收到取消错误。
 ///
 /// ```ignore
@@ -85,11 +72,9 @@ impl Answer {
 /// cx.spawn(async move |_, _| if answer.await.unwrap_or(false) { /* 执行 */ }).detach();
 /// ```
 pub fn confirm(spec: ConfirmSpec, window: &mut Window, cx: &mut App) -> oneshot::Receiver<bool> {
-    let (sender, receiver) = oneshot::channel();
-    let answer = Answer(Rc::new(RefCell::new(Some(sender))));
+    let (answer, receiver) = Answer::channel();
 
     window.open_dialog(cx, move |dialog, window, cx| {
-        let tokens = theme::semantic(cx);
         let strings = ui_strings(cx);
         let body = ConfirmBody {
             spec: spec.clone(),
@@ -100,18 +85,10 @@ pub fn confirm(spec: ConfirmSpec, window: &mut Window, cx: &mut App) -> oneshot:
         let on_ok = answer.clone();
         let on_cancel = answer.clone();
 
-        // antd confirm：宽 416 px，内边距 20 px 24 px，圆角 borderRadiusLG，底色 colorBgElevated，无描边。
-        // 阴影由 gpui-component 的进场动画每帧写入，覆盖不了，接受它的样子。
-        dialog
-            .width(dialog_width(window))
-            .close_button(false)
-            .overlay_closable(false)
-            .bg(tokens.surface.raised)
-            .border_0()
-            .rounded(radius::LG)
-            .px(rems(1.5))
-            .py(rems(1.25))
-            .content(move |content, _, _| content.child(body.clone()))
+        // 保留独立操作区，较长的确认说明不会把按钮挤到可见区域外。
+        dialog_frame(dialog, dialog_width(CONFIRM_WIDTH, window), cx)
+            .footer(body.actions())
+            .content(move |content, window, cx| content.child(body.message(window, cx)))
             .on_ok(move |_, _, _| {
                 on_ok.send(true);
                 true
@@ -148,31 +125,70 @@ impl ConfirmBody {
     }
 }
 
-/// antd confirm 宽 416 px；窗口不够宽时（面板只有 360 px）左右各留 16 px，与 gpui-component 对话框的边距一致。
-fn dialog_width(window: &Window) -> Pixels {
-    rems(26.)
-        .to_pixels(window.rem_size())
-        .min(window.viewport_size().width - px(32.))
-}
+const CONFIRM_WIDTH: Rems = rems(26.);
+const ICON_SIZE: Rems = space(5.);
+const ICON_GAP: Rems = space(2.5);
 
-/// 内容区宽度：对话框宽度减去左右内边距 24 px、图标 22 px 和间隔 12 px。
-const CONTENT_INSET: Rems = Rems(5.125);
-
-impl RenderOnce for ConfirmBody {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl ConfirmBody {
+    /// 图标、标题和说明在同一行内排成两列；中文避头尾计算扣除边距与图标列。
+    fn message(&self, window: &Window, cx: &App) -> Div {
         let tokens = theme::semantic(cx);
         let rem_size = window.rem_size();
+        let width = dialog_width(CONFIRM_WIDTH, window)
+            - DIALOG_PADDING.to_pixels(rem_size) * 2.
+            - ICON_SIZE.to_pixels(rem_size)
+            - ICON_GAP.to_pixels(rem_size);
         let content = self.spec.content.as_ref().map(|content| {
             kinsoku_wrap(
                 content,
-                dialog_width(window) - CONTENT_INSET.to_pixels(rem_size),
+                width,
                 TextSize::Sm.font_size().to_pixels(rem_size),
                 cx,
             )
         });
+        let (icon, status) = if self.spec.danger {
+            (IconName::TriangleAlert, tokens.status.danger)
+        } else {
+            (IconName::Info, tokens.status.info)
+        };
+
+        h_flex()
+            .items_start()
+            .gap(ICON_GAP)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .mt(space(0.5))
+                    .child(Icon::new(icon).size(ICON_SIZE).color(status.text)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space(1.5))
+                    .child(
+                        div()
+                            .kp_text(TextSize::Base)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(tokens.text.primary)
+                            .child(self.spec.title.clone()),
+                    )
+                    .children(content.map(|content| {
+                        div()
+                            .kp_text(TextSize::Sm)
+                            .line_height(rems(1.375))
+                            .text_color(tokens.text.secondary)
+                            .child(content)
+                    })),
+            )
+    }
+
+    /// 组件展示与实际对话框共用同一套按钮，展示时没有应答通道。
+    fn actions(&self) -> Div {
         let ok_answer = self.answer.clone();
-        let cancel_answer = self.answer;
-        let ok = Button::new("kp-confirm-ok", self.ok_text)
+        let cancel_answer = self.answer.clone();
+        let ok = Button::new("kp-confirm-ok", self.ok_text.clone())
             .kind(if self.spec.danger {
                 crate::ButtonKind::Danger
             } else {
@@ -184,56 +200,24 @@ impl RenderOnce for ConfirmBody {
                     window.close_dialog(cx);
                 }
             });
-        let cancel =
-            Button::new("kp-confirm-cancel", self.cancel_text).on_click(move |_, window, cx| {
+        let cancel = Button::new("kp-confirm-cancel", self.cancel_text.clone()).on_click(
+            move |_, window, cx| {
                 if let Some(answer) = &cancel_answer {
                     answer.send(false);
                     window.close_dialog(cx);
                 }
-            });
+            },
+        );
 
-        // antd：图标 22 px、与文字间隔 12 px；标题 16 / 24 px 加粗；内容 14 / 22 px，距标题 8 px；
-        // 按钮区距内容 12 px，按钮间隔 8 px。
+        dialog_actions().child(cancel).child(ok)
+    }
+}
+
+impl RenderOnce for ConfirmBody {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         v_flex()
-            .gap(space(3.))
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap(space(3.))
-                    .child(
-                        svg()
-                            .flex_none()
-                            .size(rems(1.375))
-                            .text_color(tokens.status.warning.solid)
-                            .data(EXCLAMATION_CIRCLE_FILLED),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(space(2.))
-                            .child(
-                                gpui::div()
-                                    .kp_text(TextSize::Base)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(tokens.text.primary)
-                                    .child(self.spec.title),
-                            )
-                            .children(content.map(|content| {
-                                gpui::div()
-                                    .kp_text(TextSize::Sm)
-                                    .line_height(rems(1.375))
-                                    .text_color(tokens.text.primary)
-                                    .child(content)
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap(space(2.))
-                    .child(cancel)
-                    .child(ok),
-            )
+            .gap(DIALOG_GAP)
+            .child(self.message(window, cx))
+            .child(self.actions())
     }
 }

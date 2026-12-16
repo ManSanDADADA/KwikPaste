@@ -50,6 +50,19 @@ impl TextInput {
         Self { state }
     }
 
+    /// 令牌等敏感字段始终遮罩，不把明文传给辅助功能。
+    pub fn new_masked(
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let input = Self::new(placeholder, window, cx);
+        input
+            .state
+            .update(cx, |state, cx| state.set_masked(true, window, cx));
+        input
+    }
+
     pub fn value(&self, cx: &App) -> SharedString {
         self.state.read(cx).value()
     }
@@ -77,6 +90,13 @@ impl TextInput {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// 输入法组合时交给系统处理回车和 Esc，避免确认候选字时意外跳转。
+    pub fn composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.state.update(cx, |state, cx| {
+            state.marked_text_range(window, cx).is_some()
+        })
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -183,6 +203,7 @@ pub struct Input {
     cleanable: bool,
     disabled: bool,
     search: bool,
+    sidebar: bool,
     hint_key: Option<SharedString>,
     accessibility_label: Option<SharedString>,
     chips: Vec<AnyElement>,
@@ -198,6 +219,7 @@ impl Input {
             cleanable: false,
             disabled: false,
             search: false,
+            sidebar: false,
             hint_key: None,
             accessibility_label: None,
             chips: Vec::new(),
@@ -211,6 +233,14 @@ impl Input {
             search: true,
             cleanable: true,
             ..Self::new(input)
+        }
+    }
+
+    /// 侧栏里的常驻搜索框，使用带边界的底色，与同色的导航填充分开。
+    pub fn sidebar_search(input: &TextInput) -> Self {
+        Self {
+            sidebar: true,
+            ..Self::search(input)
         }
     }
 
@@ -280,15 +310,28 @@ impl RenderOnce for Input {
                 // 搜索图标换成主色，不要描边和光晕。
                 // 角标叠在图标的位置上，图标只是隐去，宽度不变，输入文字不会跳动。
                 let icon_color = if focused {
-                    tokens.accent.solid
+                    tokens.accent.text
                 } else {
-                    tokens.text.faint
+                    tokens.text.muted
                 };
                 input
-                    .bg(tokens.fill.subtle)
+                    .bg(theme::components(cx).input.background)
                     .border_color(theme::transparent())
                     .focus_ring(false)
-                    .rounded_full()
+                    .map(|input| {
+                        if self.sidebar {
+                            input
+                                .bg(tokens.surface.panel)
+                                .border_color(if focused {
+                                    tokens.accent.solid
+                                } else {
+                                    tokens.border.default
+                                })
+                                .rounded(theme::radius::LG)
+                        } else {
+                            input.rounded_full()
+                        }
+                    })
                     .prefix(
                         div()
                             .flex()
@@ -426,6 +469,7 @@ impl TextAreaInput {
 #[derive(IntoElement)]
 pub struct TextArea {
     input: TextAreaInput,
+    accessibility_label: Option<SharedString>,
     fill: bool,
     /// [`Self::bare`] 的字号和行高。
     bare: Option<(Pixels, Pixels)>,
@@ -438,9 +482,16 @@ impl TextArea {
     pub fn new(input: &TextAreaInput) -> Self {
         Self {
             input: input.clone(),
+            accessibility_label: None,
             fill: false,
             bare: None,
         }
+    }
+
+    /// 让独立于输入区渲染的字段名也能由屏幕阅读器读出。
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
+        self
     }
 
     /// 高度撑满父元素（[`TextAreaInput::filling`] 的文本框）。
@@ -460,6 +511,9 @@ impl RenderOnce for TextArea {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         KitTextarea::new(&self.input.state)
             .w_full()
+            .when_some(self.accessibility_label, |area, label| {
+                area.aria_label(label)
+            })
             .when(self.fill, |area| area.h(gpui::relative(1.)))
             .when_some(self.bare, |area, (text_size, line_height)| {
                 area.appearance(false)

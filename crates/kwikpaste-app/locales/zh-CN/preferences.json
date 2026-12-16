@@ -70,19 +70,19 @@
     }
   },
   "cleanupConfirm": {
-    "breakdown": "超过保留时长 {{expired}} 条 · 超过条数上限 {{overCount}} 条 · 超过存储上限 {{overStorage}} 条",
-    "content": "收藏、置顶、放入分组和写了备注的记录不受影响，清理后无法恢复。",
-    "freed": "预计释放约 {{size}}。",
-    "ok": "保存并清理",
-    "title": "保存后将立即清理 {{count}} 条记录",
-    "unknownContent": "暂时无法预估影响范围。收藏、置顶、放入分组和写了备注的记录不受影响。",
-    "unknownTitle": "保存后可能会立即清理部分记录"
+    "content": "收藏、置顶、已分组和有备注的记录会保留。清理后无法恢复。",
+    "expired": "超过保留时长 {{count}} 条",
+    "freed": "预计释放 {{size}}。",
+    "ok": "应用并清理",
+    "overCount": "超过条数上限 {{count}} 条",
+    "overStorage": "超过存储上限 {{count}} 条",
+    "title": "保存后预计清理 {{count}} 条记录"
   },
   "cleanupStatus": {
     "lastRun": "{{time}} 清理了 {{count}} 条",
     "lastRunDetail": "释放约 {{size}}；超过保留时长 {{expired}} 条，超过条数上限 {{overCount}} 条，超过存储上限 {{overStorage}} 条",
-    "never": "本次启动后还没有清理过记录",
-    "storageBlocked": "存储仍超出上限：普通记录已不足以释放空间，占用主要来自受保护的记录",
+    "never": "本次启动后还没有清理过记录。",
+    "storageBlocked": "仅清理普通记录也无法降到存储上限，已保留超限部分。请检查缓存或提高上限。",
     "today": "今天 {{time}}"
   },
   "controls": {
@@ -92,7 +92,8 @@
     "saving": "保存中…",
     "shortcutConflict": "与「{{name}}」冲突",
     "shortcutInUse": "已被其他程序占用",
-    "shortcutNotSet": "未设置"
+    "shortcutNotSet": "未设置",
+    "unlimited": "不限"
   },
   "customRules": {
     "action": "动作",
@@ -120,6 +121,22 @@
     "test": "测试文本"
   },
   "extensions": {
+    "catalog": {
+      "checked": "已重新检查可用版本",
+      "failed": "无法获取扩展目录，请检查网络后重试。",
+      "installed": "已安装",
+      "loading": "正在检查可用版本…",
+      "modelsUnavailable": "暂时没有可下载的识别模型。",
+      "more": "更多扩展",
+      "notAvailable": "暂无可用版本",
+      "offline": "离线模式已开启，扩展无法下载或更新。",
+      "partial": "部分扩展暂时没有可安装的版本。",
+      "retry": "重新获取扩展目录",
+      "retryFailed": "扩展目录仍无法加载",
+      "service": "扩展服务暂不可用。",
+      "unavailable": "暂时没有可安装的版本，仍可查看扩展介绍。",
+      "viewSettings": "查看设置"
+    },
     "details": {
       "feature": "功能",
       "how": "实现方式",
@@ -147,19 +164,19 @@
       "how": "截图和标注在本机运行。Windows x64 版可选择 PP-OCRv6 模型识别截图文字，再交给翻译扩展。macOS 截图需要 12.3 或更高版本。",
       "modelUnsupported": "当前平台暂不支持 PP-OCR。仍可使用截图、长截图和标注。",
       "name": "截图",
-      "needed": "需要的扩展",
-      "neededDescription": "识别只需本地 PP-OCR 模型。截图翻译还需要启用翻译扩展。",
-      "neededInstalled": "已安装",
       "needsMac": "需要 macOS 12.3 或更新版本",
       "openSettings": "打开系统设置",
       "permission": "截图需要屏幕录制权限。请在「系统设置 → 隐私与安全性 → 屏幕录制」里打开快贴，然后重新启动快贴。",
       "privacy": "截图只在本机处理，默认不保存。翻译时只把识别出的文字发给「翻译」扩展里选择的服务，图片本身不上传。",
+      "recognitionGroup": "文字识别与翻译",
       "storeHistory": "截图存入剪贴板历史",
       "storeHistoryDescription": "每次截图都存成一条图片记录，识别出的文字跟着它，之后能用文字搜到。关闭时只有复制出去的内容进历史。",
       "translate": "翻译语言和服务",
-      "translateMissing": "还没有安装翻译扩展。",
+      "translateDisabled": "翻译扩展已停用，启用后即可翻译截图。",
+      "translateMissing": "翻译截图需要安装并启用翻译扩展。",
       "translateOpen": "查看",
-      "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}"
+      "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}",
+      "uninstallContent": "卸载后截图快捷键不再生效，已存入历史的截图和识别出的文字会保留。"
     },
     "settings": "设置",
     "stateDisabled": "已停用",
@@ -189,6 +206,7 @@
       },
       "auto": "自动翻译新复制的外文",
       "autoDescription": "只翻开启之后新复制的内容。识别出是首选语言、或拿不准语种时不翻，也不联网。",
+      "behaviorGroup": "译文显示与自动翻译",
       "clear": "清除翻译结果",
       "clearConfirm": "清除",
       "clearContent": "会删掉所有已存的译文，原文不受影响。之后要看译文需要重新翻译。",
@@ -212,6 +230,7 @@
       "how": "翻译在单独的后台进程里进行，有任务时才启动，空闲一分钟后自动退出。免费翻译使用谷歌、微软、火山和腾讯交互翻译的网页接口，不用注册；AI 接口支持兼容 OpenAI 格式的服务，也可以接本机的 Ollama。",
       "installContent": "翻译会把要翻译的文字发送给第三方翻译服务。免费翻译目前使用谷歌、微软、火山和腾讯交互翻译的网页接口，它们是非官方接口，可能随时失效；AI 接口发送到你填写的地址。标记为敏感的记录不会发送。确定要安装吗？",
       "installTitle": "安装翻译",
+      "languageGroup": "引擎与语言",
       "name": "翻译",
       "privacy": "要翻译的文字会发送给所选的翻译服务。标记为敏感的记录，以及链接、邮箱、颜色、路径不会发送。AI 接口的地址和 Key 只保存在这台电脑上，不进备份。",
       "secondLanguage": "第二语言",
@@ -248,6 +267,7 @@
       "paired": "已配对",
       "pairedDescription": "这台电脑在手机上显示为「{{name}}」。",
       "pairedToast": "已配对，复制的内容会自动同步",
+      "pairingGroup": "设备配对",
       "pairTitle": "和微信输入法配对",
       "privacy": "同步的内容会经过腾讯的服务器，和微信输入法自己的跨设备粘贴一样。标记为敏感的内容和文件不会发送。",
       "sendImage": "发送本机复制的图片",
@@ -349,8 +369,11 @@
     "withText": "{{count}} 张包含文字"
   },
   "lanSync": {
+    "add": "添加设备",
+    "collapse": "收起附近设备",
     "connect": {
       "addressPlaceholder": "例如 [fe80::1%12]:41573",
+      "hint": "输入已配对设备的当前地址，无需配对码。",
       "manual": "按地址连接",
       "ok": "连接",
       "success": "已连接到 {{name}}",
@@ -358,48 +381,115 @@
     },
     "devices": {
       "empty": "还没有配对的设备",
+      "emptyHint": "在另一台设备上开启局域网同步，再点上方的「添加设备」。",
       "lastSeen": "{{time}} 在线",
+      "manage": "管理 {{name}}",
       "offline": "离线",
       "online": "在线",
       "remove": "取消配对",
       "removeConfirmContent": "两台设备之后不再互相同步，已经收到的记录会保留。",
       "removeConfirmTitle": "取消与 {{name}} 的配对？",
       "removed": "已取消配对",
-      "title": "已配对设备"
+      "title": "已配对设备",
+      "titleCount": "已配对设备 · {{count}} 台"
     },
-    "firewallHint": "其他设备搜不到或连不上本机时，请在 Windows 防火墙里允许快贴访问网络；家里的 Wi-Fi 被识别为「公用网络」时也需要勾选公用网络。",
+    "firewallHint": "若其他设备仍找不到本机，请检查 Windows 防火墙是否允许快贴访问当前网络。",
+    "limit": "单张上限 {{size}} MB",
     "nearby": {
-      "empty": "正在搜索同一网络中开启了局域网同步的设备",
+      "empty": "尚未发现设备。请确认两台电脑在同一网络，且对方已开启局域网同步。",
+      "hint": "找不到新设备？",
       "incompatible": "版本不兼容",
-      "manual": "手动添加",
+      "manual": "按地址配对",
       "pair": "配对",
       "title": "附近设备"
     },
-    "off": "开启局域网同步后，可以在这里用配对码配对同一网络中的设备。",
+    "off": "未开启 · 开启后可与同一网络中的设备配对",
     "pairedByOther": "{{name}} 已与本机配对",
     "pairingCode": {
       "exhausted": "配对码已失效，请刷新",
-      "hide": "隐藏配对码",
-      "hint": "在另一台设备上选择本机并输入配对码，剩余尝试 {{count}} 次",
+      "hide": "隐藏本机配对码",
+      "hint": "在另一台设备上点「添加设备」，选择「{{name}}」并输入此码。剩余 {{count}} 次尝试。",
       "refresh": "刷新配对码",
-      "show": "显示配对码",
+      "show": "显示本机配对码",
       "title": "配对码"
     },
     "pairModal": {
       "address": "对方地址",
       "addressPlaceholder": "例如 192.168.1.8:41573",
-      "code": "对方的配对码",
-      "codeHint": "在对方设备的「同步」页可以看到 6 位配对码。",
-      "manualTitle": "手动添加设备",
+      "addressRequired": "请填写对方设备的地址。",
+      "code": "对方的 6 位配对码",
+      "codeHint": "在另一台设备上打开「局域网同步」，点击「显示本机配对码」。",
+      "manualTitle": "按地址配对新设备",
       "ok": "配对",
       "title": "与 {{name}} 配对"
     },
+    "ready": "已开启 · {{count}} 台设备在线",
+    "rename": "修改本机名称",
     "startFailed": "局域网同步没能启动",
     "starting": "正在启动局域网同步",
     "thisDevice": {
+      "addresses": "本机地址",
+      "addressHint": "在另一台设备上按地址配对或连接时，输入以下任一可达地址。",
       "noAddress": "没有可用的网络连接",
       "title": "本机"
     }
+  },
+  "livePreview": {
+    "collapse": "缩小预览",
+    "details": "设计评审 · 下午 3 点，会议号 827 615 309",
+    "earlier": "5 分钟前",
+    "expand": "放大预览",
+    "files": {
+      "file1": "评审记录.md",
+      "file2": "界面草图.png",
+      "file3": "设计规范.pdf",
+      "file4": "进度清单.xlsx",
+      "file5": "发布说明.txt"
+    },
+    "folder": "项目文件",
+    "image": "示例图片",
+    "lines": {
+      "line1": "周五设计评审",
+      "line2": "确认新版窗口布局",
+      "line3": "检查大字号下的间距",
+      "line4": "整理深色模式截图",
+      "line5": "下午三点前发给团队"
+    },
+    "meeting": "产品设计评审 · 周五下午 3 点",
+    "notes": "备忘录",
+    "now": "刚刚",
+    "release": "KwikPaste 2.0 更新日志",
+    "replies": "常用回复",
+    "thanks": "收到，感谢你的反馈！",
+    "title": "实时预览"
+  },
+  "maintenance": {
+    "cacheDone": "已移除 {{count}} 个缓存文件，释放 {{size}}",
+    "changed": "清理规则已更改，请重新检查后再操作。",
+    "confirmTitle": "确认清理 {{count}} 条普通记录？",
+    "empty": "没有需要清理的内容",
+    "historyDone": "已清理 {{count}} 条记录，预计释放 {{size}}",
+    "missingBody": "只移除所有文件路径都已失效的普通记录。收藏、置顶、已分组和有备注的记录会保留。请先接入移动硬盘和网络磁盘，以免误判暂时离线的文件。此操作不会删除原文件。",
+    "missingDone": "已移除 {{count}} 条失效文件记录",
+    "missingTitle": "移除 {{count}} 条失效文件记录？",
+    "paused": "部分清理设置未能读取，自动清理已暂停。请检查并修改规则后再启用。",
+    "remove": "移除记录",
+    "working": "处理中…"
+  },
+  "navigation": {
+    "back": "返回{{page}}",
+    "cardLimits": "内容显示上限",
+    "customDensity": "切换到自定义",
+    "details": "查看详情",
+    "headerHint": "由「{{density}}」密度控制。",
+    "more": "更多{{section}}选项",
+    "off": "未设置",
+    "options": {
+      "capture": "收录大小与换行处理",
+      "deleteProtection": "收藏与置顶保护",
+      "window": "打开时的默认范围"
+    },
+    "rules": "{{count}} 条规则"
   },
   "ocrEngine": {
     "columns": {
@@ -502,6 +592,7 @@
     "space": {
       "adjustLimit": "调整",
       "cacheClean": "没有需要清理的缓存",
+      "cap": "上限 {{limit}}",
       "cleanCache": "清理",
       "hints": {
         "database": "文本记录、搜索索引与分组",
@@ -527,7 +618,8 @@
         "over": "已超出上限（{{percent}}%）",
         "warning": "已用 {{percent}}%，接近上限"
       },
-      "title": "存储空间"
+      "title": "存储空间",
+      "used": "已使用"
     },
     "tiles": {
       "recent": {
@@ -595,35 +687,54 @@
     "devices": {
       "add": "添加设备",
       "alone": "组里还没有其他设备，点「添加设备」获取配对码。",
+      "editName": "修改本机名称",
+      "more": "管理「{{name}}」",
       "remove": "移除",
       "removeConfirmContent": "它之后不再收发同步内容，已经收到的记录会保留。",
       "removeConfirmTitle": "把 {{name}} 移出同步组？",
       "removed": "已移除",
       "self": "本机",
-      "title": "同步组设备"
+      "title": "同步组设备",
+      "titleCount": "同步组设备 · {{count}} 台",
+      "unavailable": "连接服务器后可查看其他设备的在线状态。",
+      "unknown": "状态未知"
     },
     "enabledOfficial": "通过 KwikPaste 官方服务器同步，内容端到端加密。",
     "enabledSelfHost": "通过你自己部署的服务器同步，内容端到端加密。",
+    "history": {
+      "confirm": "同步全部历史？",
+      "enable": "确认开启",
+      "impact": "将先上传本机已有历史。收藏、置顶、备注和删除操作也会同步到组内其他设备。"
+    },
     "historyUploading": "正在上传全部历史：{{done}} / {{total}}",
     "join": {
-      "description": "在组里的设备上打开「同步 → 远程同步」，点「添加设备」，再输入它显示的 8 位配对码。",
+      "description": "在已加入的设备上点「添加设备」，输入它显示的 8 位配对码。请让对方保持在线。",
+      "invalid": "请输入完整的 8 位数字配对码。",
       "joined": "已加入同步组",
       "ok": "加入",
       "placeholder": "8 位配对码",
-      "title": "用配对码加入"
+      "title": "配对码"
     },
     "official": {
-      "imageNote": "压缩后只发给在线的设备",
+      "imageNote": "图片压缩后只发给在线设备，服务器不留存。",
       "short": "文本保留 {{hours}} 小时，图片只实时转发，内容端到端加密",
-      "summary": "只同步新复制的内容和设置：文本保留 {{hours}} 小时，离线的设备上线后补收；图片压缩后实时转发，不保存。内容端到端加密，服务器读不到。"
+      "summary": "只同步新复制的内容和设置。文本保留 {{hours}} 小时，设备上线后补收。图片压缩后实时转发，不留存。内容端到端加密。",
+      "textNote": "文本保留 {{hours}} 小时，离线设备上线后可补收。"
     },
     "pairing": {
+      "cancel": "作废配对码",
       "code": "配对码 {{code}}",
-      "hint": "在另一台设备上选「加入同步组」并输入，{{time}} 前有效。"
+      "hint": "在另一台设备上选「加入同步组」并输入，{{time}} 前有效。",
+      "instructions": "在另一台电脑上选「加入同步组」，输入此码。",
+      "remaining": "{{time}} 后过期",
+      "validity": "请保持本机在线，离开远程同步页后配对码作废。"
     },
     "selfHost": {
+      "check": "测试连接",
+      "checked": "连接成功",
       "guide": "部署服务器",
       "guideOpen": "部署教程",
+      "hint": "在自己的服务器或 NAS 上部署。同步范围由服务器策略决定。",
       "summary": "用 Docker 在自己的服务器或 NAS 上运行 KwikPaste 同步服务：图片质量和大小自己定，还可以同步全部历史。内容端到端加密。",
       "token": "服务器令牌",
       "tokenDescription": "在服务器的启动日志里，也存在它数据目录的 server-token 文件中。",
@@ -633,36 +744,51 @@
       "urlRequired": "请填写服务器地址"
     },
     "server": {
+      "encrypted": "内容端到端加密",
       "leave": "退出同步组",
-      "leaveConfirmContent": "本机之后不再和组里的设备同步，已经收到的记录会保留。",
+      "leaveConfirmContent": "本机将停止同步，已收到的记录会保留。若这是最后一台设备，服务器上的同步组及其数据也会被删除。",
       "leaveConfirmTitle": "退出同步组？",
       "left": "已退出同步组",
       "official": "官方服务器",
+      "same": "请选择与邀请设备相同的服务器。",
       "selfHost": "自部署服务器",
       "title": "服务器"
     },
     "setup": {
-      "create": "创建",
-      "createDescription": "在这台设备上新建同步组，再从其他设备用配对码加入。",
+      "action": "连接同步组",
+      "create": "创建并开启同步",
+      "createDescription": "这是第一台电脑，稍后邀请其他设备。",
       "created": "已创建同步组",
       "createTitle": "创建同步组",
-      "join": "加入",
-      "joinDescription": "输入组里任意一台设备显示的配对码。",
-      "joinTitle": "加入同步组"
+      "history": "全部历史",
+      "image": "图片",
+      "join": "加入并开启同步",
+      "joinDescription": "已有设备在同步，用它的 8 位配对码加入。",
+      "joinTitle": "加入同步组",
+      "none": "未选择",
+      "noUpload": "不上传已有历史。",
+      "settings": "设置",
+      "settingsJoin": "加入后，组内的偏好设置会应用到本机。",
+      "settingsOff": "本机偏好设置不会同步。",
+      "settingsOn": "组内设备将共享偏好设置。",
+      "text": "文本",
+      "upload": "将上传本机已有历史。"
     },
     "starting": "正在启动远程同步",
     "status": {
       "connected": "已连接",
-      "connectedAt": "已连接 · {{time}} 同步过",
+      "connectedAt": "已连接 · 上次同步 {{time}}",
       "connecting": "正在连接服务器",
-      "imageQuota": "服务器额度已用完，{{time}} 恢复，在此之前部分内容同步不过去。",
+      "imageQuota": "图片发送已暂停，{{time}} 恢复。不影响文本同步。",
       "offline": "连不上服务器：{{reason}}",
-      "paused": "远程同步已关闭",
+      "offlineMode": "已开启离线模式，请先在「通用」中关闭离线模式。",
+      "paused": "已暂停 · 仍在同步组内",
       "rateLimited": "请求太频繁，{{time}} 后重试",
       "revoked": "本机已不在同步组里",
       "serverToken": "服务器令牌不正确"
     },
     "views": {
+      "hint": "局域网和远程同步可同时开启",
       "lan": "局域网同步",
       "remote": "远程同步"
     }
@@ -728,6 +854,11 @@
       "unused": "只复制过一次"
     }
   },
+  "saveError": {
+    "full": "磁盘空间不足。请腾出空间后重试。",
+    "permission": "保存失败。请检查设置目录的写入权限。",
+    "write": "无法写入设置。请检查磁盘是否可用。"
+  },
   "schema": {
     "captureKinds": {
       "files": "文件和文件夹",
@@ -761,9 +892,6 @@
       "appearance": {
         "title": "外观"
       },
-      "autoGroup": {
-        "title": "自动分组"
-      },
       "backup": {
         "description": "导出或导入快贴备份包。",
         "title": "备份迁移"
@@ -775,13 +903,13 @@
         "title": "卡片内容"
       },
       "cleanup": {
-        "title": "自动清理"
+        "title": "存储上限与清理"
+      },
+      "clearHistory": {
+        "title": "清空记录"
       },
       "click": {
         "title": "点击行为"
-      },
-      "customRules": {
-        "title": "文本匹配规则"
       },
       "deleteProtection": {
         "title": "删除保护"
@@ -810,11 +938,17 @@
       "lanSync": {
         "title": "局域网同步"
       },
+      "layout": {
+        "title": "列表布局"
+      },
       "localData": {
         "title": "数据管理"
       },
       "network": {
         "title": "网络"
+      },
+      "organizeRules": {
+        "title": "自动整理规则"
       },
       "organizing": {
         "title": "收藏与分组"
@@ -831,6 +965,12 @@
       "preview": {
         "title": "内容预览"
       },
+      "retention": {
+        "title": "记录保留"
+      },
+      "search": {
+        "title": "搜索"
+      },
       "sensitive": {
         "title": "隐私保护"
       },
@@ -844,7 +984,7 @@
         "title": "提示音"
       },
       "startup": {
-        "title": "启动与图标"
+        "title": "启动、图标与语言"
       },
       "updates": {
         "title": "更新"
@@ -870,7 +1010,7 @@
       },
       "actions": {
         "deleteConfirm": {
-          "description": "收藏和置顶记录在「更多选项」里单独设置。",
+          "description": "可在下方单独设置收藏与置顶记录的删除保护。",
           "title": "删除普通记录前确认"
         },
         "deleteFavoriteConfirm": {
@@ -914,7 +1054,7 @@
         },
         "headerRow": {
           "description": "在内容上方显示来源、类型和时间；关闭后每条记录更矮。",
-          "title": "显示头部行"
+          "title": "显示记录信息"
         },
         "imageMaxHeight": {
           "description": "范围 20–100 px。",
@@ -958,7 +1098,7 @@
           "title": "列表密度"
         },
         "listStyle": {
-          "description": "卡片：每条记录是一张独立的圆角卡片。无间：记录贴边排列，用分隔线隔开。",
+          "description": "无间风格让记录贴边排列，以细线分隔。",
           "options": {
             "card": "卡片",
             "seamless": "无间"
@@ -966,7 +1106,7 @@
           "title": "列表风格"
         },
         "material": {
-          "description": "系统不支持或开启了减少透明度时使用纯色。",
+          "description": "调整窗口的透明效果。系统不支持时使用纯色背景。",
           "options": {
             "acrylic": "磨砂",
             "default": "默认",
@@ -976,7 +1116,7 @@
           "unsupported": "当前系统不支持，将使用纯色背景。"
         },
         "panelLayout": {
-          "description": "双栏：左边是剪贴板历史，右边常驻收藏和自定义分组，不用来回切换。",
+          "description": "双栏同时显示历史记录和常用分组。",
           "options": {
             "single": "单栏",
             "split": "双栏"
@@ -998,7 +1138,7 @@
           "title": "文本内容最大显示行数"
         },
         "textSize": {
-          "description": "同时缩放间距和图标；在系统文本缩放的基础上调整。",
+          "description": "同步调整文字、间距和图标。",
           "options": {
             "large": "大",
             "small": "小",
@@ -1161,24 +1301,24 @@
           "title": "清理状态"
         },
         "maxCount": {
-          "description": "普通记录超过这个数量时，清理最久没有使用的记录；0 表示不限数量。",
+          "description": "超出后清理最久未使用的普通记录。输入 0 可取消上限。",
           "title": "最大保留条数"
         },
         "retention": {
-          "description": "没有命中自定义规则的普通记录，超过这段时间没有使用就会被清理。",
+          "description": "对未命中自定义规则的普通记录生效。超过这段时间未使用就清理，输入 0 关闭时长限制。",
           "title": "默认保留时长"
         },
         "rules": {
           "description": "按内容类型、大小等条件单独设置保留时长。从上到下匹配，记录按第一条命中的规则处理。",
-          "title": "自定义规则"
+          "title": "自定义保留规则"
         }
       },
       "localData": {
         "cleanCache": {
-          "confirmContent": "将删除文件已不在磁盘上的文件记录（收藏与置顶保留），以及不再被历史记录引用的图片、缩略图和图标缓存，并压缩数据库文件。仍在使用的资源会保留，记录较多时可能需要几秒。",
+          "confirmContent": "移除不再使用的图片、缩略图和图标缓存，并压缩数据库。保留全部历史记录。",
           "confirmTitle": "清理资源缓存",
           "controlLabel": "清理缓存",
-          "description": "移除文件已被删除的文件记录，以及不再被历史记录引用的图片、缩略图和图标缓存，并压缩数据库文件。",
+          "description": "移除不再使用的图片、缩略图和图标缓存，并压缩数据库。保留全部历史记录。",
           "title": "清理缓存"
         },
         "clearHistory": {
@@ -1195,8 +1335,13 @@
           "controlLabel": "打开",
           "title": "日志目录"
         },
+        "missingFiles": {
+          "controlLabel": "检查失效记录",
+          "description": "检查所有路径均已失效的普通文件记录，确认后移除。不会删除原文件。",
+          "title": "失效文件记录"
+        },
         "storageLimit": {
-          "description": "「数据」页的存储空间以此为上限，超出后按下一项处理。",
+          "description": "按实际占用计算，1 GB = 1,024 MB。超出后按下方方式处理。",
           "title": "存储上限"
         },
         "storageLimitAction": {
@@ -1586,16 +1731,16 @@
     },
     "tabs": {
       "about": {
-        "title": "关于"
+        "title": "关于与帮助"
       },
       "appearance": {
-        "title": "外观"
+        "title": "外观与布局"
       },
       "capture": {
-        "title": "收录与清理"
+        "title": "收录与隐私"
       },
       "data": {
-        "title": "数据"
+        "title": "历史与存储"
       },
       "extensions": {
         "title": "扩展"
@@ -1603,8 +1748,11 @@
       "general": {
         "title": "通用"
       },
+      "organize": {
+        "title": "分组与整理"
+      },
       "paste": {
-        "title": "粘贴与复制"
+        "title": "复制与粘贴"
       },
       "shortcuts": {
         "title": "快捷键"
@@ -1613,15 +1761,19 @@
         "title": "同步"
       },
       "window": {
-        "title": "剪贴板窗口"
+        "title": "窗口与预览"
       }
     }
   },
   "search": {
+    "count": "找到 {{count}} 项设置",
     "empty": "没有找到相关设置",
     "group": "{{tab}} · {{section}}",
+    "lanRequired": "需先开启局域网同步",
+    "noGap": "卡片风格和自定义密度下可调",
     "openTab": "打开{{tab}}",
-    "placeholder": "搜索配置项",
+    "parent": "先设置「{{setting}}」",
+    "placeholder": "搜索设置",
     "title": "搜索结果"
   },
   "shortcutsPage": {
@@ -1682,10 +1834,12 @@
     "triggers": "触发方式"
   },
   "sidebar": {
+    "clipboard": "剪贴板",
     "collapse": "收起侧栏",
     "collapseExtensions": "收起扩展菜单",
     "expand": "展开侧栏",
-    "expandExtensions": "展开扩展菜单"
+    "expandExtensions": "展开扩展菜单",
+    "services": "数据与服务"
   },
   "status": {
     "alwaysOn": "默认能力",
@@ -1696,6 +1850,7 @@
   "storage": {
     "error": "统计失败",
     "loading": "统计中",
+    "retry": "重试",
     "usage": "{{total}} / {{target}}"
   },
   "storageLocation": {

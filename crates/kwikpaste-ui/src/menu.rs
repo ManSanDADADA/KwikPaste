@@ -77,7 +77,7 @@ impl MenuItem {
         }
     }
 
-    /// 右侧的快捷键提示（1.x 右键菜单的 accelerator，`text-ant-description text-xs`）。
+    /// 菜单项右侧的快捷键提示。
     pub fn shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
         self.shortcut = Some(shortcut.into());
         self
@@ -184,7 +184,10 @@ fn build_menu(
         MenuEntry::Submenu(submenu) => {
             let entries = submenu.entries;
             menu.submenu_with_icon(
-                submenu.icon.map(MenuIcon::kit_icon),
+                submenu.icon.map(|icon| {
+                    icon.kit_icon()
+                        .text_color(theme::semantic(cx).text.secondary)
+                }),
                 submenu.label,
                 window,
                 cx,
@@ -209,17 +212,28 @@ fn build_menu(
     })
 }
 
+/// 选中、危险和禁用状态同时作用于文字和图标。自绘内容需显式跟随父菜单的禁用状态。
 fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> PopupMenuItem {
     let tokens = theme::semantic(cx);
+    let menu = theme::components(cx).menu_item;
     let label = item.label;
     let image = item.image;
     let image_placeholder = item.image_placeholder;
     let shortcut = item.shortcut;
-    let danger = item.danger;
-    let color = if danger {
-        tokens.status.danger.text
+    let checked = item.checked;
+    let color = if item.disabled {
+        menu.disabled
+    } else if item.danger {
+        menu.danger
+    } else if checked {
+        tokens.accent.text
     } else {
-        tokens.text.primary
+        menu.foreground
+    };
+    let icon_color = if item.disabled || item.danger || checked {
+        color
+    } else {
+        tokens.text.secondary
     };
     let handler = item.on_click;
 
@@ -266,7 +280,11 @@ fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> Popup
                         .flex_none()
                         .whitespace_nowrap()
                         .kp_text(TextSize::Xs)
-                        .text_color(tokens.text.muted)
+                        .text_color(if item.disabled {
+                            menu.disabled
+                        } else {
+                            tokens.text.muted
+                        })
                         .child(shortcut),
                 )
             })
@@ -275,12 +293,7 @@ fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> Popup
     .disabled(item.disabled)
     .on_click(move |_, window, cx| handler(window, cx))
     .when_some(item.icon, |entry, icon| {
-        let icon = icon.kit_icon();
-        entry.icon(if danger {
-            icon.text_color(tokens.status.danger.text)
-        } else {
-            icon
-        })
+        entry.icon(icon.kit_icon().text_color(icon_color))
     })
 }
 

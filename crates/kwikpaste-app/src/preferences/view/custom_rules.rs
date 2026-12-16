@@ -368,7 +368,9 @@ impl Render for RuleEditor {
             ))
             .child(form_field(
                 words("test"),
-                TextArea::new(&self.test).into_any_element(),
+                TextArea::new(&self.test)
+                    .accessibility_label(words("test"))
+                    .into_any_element(),
                 tokens,
             ))
             .child(

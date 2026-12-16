@@ -334,7 +334,9 @@ impl Render for FeedbackDialog {
             .gap(space(4.))
             .child(form_field(
                 i18n::t("preferences:feedback.description"),
-                TextArea::new(&self.description).into_any_element(),
+                TextArea::new(&self.description)
+                    .accessibility_label(i18n::t("preferences:feedback.description"))
+                    .into_any_element(),
                 tokens,
             ))
             .child(form_field(

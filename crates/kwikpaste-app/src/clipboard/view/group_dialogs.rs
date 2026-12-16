@@ -77,7 +77,7 @@ fn field_label(label: SharedString, required: bool, cx: &App) -> AnyElement {
         .kp_text(TextSize::Sm)
         .text_color(tokens.text.primary)
         .when(required, |row| {
-            row.child(div().text_color(tokens.status.danger.solid).child("*"))
+            row.child(div().text_color(tokens.status.danger.text).child("*"))
         })
         .child(label)
         .into_any_element()
@@ -202,16 +202,16 @@ impl GroupEditor {
         div()
             .id(SharedString::from(format!("group-icon-{icon}")))
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .justify_center()
-            .size(space((36.) / 4.))
+            .h(space(9.))
             .rounded(radius::MD)
             .cursor_pointer()
-            // 浅灰底的图标块（同分组栏的扁平按钮），选中的是实心主色。
             .map(|button| {
                 if selected {
-                    button.bg(tokens.accent.solid)
+                    button.bg(tokens.accent.subtle)
                 } else {
                     button
                         .bg(tokens.fill.subtle)
@@ -223,7 +223,7 @@ impl GroupEditor {
                     .path(group_icon_path(icon))
                     .size(space((16.) / 4.))
                     .text_color(if selected {
-                        tokens.text.on_accent
+                        tokens.accent.text
                     } else {
                         tokens.text.secondary
                     }),
@@ -256,8 +256,7 @@ impl Render for GroupEditor {
         div()
             .flex()
             .flex_col()
-            .gap(space((24.) / 4.))
-            .pb(space((12.) / 4.))
+            .gap(space(4.))
             .child(
                 div()
                     .flex()
@@ -269,7 +268,7 @@ impl Render for GroupEditor {
                         field.child(
                             div()
                                 .kp_text(TextSize::Sm)
-                                .text_color(tokens.status.danger.solid)
+                                .text_color(tokens.status.danger.text)
                                 .child(t("clipboard:groups.nameRequired")),
                         )
                     }),

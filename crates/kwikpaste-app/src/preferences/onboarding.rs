@@ -528,7 +528,7 @@ impl Onboarding {
                     .child(
                         div()
                             .kp_text(TextSize::Sm)
-                            .text_color(tokens.text.muted)
+                            .text_color(tokens.text.secondary)
                             .child(description),
                     ),
             )
@@ -576,7 +576,7 @@ impl Onboarding {
                     .child(
                         div()
                             .kp_text(TextSize::Sm)
-                            .text_color(tokens.text.muted)
+                            .text_color(tokens.text.secondary)
                             .child(description),
                     ),
             )

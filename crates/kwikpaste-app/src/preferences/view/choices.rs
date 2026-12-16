@@ -43,11 +43,12 @@ pub(in crate::preferences) fn segmented(
         .role(Role::RadioGroup)
         .aria_label(label)
         .flex()
-        .flex_none()
+        .flex_wrap()
+        .max_w_full()
         .gap(space(0.5))
-        .p(space(0.5))
+        .p(space(0.75))
         .rounded(theme::radius::MD)
-        .bg(tokens.fill.subtle)
+        .bg(tokens.fill.default)
         .when(disabled, |track| {
             track.opacity(theme::components(cx).preferences.choice_disabled_opacity)
         })
@@ -58,18 +59,31 @@ pub(in crate::preferences) fn segmented(
                 .map(|(index, (value, text))| {
                     let checked = selected == Some(value.as_ref());
                     let on_select = on_select.clone();
+                    let icon = match (id, value.as_ref()) {
+                        ("appearance.theme", "auto") => Some(IconName::Monitor),
+                        ("appearance.theme", "light") => Some(IconName::Sun),
+                        ("appearance.theme", "dark") => Some(IconName::Moon),
+                        _ => None,
+                    };
                     segment(
                         SharedString::from(format!("{id}-{value}")),
-                        text,
+                        text.clone(),
                         checked,
                         cx,
                     )
+                    .when_some(icon, |segment, icon| {
+                        segment.child(Icon::new(icon).size(rems(0.875)))
+                    })
+                    .child(text)
                     .role(Role::RadioButton)
                     .aria_toggled(toggled(checked))
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
+                    .when(disabled, |segment| segment.cursor_not_allowed())
                     .when(!disabled, |segment| {
-                        segment.on_click(move |_, window, cx| on_select(&value, window, cx))
+                        segment
+                            .tab_index(0)
+                            .on_click(move |_, window, cx| on_select(&value, window, cx))
                     })
                 }),
         )
@@ -109,6 +123,8 @@ pub(in crate::preferences) fn tiles(
                 .group(group.clone())
                 .role(Role::RadioButton)
                 .aria_label(name.clone())
+                .tab_index(0)
+                .focus_visible(|style| style.bg(tokens.fill.subtle))
                 .aria_toggled(toggled(checked))
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(values.len())

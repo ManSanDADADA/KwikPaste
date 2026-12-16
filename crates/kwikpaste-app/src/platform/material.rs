@@ -108,6 +108,16 @@ pub fn chrome_surface(cx: &App) -> Hsla {
     theme::palette::material_chrome_surface(tokens, theme_kind(current(cx).effective))
 }
 
+/// 设置正文和更新窗共用同一层底色，透明度以系统实际生效的材质为准。
+pub fn preferences_surface(cx: &App) -> Hsla {
+    let colors = theme::components(cx).preferences;
+    if current(cx).is_translucent() {
+        colors.content_backdrop
+    } else {
+        colors.content_background
+    }
+}
+
 /// 剪贴板面板的底色：默认材质是 `bg_container`，材质下是半透明的内容层。条目是扁平的行，
 /// 不再有自己的卡片底。
 pub fn panel_surface(cx: &App) -> Hsla {

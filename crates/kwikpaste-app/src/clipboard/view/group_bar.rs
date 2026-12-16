@@ -28,15 +28,12 @@ use crate::{
     platform::window_drag::WindowDragArea as _,
 };
 
-/// 1.x 分组按钮的尺寸与间距（设计 px），用来算一行放得下几个自定义分组。
+/// 按钮、栏内留白及分隔线（含左右边距）的设计宽度，按 16 px 的 rem 基准换算。
 const BUTTON: f32 = 24.;
-const GAP: f32 = 4.;
-/// 分组栏左内边距。
 const PADDING: f32 = 12.;
-/// 分隔线连左右外边距的宽度。
 const SEPARATOR: f32 = 1. + 2. * 4.;
-/// 末尾留给“更多”或“新增”按钮的位置。
-const ACTION_SLOT: f32 = GAP + BUTTON;
+const MIN_GAP: f32 = 3.;
+const MAX_GAP: f32 = 5.;
 
 /// 分组栏放哪些按钮。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,15 +71,16 @@ pub struct GroupBar {
 
 impl EventEmitter<GroupBarEvent> for GroupBar {}
 
-/// 第一个自定义分组的起点（设计 px）：左内边距，加上它前面的按钮和分隔线，各带一个间距。
-fn custom_start(buttons: usize, separators: usize) -> f32 {
-    PADDING + buttons as f32 * (BUTTON + GAP) + separators as f32 * (SEPARATOR + GAP)
-}
+/// 两端保留相同内边距。先按最小间距计算能完整放下多少个自定义分组，再把余量分给
+/// 按钮间距和末端拖动区。新增与更多共享一个槽位，切换时保持靠右对齐。
+fn bar_layout(width: f32, buttons: usize, separators: usize, groups: usize) -> (usize, f32) {
+    let fixed = PADDING * 2. + (buttons + 1) as f32 * BUTTON + separators as f32 * SEPARATOR;
+    let gaps = (buttons + separators + 1) as f32;
+    let room = (width - fixed - gaps * MIN_GAP).max(0.);
+    let inline = groups.min((room / (BUTTON + MIN_GAP)).floor() as usize);
+    let gap = (width - fixed - inline as f32 * BUTTON) / (gaps + inline as f32);
 
-/// 一行能放下几个自定义分组（宽度为设计 px，`start` 是第一个自定义分组的起点）。
-fn capacity_from(width: f32, start: f32) -> usize {
-    let available = (width - start - ACTION_SLOT).max(0.);
-    ((available + GAP) / (BUTTON + GAP)).floor().max(0.) as usize
+    (inline, gap.clamp(MIN_GAP, MAX_GAP))
 }
 
 /// 内置按钮的图标和文案，偏好设置里的分组栏管理也用。
@@ -374,15 +372,11 @@ impl Render for GroupBar {
             .flex_none()
             .w_full()
             .items_center()
-            .gap(space((GAP) / 4.))
+            .gap(space(MAX_GAP / 4.))
             .overflow_hidden()
             .px(space(PADDING / 4.))
-            .pb(space((8.) / 4.));
-        let drag_area = div()
-            .flex_1()
-            .min_w_0()
-            .h(space((32.) / 4.))
-            .window_drag_area();
+            .pb(space(1.5));
+        let drag_area = div().flex_1().min_w_0().h(space(7.)).window_drag_area();
         if self.mode == BarMode::Categories {
             let categories: Vec<AnyElement> = bar_categories(&self.entries)
                 .into_iter()
@@ -410,7 +404,6 @@ impl Render for GroupBar {
                 });
             }
         }
-        let start = custom_start(leading.len() - separators, separators + 1);
 
         let visible: Vec<Group> = self
             .groups
@@ -418,7 +411,12 @@ impl Render for GroupBar {
             .filter(|group| !group.is_hidden)
             .cloned()
             .collect();
-        let inline = visible.len().min(capacity_from(width, start));
+        let (inline, gap) = bar_layout(
+            width,
+            leading.len() - separators,
+            separators + 1,
+            visible.len(),
+        );
         let overflow: Vec<Group> = visible.iter().skip(inline).cloned().collect();
 
         let customs: Vec<AnyElement> = visible
@@ -432,11 +430,13 @@ impl Render for GroupBar {
             self.more_button(overflow, cx)
         };
 
-        bar.children(leading)
-            .child(separator(cx))
-            .when(!customs.is_empty(), |bar| bar.children(customs))
-            .child(action)
+        bar.gap(space(gap / 4.))
+            .children(leading)
+            .when(!customs.is_empty(), |bar| {
+                bar.child(separator(cx)).children(customs)
+            })
             .child(drag_area)
+            .child(action)
     }
 }
 
@@ -448,12 +448,27 @@ mod tests {
     #[test]
     fn the_default_panel_fits_five_custom_groups() {
         // 全部、收藏 | 文本、图片、文件 |
-        let default = custom_start(5, 2);
-        assert_eq!(capacity_from(360., default), 5);
-        assert_eq!(capacity_from(200., default), 0);
-        assert_eq!(capacity_from(500., default), 10);
+        assert_eq!(bar_layout(360., 5, 2, 20).0, 5);
+        assert_eq!(bar_layout(200., 5, 2, 20).0, 0);
+        assert_eq!(bar_layout(500., 5, 2, 20).0, 10);
 
         // 只剩「全部」，与右栏页签（收藏 |）的起点相同。
-        assert_eq!(capacity_from(360., custom_start(1, 1)), 10);
+        assert_eq!(bar_layout(360., 1, 1, 20).0, 10);
+    }
+
+    #[test]
+    fn group_actions_fit_at_minimum_width_and_when_space_is_tight() {
+        // 含链接的完整内置栏。末尾按钮不能被裁切，余量足够时必须展开下一个分组。
+        for width in 280..=600 {
+            let width = width as f32;
+            let (inline, gap) = bar_layout(width, 6, 2, 30);
+            let used = PADDING * 2.
+                + (7 + inline) as f32 * BUTTON
+                + 2. * SEPARATOR
+                + (9 + inline) as f32 * gap;
+            assert!(used <= width + 0.001);
+            assert!(width - used < BUTTON + MIN_GAP);
+        }
+        assert_eq!(bar_layout(360., 6, 2, 2), (2, MAX_GAP));
     }
 }

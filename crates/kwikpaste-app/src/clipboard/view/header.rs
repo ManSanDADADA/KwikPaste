@@ -13,9 +13,9 @@ use std::{f32::consts::FRAC_PI_4, sync::Arc, time::Duration};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ImageSource,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _,
-    radians,
+    MouseMoveEvent, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TextRun, WeakEntity, Window,
+    canvas, div, img, prelude::FluentBuilder as _, px, radians,
 };
 use kwikpaste_core::settings::PanelAction;
 use kwikpaste_ui::{
@@ -35,8 +35,16 @@ use crate::{
     platform::{EditTrigger, updater, window_drag::WindowDragArea as _},
 };
 
-/// 搜索框里最多直接显示几个筛选标签，其余合成一个 `+N`。
+/// 搜索框里最多直接显示几个筛选标签，其余合成一个 `+N`；宽度不够时显示得更少（见 [`Header::fit_chips`]）。
 const VISIBLE_CHIPS: usize = 2;
+/// 标签文字的最大宽度（space 单位）。
+const CHIP_LABEL_MAX: f32 = 18.;
+/// 放不下整个标签时，截断后的文字至少要有这么宽，否则合进 `+N`（space 单位）。
+const CHIP_LABEL_MIN: f32 = 6.;
+/// 标签里文字以外的宽度：左内边距 2、间距 0.5、× 4、右内边距 0.5（space 单位，同 [`Header::render_chip`]）。
+const CHIP_CHROME: f32 = 7.;
+/// 搜索框里给输入文字留的最小宽度，输入后出现的清空按钮也在这里面（space 单位）。
+const MIN_TYPING: f32 = 12.;
 /// 菜单里应用图标的边长（设计 px）。
 const APP_ICON: f32 = 16.;
 
@@ -249,6 +257,8 @@ pub struct Header {
     editing: bool,
     /// 这次在搜索框上按下的鼠标要进入编辑态；按在漏斗或标签上时由它们清掉（见 [`Self::press_search`]）。
     edit_press: bool,
+    /// 搜索框上一帧的宽度，决定能放下几个筛选标签。
+    search_width: Pixels,
     language: i18n::Language,
     /// 还没发出的搜索词；防抖到点或 [`Self::take_pending_keyword`] 取走。
     pending_keyword: Option<Arc<str>>,
@@ -287,6 +297,7 @@ impl Header {
             pending_keyword: None,
             debounce: None,
             edit_press: false,
+            search_width: px(0.),
             _subscriptions: subscriptions,
         }
     }
@@ -422,15 +433,53 @@ impl Header {
         self.debounce_keyword(SharedString::from(value.to_owned()), cx);
     }
 
-    /// 搜索框里的筛选标签：前 [`VISIBLE_CHIPS`] 个带 ×，其余合成 `+N`，点它打开筛选菜单。
-    fn render_chips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// 按搜索框上一帧的宽度挑出要直接显示的标签和各自文字的最大宽度：放得下的完整显示，第一个
+    /// 放不下的截断文字凑进剩余空间，其余合成 `+N`。输入框是 gpui-component 的小号搜索框：左右
+    /// 内边距各 8 px、前缀 / 文字 / 后缀之间各 4 px，前缀是搜索图标，后缀是漏斗。
+    fn fit_chips(&self, all: Vec<Chip>, window: &Window) -> Vec<(Chip, Pixels)> {
+        let rem = window.rem_size();
+        let units = |n: f32| space(n).to_pixels(rem);
+        let mut room = self.search_width
+            - px(24.)
+            - TextSize::Sm.font_size().to_pixels(rem)
+            - units(6. + MIN_TYPING);
+        let count = all.len();
+        let mut visible = Vec::new();
+
+        for (index, chip) in all.into_iter().take(VISIBLE_CHIPS).enumerate() {
+            let rest = count - index - 1;
+            let more = if rest > 0 {
+                units(1. + 4.) + chip_text_width(&format!("+{rest}"), window)
+            } else {
+                px(0.)
+            };
+            let chrome = units(1. + CHIP_CHROME);
+            let label = chip_text_width(&chip.label(), window).min(units(CHIP_LABEL_MAX));
+            if chrome + label + more <= room {
+                room -= chrome + label;
+                visible.push((chip, units(CHIP_LABEL_MAX)));
+                continue;
+            }
+            let truncated = room - chrome - more;
+            if truncated >= units(CHIP_LABEL_MIN) {
+                visible.push((chip, truncated));
+            }
+            break;
+        }
+
+        visible
+    }
+
+    /// 搜索框里的筛选标签：放得下的带 ×（见 [`Self::fit_chips`]），其余合成 `+N`，点它打开筛选菜单。
+    fn render_chips(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let all = chips(&self.filters);
-        let hidden = all.len().saturating_sub(VISIBLE_CHIPS);
-        let mut elements: Vec<AnyElement> = all
+        let count = all.len();
+        let visible = self.fit_chips(all, window);
+        let hidden = count - visible.len();
+        let mut elements: Vec<AnyElement> = visible
             .into_iter()
-            .take(VISIBLE_CHIPS)
             .enumerate()
-            .map(|(index, chip)| self.render_chip(index, chip, cx))
+            .map(|(index, (chip, label_width))| self.render_chip(index, chip, label_width, cx))
             .collect();
         if hidden > 0 {
             let header = cx.entity().downgrade();
@@ -451,7 +500,13 @@ impl Header {
         elements
     }
 
-    fn render_chip(&self, index: usize, chip: Chip, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chip(
+        &self,
+        index: usize,
+        chip: Chip,
+        label_width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let label = chip.label();
         let remove = t_args("clipboard:filter.remove", &[("name", &label)]);
         let hover = theme::components(cx).icon_button.selected_hover;
@@ -464,7 +519,7 @@ impl Header {
             .child(
                 div()
                     .kp_text(TextSize::Xs)
-                    .max_w(space(18.))
+                    .max_w(label_width)
                     .truncate()
                     .child(label),
             )
@@ -550,6 +605,51 @@ fn keep_editing_off(
     header.edit_press = false;
 }
 
+/// 标签文字（`text-xs`、继承的界面字体）排出来的宽度。
+fn chip_text_width(text: &str, window: &Window) -> Pixels {
+    let run = TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        ..TextRun::default()
+    };
+
+    window
+        .text_system()
+        .layout_line(
+            text,
+            TextSize::Xs.font_size().to_pixels(window.rem_size()),
+            &[run],
+            None,
+        )
+        .width
+}
+
+/// 记下搜索框这一帧的宽度；变了就在这一帧画完后重新渲染头部（绘制期间的 notify 不会排下一帧）。
+fn measure_search_width(measured: Pixels, header: WeakEntity<Header>) -> AnyElement {
+    canvas(
+        move |bounds, window, cx| {
+            let width = bounds.size.width;
+            if width == measured {
+                return;
+            }
+            window.defer(cx, move |_, cx| {
+                header
+                    .update(cx, |header, cx| {
+                        header.search_width = width;
+                        cx.notify();
+                    })
+                    .ok();
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
 /// 筛选标签的胶囊：淡主色底、主色文字（同固定窗口按钮的选中态）。
 fn chip_body(cx: &App) -> gpui::Div {
     div()
@@ -560,7 +660,7 @@ fn chip_body(cx: &App) -> gpui::Div {
         .gap(space(0.5))
         .rounded_full()
         .bg(theme::components(cx).icon_button.selected)
-        .text_color(theme::semantic(cx).accent.solid)
+        .text_color(theme::semantic(cx).accent.text)
 }
 
 impl Render for Header {
@@ -571,8 +671,9 @@ impl Render for Header {
                 .set_placeholder(t("clipboard:header.searchPlaceholder"), window, cx);
         }
         let pending_version = self.pending_update_version(cx);
-        let chips = self.render_chips(cx);
+        let chips = self.render_chips(window, cx);
         let filter_button = self.render_filter_button(cx);
+        let search_width = measure_search_width(self.search_width, cx.entity().downgrade());
         let tokens = theme::semantic(cx);
         let shortcuts = self
             .hints
@@ -602,7 +703,11 @@ impl Render for Header {
             .pb(space((8.) / 4.))
             .child(
                 div()
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(theme::control_height::SM)
                     .window_drag_area()
                     .child(img(ImageSource::Image(logo())).size(space(5.))),
             )
@@ -624,7 +729,7 @@ impl Render for Header {
                         .hover(|style| style.bg(tokens.accent.hover))
                         .kp_tooltip(label)
                         .child(t("clipboard:header.updateBadge"))
-                        .on_click(|_, _, cx| updater::open_pending_update(cx)),
+                        .on_click(|_, window, cx| updater::open_pending_update(window, cx)),
                 )
             })
             // 留一段空白拖动窗口，搜索框左缘大致对齐分组栏第一条分隔线。可点徽标不属于拖动区域，
@@ -632,7 +737,7 @@ impl Render for Header {
             .child(
                 div()
                     .flex_shrink(1.)
-                    .w(space(14.))
+                    .w(space(6.))
                     .min_w(space(2.))
                     .self_stretch()
                     .window_drag_area(),
@@ -640,6 +745,7 @@ impl Render for Header {
             .child(
                 div()
                     .id("clipboard-search")
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .key_context(SEARCH_CONTEXT)
@@ -663,7 +769,8 @@ impl Render for Header {
                             .accessibility_label(t("clipboard:header.searchPlaceholder"))
                             .chips(chips)
                             .suffix(filter_button),
-                    ),
+                    )
+                    .child(search_width),
             )
             // 固定后图标转正（-45°），和卡片上的置顶图钉一个朝向。
             .child(

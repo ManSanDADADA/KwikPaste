@@ -1,4 +1,4 @@
-//! 官方扩展：列表页只管介绍和安装卸载；装好的扩展在侧栏二级菜单里各有一页，放启用开关和设置。
+//! 官方扩展：列表展示简介和操作，进入详情后启用并设置。
 //! 状态由更新器宿主推送。
 
 use gpui::{
@@ -15,12 +15,16 @@ use kwikpaste_ui::{
 use kwikpaste_updater::extensions::{ExtensionStatus, OperationState};
 
 use super::ocr_engine::{TIERS, busy};
-use super::{PrefIcon, Preferences, row_frame, section_block, setting_row, text};
+use super::{
+    PrefIcon, Preferences, SECTION_INSET, section_block, section_body, section_header, setting_row,
+    text,
+};
 use crate::{i18n, platform::updater};
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Refresh,
+    RetryCatalog,
     Install,
     Uninstall,
     SelectOcr(OcrTarget),
@@ -101,13 +105,16 @@ impl Preferences {
             .find(|status| status.id == id && status.installed.is_some())
     }
 
-    pub(super) fn refresh_extensions(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.general.offline_mode || updater::extensions(cx).is_none() {
+            return;
+        }
         self.run_extension_action(String::new(), Action::Refresh, window, cx);
     }
 
     /// 卸载先确认；所有管理器操作都在窗口任务里执行，失败显示原始根因。
     pub(super) fn run_extension_action(
-        &self,
+        &mut self,
         id: String,
         action: Action,
         window: &mut Window,
@@ -121,6 +128,14 @@ impl Preferences {
             );
             return;
         };
+        let refresh = matches!(action, Action::Refresh | Action::RetryCatalog);
+        if refresh {
+            if self.extensions_refreshing {
+                return;
+            }
+            self.extensions_refreshing = true;
+            cx.notify();
+        }
         // 卸载都要确认；微信输入法同步和翻译在安装前先说明它们用的是非官方接口。
         let confirm = match action {
             Action::RemoveModel => Some((
@@ -182,17 +197,43 @@ impl Preferences {
                     return;
                 }
                 let result = match action {
-                    Action::Refresh => manager.refresh().await.map(|_| ()),
+                    Action::Refresh | Action::RetryCatalog => manager.refresh().await.map(|_| ()),
                     Action::Install => manager.install(id).await,
                     Action::SelectOcr(target) => manager.select_ocr_model(id, target).await,
                     Action::Uninstall | Action::RemoveModel => manager.uninstall(id).await,
                     Action::Enable(enabled) => manager.set_enabled(id, enabled).await,
                 };
-                if let Err(error) = result {
-                    let _ = entity.update_in(cx, |_, window, cx| {
-                        toast::show(Toast::error(error.to_string()), window, cx);
-                    });
-                }
+                let _ = entity.update_in(cx, |this, window, cx| {
+                    if refresh {
+                        this.extensions_refreshing = false;
+                        cx.notify();
+                    }
+                    let on_extensions =
+                        this.tab == super::TabId::Extensions && this.search_query.is_empty();
+                    match result {
+                        Err(error) if refresh && on_extensions => {
+                            log::warn!("extension catalog refresh failed: {error}");
+                            if matches!(action, Action::RetryCatalog) {
+                                toast::show(
+                                    Toast::error(i18n::t(
+                                        "preferences:extensions.catalog.retryFailed",
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        }
+                        Err(error) => toast::show(Toast::error(error.to_string()), window, cx),
+                        Ok(()) if matches!(action, Action::RetryCatalog) && on_extensions => {
+                            toast::show(
+                                Toast::info(i18n::t("preferences:extensions.catalog.checked")),
+                                window,
+                                cx,
+                            );
+                        }
+                        Ok(()) => {}
+                    }
+                });
             })
             .detach();
     }
@@ -232,24 +273,32 @@ impl Preferences {
                     }
                 })
         };
-        let mut blocks = vec![section_block(
-            None,
-            None,
-            vec![setting_row(
-                true,
-                title,
-                i18n::t(&format!("preferences:extensions.{}.description", status.id)),
-                Some(toggle.into_any_element()),
-                tokens,
-            )],
+        let enable = setting_row(
+            true,
+            title,
+            i18n::t(&format!("preferences:extensions.{}.description", status.id)),
+            Some(toggle.into_any_element()),
             tokens,
-        )];
-        let rows = match status.id.as_str() {
+        );
+        let mut general = vec![self.target_row("extensions.enable", enable, cx)];
+        if enabled && status.id == "screenshot" {
+            general.push(self.target_row(
+                "extensions.screenshot.storeHistory",
+                self.screenshot_history(cx),
+                cx,
+            ));
+        }
+        let mut blocks = vec![section_block(None, None, general, tokens)];
+        match status.id.as_str() {
             "ocr" => {
                 let mut rows = Vec::new();
                 // 停用后留下的识别文字也在这一行删。
                 if enabled || self.image_text_row_visible() {
-                    rows.push(self.render_image_text_status(true, cx));
+                    rows.push(self.target_row(
+                        "ocr.status",
+                        self.render_image_text_status(true, cx),
+                        cx,
+                    ));
                 }
                 if enabled && cfg!(target_os = "windows") {
                     rows.push(self.render_ocr_engines(
@@ -259,196 +308,444 @@ impl Preferences {
                         cx,
                     ));
                 }
-                rows
+                if !rows.is_empty() {
+                    blocks.push(section_block(None, None, rows, tokens));
+                }
             }
-            "wetype" if enabled => self.render_wetype(cx),
-            "translate" if enabled => self.render_translate(cx),
-            "screenshot" if enabled => self.render_screenshot(cx),
-            _ => Vec::new(),
-        };
-        if !rows.is_empty() {
-            blocks.push(section_block(None, None, rows, tokens));
+            "wetype" if enabled => blocks.extend(self.render_wetype(cx)),
+            "translate" if enabled => blocks.extend(self.render_translate(cx)),
+            "screenshot" if enabled => blocks.extend(self.render_screenshot(cx)),
+            _ => {}
         }
         blocks
     }
 
-    /// 每个已知扩展一张卡片，操作中的按钮不可用。
+    /// 目录状态只占一行。已安装和未安装同时存在时再显示组标题。
     pub(super) fn render_extensions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let tokens = theme::semantic(cx);
-        let entity = cx.entity().downgrade();
-        let mut cards = Vec::new();
-        // PP-OCRv6 各档在截图和历史识别页面分别选择。
-        for status in statuses(cx)
+        let entries: Vec<_> = statuses(cx)
             .into_iter()
             .filter(|status| !TIERS.contains(&status.id.as_str()))
-        {
-            let busy = busy(&status);
-            let mut controls = div().flex().items_center().gap(space(2.));
-            let button = |key: &'static str, action: Action| {
-                let entity = entity.clone();
-                let id = status.id.clone();
-                Button::new(
-                    format!("extension-{}-{key}", status.id),
-                    i18n::t(&format!("preferences:extensions.{key}")),
-                )
-                .disabled(busy)
-                .on_click(move |_, window, cx| {
-                    if let Some(entity) = entity.upgrade() {
-                        entity.update(cx, |this, cx| {
-                            this.run_extension_action(id.clone(), action, window, cx);
-                        });
-                    }
-                })
-            };
-            // 没装的是主按钮「安装」；装好的是「设置」（进它自己的页面）加危险描边的「卸载」。
-            if !matches!(status.operation, OperationState::Error { .. })
-                && status.installed.is_none()
-                && !needs_newer_macos(&status.id)
-                && (status.catalog.is_some() || busy)
-            {
-                controls =
-                    controls.child(button("install", Action::Install).primary().loading(busy));
-            }
-            if status.installed.is_some() {
-                let id = status.id.clone();
-                controls = controls
-                    .child(
-                        Button::new(
-                            format!("extension-{}-settings", status.id),
-                            i18n::t("preferences:extensions.settings"),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_extension_page(id.clone(), window, cx);
-                            },
-                        )),
-                    )
-                    .child(button("uninstall", Action::Uninstall).danger_outline());
-            }
-            let state = status.installed.as_ref().map(|installed| {
-                if installed.enabled {
-                    Tag::new(i18n::t("preferences:extensions.stateEnabled"))
-                        .color(TagColor::Success)
-                } else {
-                    Tag::new(i18n::t("preferences:extensions.stateDisabled"))
-                }
-            });
-            let title = div()
-                .flex()
-                .items_center()
-                .gap(space(2.))
-                .child(div().kp_text(TextSize::Sm).child(name(&status.id)))
-                .children(metadata(&status).map(|metadata| {
-                    div()
-                        .kp_text(TextSize::Xs)
-                        .text_color(tokens.text.secondary)
-                        .child(metadata)
-                }))
-                .children(state);
-            let expanded = self.extensions_expanded.contains(&status.id);
-            let toggle = {
-                let id = status.id.clone();
-                cx.listener(move |this, _, _, cx| {
-                    if !this.extensions_expanded.remove(&id) {
-                        this.extensions_expanded.insert(id.clone());
-                    }
-                    cx.notify();
-                })
-            };
-            let label = div()
-                .id(SharedString::from(format!(
-                    "extension-{}-toggle",
-                    status.id
-                )))
-                .flex()
-                .items_center()
-                .gap(space(2.))
-                .flex_1()
-                .min_w_0()
-                .cursor_pointer()
-                .on_click(toggle)
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .size(rems(1.))
-                        .color(tokens.text.muted)
-                        .when(!expanded, |icon| {
-                            icon.rotate(radians(-std::f32::consts::FRAC_PI_2))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(space(0.5))
-                        .child(title)
-                        .child(
-                            div()
-                                .kp_text(TextSize::Xs)
-                                .text_color(tokens.text.muted)
-                                .child(i18n::t(&format!(
-                                    "preferences:extensions.{}.description",
-                                    status.id
-                                ))),
-                        ),
-                );
-            let mut rows = vec![
-                row_frame(true, tokens)
-                    .child(label)
-                    .child(controls.flex_none())
-                    .into_any_element(),
-            ];
-            // 进度、出错和目录不可用是卡片里的一行小字，不像一条设置；出错标红。
-            if let Some(note) = status_text(&status) {
-                let error = matches!(status.operation, OperationState::Error { .. });
-                let action = match status.operation {
-                    OperationState::Error { .. } => Some(button("retry", Action::Refresh)),
-                    OperationState::Idle if status.update_available => {
-                        Some(button("update", Action::Install).primary())
-                    }
-                    OperationState::Idle if status.catalog.is_none() => {
-                        Some(button("retry", Action::Refresh))
-                    }
-                    _ => None,
-                };
-                rows.push(
-                    row_frame(false, tokens)
-                        .min_h(rems(2.75))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .kp_text(TextSize::Xs)
-                                .text_color(if error {
-                                    tokens.status.danger.solid
-                                } else {
-                                    tokens.text.secondary
-                                })
-                                .child(note),
-                        )
-                        .children(action.map(|action| action.small()))
-                        .into_any_element(),
-                );
-            }
-            // 展开后是功能介绍，装没装都能看。
-            if expanded {
-                rows.push(details(&status.id, tokens));
-                // 卸载后留下的识别文字在这里删。
-                if status.id == "ocr" && status.installed.is_none() && self.image_text_row_visible()
-                {
-                    rows.push(self.render_image_text_status(false, cx));
-                }
-            }
-            cards.push(section_block(None, None, rows, tokens));
+            .collect();
+        // 切到离线后保留上次目录的去重结果，只替换顶部提示。
+        let notice = catalog_notice(&entries);
+        let banner = if self.settings.general.offline_mode {
+            Some(CatalogNotice::Offline)
+        } else if updater::extensions(cx).is_none() {
+            Some(CatalogNotice::Service)
+        } else {
+            notice
+        };
+        let mixed = entries.iter().any(|s| s.installed.is_some())
+            && entries.iter().any(|s| s.installed.is_none());
+        let mut list = div().flex().flex_col().min_w_0().gap(space(5.));
+        if let Some(banner) = banner {
+            list = list.child(self.catalog_banner(banner, cx));
         }
+        let mut first = true;
+        for installed in [true, false] {
+            let mut cards = Vec::new();
+            for status in entries
+                .iter()
+                .filter(|s| s.installed.is_some() == installed)
+            {
+                let card = self.extension_card(status, notice, first, cx);
+                first = false;
+                cards.push(card);
+            }
+            if cards.is_empty() {
+                continue;
+            }
+            let group = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(space(3.))
+                .children(cards);
+            list = list.child(if mixed {
+                let label = i18n::t(if installed {
+                    "preferences:extensions.catalog.installed"
+                } else {
+                    "preferences:extensions.catalog.more"
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space(2.))
+                    .child(section_header(label, None, tokens))
+                    .child(group)
+            } else {
+                group
+            });
+        }
+        list.into_any_element()
+    }
+
+    /// 离线时只提供前往对应设置的入口。重试始终刷新整个目录，不暗示只处理某一扩展。
+    pub(super) fn catalog_banner(
+        &self,
+        notice: CatalogNotice,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let tokens = theme::semantic(cx);
+        let key = match notice {
+            CatalogNotice::Offline => "offline",
+            CatalogNotice::Service => "service",
+            _ if self.extensions_refreshing => "loading",
+            CatalogNotice::Failed => "failed",
+            CatalogNotice::Unavailable => "unavailable",
+            CatalogNotice::ModelsUnavailable => "modelsUnavailable",
+            CatalogNotice::Partial => "partial",
+        };
+        let action = match notice {
+            CatalogNotice::Offline => Some(
+                Button::new(
+                    "extensions-offline-settings",
+                    i18n::t("preferences:extensions.catalog.viewSettings"),
+                )
+                .small()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.navigate_to(
+                        super::TabId::General,
+                        Some("control.offlineMode"),
+                        window,
+                        cx,
+                    );
+                })),
+            ),
+            CatalogNotice::Service => None,
+            _ => Some(
+                Button::new(
+                    "extensions-refresh",
+                    i18n::t("preferences:extensions.retry"),
+                )
+                .accessibility_label(i18n::t("preferences:extensions.catalog.retry"))
+                .small()
+                .loading(self.extensions_refreshing)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_extension_action(String::new(), Action::RetryCatalog, window, cx);
+                })),
+            ),
+        };
         div()
-            .w_full()
             .flex()
-            .flex_col()
-            .gap(space(5.))
-            .children(cards)
+            .flex_wrap()
+            .items_center()
+            .gap(space(2.5))
+            .px(SECTION_INSET)
+            .py(space(3.))
+            .rounded(space(2.5))
+            .bg(tokens.fill.faint)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_basis(rems(12.))
+                    .gap(space(2.5))
+                    .child(PrefIcon::Info.view(rems(1.), tokens.text.secondary))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .kp_text(TextSize::Sm)
+                            .text_color(tokens.text.secondary)
+                            .child(i18n::t(&format!("preferences:extensions.catalog.{key}"))),
+                    ),
+            )
+            .children(action.map(|button| div().ml_auto().child(button)))
             .into_any_element()
+    }
+
+    /// 展开入口与管理按钮并列，进度、异常和介绍都留在同一轮廓内。
+    fn extension_card(
+        &self,
+        status: &ExtensionStatus,
+        notice: Option<CatalogNotice>,
+        first: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let tokens = theme::semantic(cx);
+        let busy = busy(status);
+        let error = matches!(status.operation, OperationState::Error { .. });
+        let pending = self.extensions_expanded.get(&status.id);
+        let expanded = pending.is_some();
+        let offline = self.settings.general.offline_mode;
+        let title = name(&status.id);
+        let description = i18n::t(&format!("preferences:extensions.{}.description", status.id));
+        let button = |key: &'static str, action: Action| {
+            let id = status.id.clone();
+            let label = i18n::t(&format!("preferences:extensions.{key}"));
+            let entity = cx.entity().downgrade();
+            Button::new(format!("extension-{id}-{key}"), label.clone())
+                .small()
+                .accessibility_label(format!("{title} · {label}"))
+                .disabled(busy || (matches!(action, Action::Refresh) && self.extensions_refreshing))
+                .on_click(move |_, window, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.run_extension_action(id.clone(), action, window, cx);
+                    });
+                })
+        };
+        let controls = if status.installed.is_some() {
+            let id = status.id.clone();
+            let label = i18n::t("preferences:extensions.settings");
+            Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .max_w_full()
+                    .items_center()
+                    .justify_end()
+                    .gap(space(2.))
+                    .child(
+                        Button::new(format!("extension-{id}-settings"), label.clone())
+                            .small()
+                            .accessibility_label(format!("{title} · {label}"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_extension_page(id.clone(), window, cx);
+                            })),
+                    )
+                    .child(button("uninstall", Action::Uninstall).danger_outline()),
+            )
+        } else if !error
+            && !needs_newer_macos(&status.id)
+            && ((status.catalog.is_some() && !offline) || busy)
+        {
+            Some(div().child(button("install", Action::Install).loading(busy)))
+        } else {
+            None
+        };
+        let id = status.id.clone();
+        let message = entry_status(status, notice);
+        // 展开入口铺满标题行，管理按钮作为同级控件独立接收鼠标和键盘事件。
+        let toggle = div()
+            .id(SharedString::from(format!("extension-{id}-toggle")))
+            .role(gpui::Role::Button)
+            .aria_label(title.clone())
+            .aria_description(description.clone())
+            .aria_expanded(expanded)
+            .tab_index(0)
+            .absolute()
+            .inset_0()
+            .rounded_t(space(2.5))
+            .when(!expanded && message.is_none(), |button| {
+                button.rounded_b(space(2.5))
+            })
+            .cursor_pointer()
+            .focus_visible(|style| style.bg(tokens.accent.subtle))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.extensions_expanded.remove(&id).is_none() {
+                    this.extensions_expanded
+                        .insert(id.clone(), std::rc::Rc::new(std::cell::Cell::new(true)));
+                }
+                cx.notify();
+            }));
+        let label = div()
+            .flex()
+            .items_center()
+            .gap(space(3.))
+            .flex_1()
+            .flex_basis(rems(16.))
+            .min_w_0()
+            .min_h(space(16.))
+            .py(space(2.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(space(9.))
+                    .rounded(space(2.))
+                    .bg(tokens.accent.subtle)
+                    .child(icon(&status.id).view(rems(1.1875), tokens.accent.text)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space(1.))
+                    .child(extension_heading(status, notice, tokens))
+                    .child(
+                        div()
+                            .kp_text(TextSize::Xs)
+                            .line_height(space(4.5))
+                            .text_color(tokens.text.secondary)
+                            .child(description),
+                    ),
+            );
+        let arrow = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(space(8.))
+            .mr(space(-2.))
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(rems(1.))
+                    .color(tokens.text.secondary)
+                    .when(!expanded, |icon| {
+                        icon.rotate(radians(-std::f32::consts::FRAC_PI_2))
+                    }),
+            );
+        let header = div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(space(3.))
+            .mx(-SECTION_INSET)
+            .px(SECTION_INSET)
+            .py(space(2.))
+            .child(toggle)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_x(space(4.))
+                    .gap_y(space(1.))
+                    .items_center()
+                    .child(label)
+                    .children(controls.map(|buttons| {
+                        buttons
+                            .ml_auto()
+                            .cursor_default()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                    })),
+            )
+            .child(arrow);
+        let anchor = if first {
+            "extensions.manager"
+        } else {
+            match status.id.as_str() {
+                "ocr" => "extensions.ocr",
+                "wetype" => "extensions.wetype",
+                "translate" => "extensions.translate",
+                _ => "extensions.screenshot",
+            }
+        };
+        let mut card =
+            section_body(tokens).child(self.target_row(anchor, header.into_any_element(), cx));
+        if let Some(message) = message {
+            let retry = error && !offline && !needs_newer_macos(&status.id);
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(space(2.))
+                    .pl(space(12.))
+                    .pb(space(3.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_basis(rems(8.))
+                            .kp_text(TextSize::Xs)
+                            .text_color(if error {
+                                tokens.status.danger.text
+                            } else {
+                                tokens.text.secondary
+                            })
+                            .child(message),
+                    )
+                    .when(retry, |row| {
+                        row.child(div().ml_auto().child(button("retry", Action::Refresh)))
+                    }),
+            );
+        }
+        if let Some(pending) = pending {
+            let pending = pending.clone();
+            let scroll = self.scroll.clone();
+            card = card
+                .on_children_prepainted(move |bounds, window, _| {
+                    if !pending.replace(false) {
+                        return;
+                    }
+                    if let (Some(first), Some(last)) = (bounds.first(), bounds.last()) {
+                        let mut region = *first;
+                        let padding = space(2.).to_pixels(window.rem_size());
+                        region.origin.y -= padding;
+                        region.size.height = (last.bottom() - region.origin.y + padding)
+                            .min(scroll.bounds().size.height);
+                        super::search::scroll_row_into_view(&scroll, region, None, window);
+                    }
+                })
+                .child(details(&status.id, tokens));
+            if status.id == "ocr" && status.installed.is_none() && self.image_text_row_visible() {
+                card = card.child(self.render_image_text_status(false, cx));
+            }
+        }
+        // GPUI 按元素 ID 跟踪悬停，整卡必须能独立响应移入和移出。
+        card.id(SharedString::from(format!("extension-{}-card", status.id)))
+            .hover(|style| style.bg(tokens.surface.raised.blend(tokens.fill.faint)))
+            .into_any_element()
+    }
+}
+
+/// 目录刷新会同时写入所有扩展。只合并同一次目录错误，单项的操作失败仍显示在本项内。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CatalogNotice {
+    Offline,
+    Service,
+    Failed,
+    Unavailable,
+    ModelsUnavailable,
+    Partial,
+}
+
+/// 只有刷新整份目录失败才会同时清空所有可用版本并写入相同的错误。
+pub(super) fn shared_catalog_error(entries: &[ExtensionStatus]) -> bool {
+    let Some(OperationState::Error { message }) = entries.first().map(|s| &s.operation) else {
+        return false;
+    };
+    entries.len() > 1 && entries.iter().all(|s| {
+        s.catalog.is_none()
+            && matches!(&s.operation, OperationState::Error { message: other } if message == other)
+    })
+}
+
+/// 根据当前目录快照决定是否显示共用提示，单个扩展的失败仍归到本项。
+fn catalog_notice(entries: &[ExtensionStatus]) -> Option<CatalogNotice> {
+    if shared_catalog_error(entries) {
+        return Some(CatalogNotice::Failed);
+    }
+    let mut missing = false;
+    let mut available = false;
+    for status in entries {
+        if status.installed.is_some() || needs_newer_macos(&status.id) {
+            continue;
+        }
+        if status.catalog.is_some() || busy(status) {
+            available = true;
+        } else if matches!(status.operation, OperationState::Idle) {
+            missing = true;
+        }
+    }
+    missing.then_some(if available {
+        CatalogNotice::Partial
+    } else {
+        CatalogNotice::Unavailable
+    })
+}
+
+/// 目录提示已说明的内容不在每个条目下重复。系统版本限制和进行中的任务始终就近展示。
+fn entry_status(status: &ExtensionStatus, notice: Option<CatalogNotice>) -> Option<SharedString> {
+    if needs_newer_macos(&status.id) && status.installed.is_none() && !busy(status) {
+        return Some(i18n::t("preferences:extensions.screenshot.needsMac"));
+    }
+    match status.operation {
+        OperationState::Error { .. } if notice == Some(CatalogNotice::Failed) => None,
+        OperationState::Idle if status.installed.is_none() && status.catalog.is_none() => None,
+        _ => status_text(status),
     }
 }
 
@@ -481,40 +778,91 @@ pub(super) fn status_text(status: &ExtensionStatus) -> Option<SharedString> {
 }
 
 /// 截图扩展用 ScreenCaptureKit，macOS 12.3 起才有。
+#[cfg(target_os = "macos")]
 fn needs_newer_macos(id: &str) -> bool {
-    id == "screenshot" && kwikpaste_updater::macos_older_than((12, 3))
+    id == "screenshot" && !objc2::available!(macos = 12.3)
 }
 
-/// 展开的介绍：功能、实现方式、隐私三段，文案按扩展 id 取。
+#[cfg(target_os = "windows")]
+fn needs_newer_macos(_: &str) -> bool {
+    false
+}
+
+/// 名称、启用状态和版本或下载大小占同一行，窄窗允许按信息单元换行。
+fn extension_heading(
+    status: &ExtensionStatus,
+    notice: Option<CatalogNotice>,
+    tokens: &SemanticTokens,
+) -> gpui::Div {
+    let status_label = status.installed.as_ref().map(|installed| {
+        if installed.enabled {
+            Tag::new(i18n::t("preferences:extensions.stateEnabled")).color(TagColor::Success)
+        } else {
+            Tag::new(i18n::t("preferences:extensions.stateDisabled"))
+        }
+    });
+    let metadata = metadata(status).or_else(|| {
+        (notice == Some(CatalogNotice::Partial)
+            && !needs_newer_macos(&status.id)
+            && matches!(status.operation, OperationState::Idle))
+        .then(|| i18n::t("preferences:extensions.catalog.notAvailable"))
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(space(2.))
+        .gap_y(space(1.))
+        .child(
+            div()
+                .text_size(theme::px_rems(15.))
+                .line_height(space(5.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(name(&status.id)),
+        )
+        .children(status_label)
+        .children(metadata.map(|metadata| {
+            div()
+                .kp_text(TextSize::Xs)
+                .text_color(tokens.text.secondary)
+                .child(metadata)
+        }))
+}
+
+/// 宽窗里短标题与说明并排。放大字号或窗口变窄时允许说明整段落到标题下方。
 fn details(id: &str, tokens: &SemanticTokens) -> gpui::AnyElement {
     let parts = ["feature", "how", "privacy"].map(|part| {
         div()
             .flex()
-            .flex_col()
-            .gap(space(1.))
+            .flex_wrap()
+            .items_start()
+            .gap_x(space(3.))
+            .gap_y(space(1.))
             .child(
                 div()
-                    .kp_text(TextSize::Xs)
-                    .text_color(tokens.text.muted)
+                    .w(rems(6.5))
+                    .kp_text(TextSize::Sm)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .child(i18n::t(&format!("preferences:extensions.details.{part}"))),
             )
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_basis(rems(16.))
                     .kp_text(TextSize::Sm)
                     .text_color(tokens.text.secondary)
                     .child(i18n::t(&format!("preferences:extensions.{id}.{part}"))),
             )
     });
-    row_frame(false, tokens)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(space(3.))
-                .children(parts),
-        )
+    div()
+        .flex()
+        .flex_col()
+        .border_t_1()
+        .border_color(tokens.border.divider)
+        .py(space(4.))
+        .gap(space(3.))
+        .children(parts)
         .into_any_element()
 }
 
@@ -538,16 +886,60 @@ mod tests {
     use kwikpaste_core::extensions::InstalledExtension;
     use kwikpaste_updater::DownloadProgress;
 
-    #[test]
-    fn card_status_follows_availability_version_and_operation() {
-        let mut status = ExtensionStatus {
-            id: "ocr".to_owned(),
+    fn missing(id: &str) -> ExtensionStatus {
+        ExtensionStatus {
+            id: id.to_owned(),
             catalog: None,
             installed: None,
             operation: OperationState::Idle,
             update_available: false,
             ocr_model_ready: false,
+        }
+    }
+
+    #[test]
+    fn missing_versions_have_one_notice_and_no_repeated_row_labels() {
+        let mut statuses = ["ocr", "translate", "wetype"].map(missing);
+        let notice = catalog_notice(&statuses);
+        assert_eq!(notice, Some(CatalogNotice::Unavailable));
+        assert!(statuses.iter().all(|s| entry_status(s, notice).is_none()));
+
+        statuses[0].operation = OperationState::Installing;
+        let partial = catalog_notice(&statuses);
+        assert_eq!(partial, Some(CatalogNotice::Partial));
+        assert_eq!(
+            entry_status(&statuses[0], partial),
+            Some(i18n::t("preferences:extensions.installing"))
+        );
+        assert_eq!(entry_status(&statuses[1], partial), None);
+    }
+
+    #[test]
+    fn only_matching_catalog_failures_are_merged() {
+        let mut statuses = ["ocr", "translate", "wetype"].map(missing);
+        for status in &mut statuses {
+            status.operation = OperationState::Error {
+                message: "catalog unavailable".into(),
+            };
+        }
+        let notice = catalog_notice(&statuses);
+        assert_eq!(notice, Some(CatalogNotice::Failed));
+        assert!(statuses.iter().all(|s| entry_status(s, notice).is_none()));
+
+        statuses[0].operation = OperationState::Error {
+            message: "install failed".into(),
         };
+        assert_eq!(catalog_notice(&statuses), None);
+        assert_eq!(
+            entry_status(&statuses[0], None).as_deref(),
+            Some("install failed")
+        );
+        assert_eq!(catalog_notice(&statuses[..1]), None);
+    }
+
+    #[test]
+    fn card_status_follows_availability_version_and_operation() {
+        let mut status = missing("ocr");
         assert_eq!(
             status_text(&status),
             Some(i18n::t("preferences:extensions.unavailable"))
@@ -563,6 +955,11 @@ mod tests {
         );
         assert_eq!(status_text(&status), None);
         assert_eq!(metadata(&status).as_deref(), Some("1.2 MB"));
+        assert_eq!(catalog_notice(std::slice::from_ref(&status)), None);
+        assert_eq!(
+            catalog_notice(&[status.clone(), missing("translate")]),
+            Some(CatalogNotice::Partial)
+        );
         status.installed = Some(InstalledExtension {
             version: "1.0.0".to_owned(),
             protocol: 1,
@@ -601,5 +998,6 @@ mod tests {
         status.update_available = false;
         assert_eq!(status_text(&status), None);
         assert_eq!(metadata(&status).as_deref(), Some("1.0.0"));
+        assert_eq!(catalog_notice(&[status]), None);
     }
 }

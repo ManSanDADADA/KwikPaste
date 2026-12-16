@@ -1,4 +1,4 @@
-//! antd 风格的 Tooltip：`colorBgSpotlight` 深底白字，最宽 250 px，允许多行，默认显示在上方。
+//! 悬浮提示：深底白字，允许多行，默认显示在上方。
 //!
 //! gpui-component 自带的 Tooltip 用 popover 底色和描边，而且挂载接口是 crate 私有的，所以这里
 //! 直接用 gpui-base 的 `TooltipOverlay`（定位、延迟、切换宽限期都由它负责），每个窗口一份，
@@ -16,7 +16,7 @@ use gpui_base::{ElementExt as _, Placement, TooltipRequest, TooltipTransition};
 use crate::{
     overlay,
     styled::KpStyled as _,
-    theme::{self, TextSize, control_height, motion, radius, space},
+    theme::{self, TextSize, motion, radius, space},
 };
 
 /// Tooltip 的气泡本体（浮层与组件展示共用）。
@@ -33,21 +33,19 @@ impl TooltipBubble {
 
 impl RenderOnce for TooltipBubble {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = theme::semantic(cx);
+        let tokens = &theme::components(cx).tooltip;
 
-        // antd：内边距 6 px 8 px，最小高 controlHeight，最宽 250 px，圆角 borderRadius，阴影 boxShadow。
         // 不用 flex：flex 子项不会收缩到内容宽度以下，长文字就不换行了。
         div()
             .max_w(rems(15.625))
-            .min_h(control_height::MD)
-            .px(space(2.))
-            .py(rems(0.375))
-            .rounded(radius::MD)
-            .bg(tokens.surface.spotlight)
-            .text_color(tokens.text.on_accent)
-            .shadow(tokens.shadow.overlay.to_vec())
-            .kp_text(TextSize::Sm)
-            .line_height(rems(1.375))
+            .px(space(2.5))
+            .py(space(1.5))
+            .rounded(radius::SM)
+            .bg(tokens.background)
+            .text_color(tokens.foreground)
+            .shadow(tokens.shadow.to_vec())
+            .kp_text(TextSize::Xs)
+            .line_height(rems(1.125))
             .child(self.text)
     }
 }

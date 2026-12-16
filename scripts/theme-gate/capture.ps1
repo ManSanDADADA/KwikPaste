@@ -54,7 +54,7 @@ foreach ($demo in 'idle','bottom','toasts','confirm') {
 foreach ($demo in 'idle','hover','hints','selection','search-empty','search-focus','search-typed','group','group-empty','note','delete','shortcuts','menu','menu-group','group-menu','preview-words','preview-text','preview-image','preview-files','preview-html','group-new','group-edit','group-manage') {
     $states += @{ Name="panel-$demo"; Flag='list-demo'; Vars=@{ KP_PANEL_DEMO=$demo } }
 }
-foreach ($tab in 'general','shortcuts','appearance','window','paste','capture','sync','extensions','data','about') {
+foreach ($tab in 'general','shortcuts','appearance','window','paste','capture','organize','data','sync','extensions','about') {
     $states += @{ Name="preferences-$tab"; Flag='preferences'; Vars=@{ KP_PREFERENCES_TAB=$tab } }
 }
 foreach ($demo in 'rule','export','apps') {

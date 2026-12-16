@@ -19,8 +19,8 @@ use gpui::{
 };
 use kwikpaste_core::{CoreEvent, clipboard::ClipboardFragment, ocr::ImageTextLine};
 use kwikpaste_ui::{
-    Button, Icon, IconName, KpStyled as _, TITLE_BAR_HEIGHT, TitleBar,
-    theme::{self, TextSize, fonts, radius, space},
+    Button, ButtonSize, Icon, IconName, KpStyled as _, TITLE_BAR_HEIGHT, TitleBar,
+    theme::{self, TextSize, fonts, px_rems, radius, space},
     toast::{self, Toast},
 };
 
@@ -942,11 +942,19 @@ impl ImageViewer {
         })
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 窄窗或大字号下按动作分组换行。倍率读数预留三位宽度，缩放时两侧的按钮不会跳动。
+    fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = theme::semantic(cx);
+        let compact = window.viewport_size().width < px_rems(528.).to_pixels(window.rem_size());
+        let size = if compact {
+            ButtonSize::Small
+        } else {
+            ButtonSize::Medium
+        };
         let viewer = cx.entity().downgrade();
         let scale = Button::new("viewer-scale", format!("{:.0}%", self.camera.scale * 100.))
             .ghost()
+            .small()
             .tooltip(format!(
                 "{} ({})",
                 t("preview:viewer.fit"),
@@ -958,6 +966,8 @@ impl ImageViewer {
         let viewer = cx.entity().downgrade();
         let actual = Button::new("viewer-actual", "1:1")
             .ghost()
+            .size(size)
+            .selected(!self.camera.fitted && (self.camera.scale - 1.).abs() < f32::EPSILON)
             .tooltip(format!(
                 "{} ({})",
                 t("preview:viewer.actualSize"),
@@ -968,59 +978,57 @@ impl ImageViewer {
                     .update(cx, |viewer, cx| viewer.actual_size(window, cx))
                     .ok();
             });
-        let separator = || {
-            div()
-                .w(px(1.))
-                .h(space(4.))
-                .mx(space(1.))
-                .bg(tokens.border.divider)
-        };
-
-        div()
-            .id("viewer-toolbar")
-            .flex()
-            .items_center()
-            .gap(space(0.5))
-            .p(space(1.))
-            .rounded(radius::LG)
-            .bg(tokens.surface.overlay)
-            .shadow(tokens.shadow.float())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.icon_button(
-                "viewer-zoom-out",
-                IconName::ZoomOut,
-                "preview:viewer.zoomOut",
-                Some("-"),
-                |viewer, window, cx| viewer.step(false, window, cx),
-                cx,
-            ))
-            .child(scale)
-            .child(self.icon_button(
-                "viewer-zoom-in",
-                IconName::ZoomIn,
-                "preview:viewer.zoomIn",
-                Some("="),
-                |viewer, window, cx| viewer.step(true, window, cx),
-                cx,
-            ))
-            .child(separator())
-            .child(self.icon_button(
-                "viewer-fit",
-                IconName::Shrink,
-                "preview:viewer.fit",
-                Some("0"),
-                Self::fit,
-                cx,
-            ))
+        let group = || div().flex().flex_none().items_center().gap(space(0.5));
+        let zoom = group()
+            .child(
+                self.icon_button(
+                    "viewer-zoom-out",
+                    IconName::ZoomOut,
+                    "preview:viewer.zoomOut",
+                    Some("-"),
+                    |viewer, window, cx| viewer.step(false, window, cx),
+                    cx,
+                )
+                .size(size),
+            )
+            .child(div().flex().w(space(15.)).justify_center().child(scale))
+            .child(
+                self.icon_button(
+                    "viewer-zoom-in",
+                    IconName::ZoomIn,
+                    "preview:viewer.zoomIn",
+                    Some("="),
+                    |viewer, window, cx| viewer.step(true, window, cx),
+                    cx,
+                )
+                .size(size),
+            );
+        let transform = group()
+            .child(
+                self.icon_button(
+                    "viewer-fit",
+                    IconName::Shrink,
+                    "preview:viewer.fit",
+                    Some("0"),
+                    Self::fit,
+                    cx,
+                )
+                .size(size)
+                .selected(self.camera.fitted),
+            )
             .child(actual)
-            .child(self.icon_button(
-                "viewer-rotate",
-                IconName::RotateCw,
-                "preview:viewer.rotate",
-                Some("r"),
-                Self::rotate,
-                cx,
-            ))
+            .child(
+                self.icon_button(
+                    "viewer-rotate",
+                    IconName::RotateCw,
+                    "preview:viewer.rotate",
+                    Some("r"),
+                    Self::rotate,
+                    cx,
+                )
+                .size(size),
+            );
+        let recognition = group()
             .when(self.text_layer().is_some(), |toolbar| {
                 toolbar.child(
                     self.icon_button(
@@ -1031,50 +1039,84 @@ impl ImageViewer {
                         Self::toggle_reveal,
                         cx,
                     )
+                    .size(size)
                     .selected(self.reveal),
                 )
             })
-            .child(self.icon_button(
-                "viewer-qr-code",
-                IconName::ScanQrCode,
-                "preview:viewer.scanQrCode",
-                Some("q"),
-                Self::copy_qr_code,
-                cx,
-            ))
-            .child(separator())
-            .child(self.icon_button(
-                "viewer-copy",
-                IconName::Copy,
-                "preview:viewer.copy",
-                Some("secondary-c"),
-                Self::copy,
-                cx,
-            ))
-            .child(self.icon_button(
-                "viewer-save",
-                IconName::Download,
-                "preview:viewer.save",
-                Some("secondary-s"),
-                Self::save,
-                cx,
-            ))
-            .child(self.icon_button(
-                "viewer-pin",
-                IconName::PictureInPicture,
-                "preview:viewer.pinToScreen",
-                None,
-                Self::pin_to_screen,
-                cx,
-            ))
-            .child(self.icon_button(
-                "viewer-open",
-                IconName::ExternalLink,
-                "preview:viewer.openExternal",
-                None,
-                Self::open_external,
-                cx,
-            ))
+            .child(
+                self.icon_button(
+                    "viewer-qr-code",
+                    IconName::ScanQrCode,
+                    "preview:viewer.scanQrCode",
+                    Some("q"),
+                    Self::copy_qr_code,
+                    cx,
+                )
+                .size(size),
+            );
+        let actions = group()
+            .child(
+                self.icon_button(
+                    "viewer-copy",
+                    IconName::Copy,
+                    "preview:viewer.copy",
+                    Some("secondary-c"),
+                    Self::copy,
+                    cx,
+                )
+                .size(size),
+            )
+            .child(
+                self.icon_button(
+                    "viewer-save",
+                    IconName::Download,
+                    "preview:viewer.save",
+                    Some("secondary-s"),
+                    Self::save,
+                    cx,
+                )
+                .size(size),
+            )
+            .child(
+                self.icon_button(
+                    "viewer-pin",
+                    IconName::PictureInPicture,
+                    "preview:viewer.pinToScreen",
+                    None,
+                    Self::pin_to_screen,
+                    cx,
+                )
+                .size(size),
+            )
+            .child(
+                self.icon_button(
+                    "viewer-open",
+                    IconName::ExternalLink,
+                    "preview:viewer.openExternal",
+                    None,
+                    Self::open_external,
+                    cx,
+                )
+                .size(size),
+            );
+
+        div()
+            .id("viewer-toolbar")
+            .flex()
+            .flex_wrap()
+            .max_w_full()
+            .items_center()
+            .justify_center()
+            .gap(space(1.5))
+            .p(space(1.))
+            .rounded(radius::LG)
+            .bg(tokens.surface.overlay)
+            .shadow(tokens.shadow.float())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(zoom)
+            .child(transform)
+            .child(recognition)
+            .child(actions)
     }
 
     fn side_button(&self, forward: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1147,9 +1189,9 @@ impl ImageViewer {
                 .items_center()
                 .justify_center()
                 .gap(space(2.))
-                .text_color(tokens.text.muted)
+                .text_color(tokens.text.secondary)
                 .when_some(icon, |column, icon| {
-                    column.child(Icon::new(icon).size(gpui::rems(2.)))
+                    column.child(Icon::new(icon).size(space(8.)).color(tokens.text.muted))
                 })
                 .child(div().kp_text(TextSize::Sm).child(t(key)))
                 .into_any_element(),
@@ -1233,7 +1275,8 @@ impl Render for ImageViewer {
                             .bottom(space(4.))
                             .flex()
                             .justify_center()
-                            .child(self.toolbar(cx)),
+                            .px(space(2.))
+                            .child(self.toolbar(window, cx)),
                     ),
             )
     }

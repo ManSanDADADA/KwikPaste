@@ -67,7 +67,7 @@ fn allowed_triggers(id: &str) -> &'static [Trigger] {
     }
 }
 
-fn combo_value<'a>(settings: &'a Settings, id: &str) -> &'a str {
+pub(super) fn combo_value<'a>(settings: &'a Settings, id: &str) -> &'a str {
     match id {
         "shortcuts.openClipboard" => &settings.shortcuts.open_clipboard,
         "shortcuts.openPreference" => &settings.shortcuts.open_preference,
@@ -286,6 +286,24 @@ const PANEL_GROUPS: [(&str, &[PanelAction]); 4] = [
     ),
 ];
 
+/// 搜索与按键表使用同一组动作和生效中的快捷键，隐藏未启用扩展的动作。
+pub(super) fn panel_search_entries(
+    settings: &Settings,
+    translate: bool,
+) -> impl Iterator<Item = (&'static str, gpui::SharedString, Vec<String>)> + '_ {
+    PANEL_GROUPS
+        .into_iter()
+        .flat_map(|(_, actions)| actions.iter().copied())
+        .filter(move |action| translate || *action != PanelAction::TranslateSelected)
+        .map(|action| {
+            let keys = effective_panel_keys(&settings.shortcuts, action)
+                .iter()
+                .map(|key| panel_key_label(key))
+                .collect();
+            (action.id(), panel_action_title(action), keys)
+        })
+}
+
 /// 「粘贴前 10 项」可选的修饰键。
 const PASTE_NTH_PREFIXES: [&str; 2] = ["secondary", "secondary-shift"];
 
@@ -307,7 +325,7 @@ fn chip(
 ) -> gpui::Div {
     let (bg, border, color) = match look {
         ChipLook::Normal => (
-            tokens.fill.default,
+            tokens.surface.raised,
             tokens.border.default,
             tokens.text.primary,
         ),
@@ -324,23 +342,48 @@ fn chip(
         ChipLook::Danger => (
             tokens.status.danger.subtle,
             tokens.status.danger.border,
-            tokens.status.danger.solid,
+            tokens.status.danger.text,
         ),
     };
     div()
         .flex()
         .flex_none()
         .items_center()
-        .h(rems(1.5))
-        .px(space(2.))
+        .justify_center()
+        .h(space(6.))
+        .min_w(space(6.))
+        .px(space(1.5))
         .rounded(theme::radius::SM)
         .border_1()
+        .when(look == ChipLook::Normal, |cap| cap.border_b_2())
+        .when(
+            look == ChipLook::Unset || look == ChipLook::Recording,
+            |cap| cap.border_0().px_0(),
+        )
         .border_color(border)
         .bg(bg)
         .text_color(color)
         .kp_text(TextSize::Xs)
+        .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(label.into())
+}
+
+/// 先按原始加速键拆分，再分别转换为平台键名，macOS 上的修饰键符号也各占一个键帽。
+fn combo_keys(accelerator: &str, look: ChipLook, tokens: &SemanticTokens) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .justify_end()
+        .gap(space(1.))
+        .children(
+            accelerator
+                .split('+')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(|key| chip(text::format_shortcut(key), look, tokens)),
+        )
 }
 
 /// 下拉按钮的外观：当前值加向下箭头，点开是一列可选值。
@@ -349,7 +392,8 @@ fn dropdown_face(label: gpui::SharedString, tokens: &SemanticTokens) -> gpui::Di
         .flex()
         .items_center()
         .gap(space(1.5))
-        .h(rems(1.75))
+        .h(space(8.))
+        .bg(tokens.surface.raised)
         .pl(space(2.5))
         .pr(space(2.))
         .rounded(theme::radius::MD)
@@ -357,7 +401,7 @@ fn dropdown_face(label: gpui::SharedString, tokens: &SemanticTokens) -> gpui::Di
         .border_color(tokens.border.default)
         .kp_text(TextSize::Sm)
         .cursor_pointer()
-        .hover(|style| style.bg(tokens.fill.subtle))
+        .hover(|style| style.border_color(tokens.border.strong))
         .child(label)
         .child(
             Icon::new(IconName::ChevronDown)
@@ -370,7 +414,7 @@ impl Preferences {
     pub(super) fn open_shortcut_detail(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.shortcut_detail = Some(id);
         self.shortcut_conflict = None;
-        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.shortcut_scroll.set_offset(gpui::point(px(0.), px(0.)));
         cx.notify();
     }
 
@@ -401,6 +445,11 @@ impl Preferences {
         let current = current.to_owned();
         let entity = cx.entity().downgrade();
         MenuTrigger::new(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .tab_index(0)
+            .rounded(theme::radius::MD)
+            .focus_visible(|style| style.bg(tokens.accent.subtle))
             .child(dropdown_face(label, tokens))
             .dropdown(move |_, _| {
                 options
@@ -504,7 +553,7 @@ impl Preferences {
                     } else {
                         ChipLook::Normal
                     };
-                    chip(text::format_shortcut(value), look, tokens)
+                    combo_keys(value, look, tokens)
                 }
                 Trigger::DoubleTap => chip(
                     words_args(
@@ -522,7 +571,7 @@ impl Preferences {
                     ChipLook::Normal,
                     tokens,
                 ),
-                Trigger::WinV => chip("Win+V", ChipLook::Normal, tokens),
+                Trigger::WinV => combo_keys("Win+V", ChipLook::Normal, tokens),
             };
             chips.push(element.into_any_element());
         }
@@ -539,7 +588,7 @@ impl Preferences {
         chips
     }
 
-    /// 主列表的一行：标题、说明、已有的触发方式和进入箭头，整行可点。
+    /// 行标题和已有触发方式放在同一行，详细说明保留在二级页和读屏描述。
     pub(super) fn render_shortcut_entry(
         &self,
         setting: &Setting,
@@ -556,33 +605,43 @@ impl Preferences {
         };
         let problem = shortcut_setting_problem(problem_id, &self.settings, self.recording, cx);
         let row = row_frame(first, tokens)
-            .child(row_label(
-                title.clone(),
-                text::setting_description(setting),
-                tokens,
-            ))
+            .flex_wrap()
+            .child(row_label(title.clone(), SharedString::default(), tokens).min_w(rems(8.)))
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .max_w_full()
+                    .ml_auto()
                     .items_center()
                     .gap(space(1.5))
-                    .children(self.entry_chips(id, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .min_w_0()
+                            .gap(space(1.5))
+                            .children(self.entry_chips(id, cx)),
+                    )
                     .child(PrefIcon::ChevronRight.view(rems(1.), tokens.text.faint)),
             );
         div()
             .id(format!("shortcut-entry-{id}"))
+            .mx(space(-2.))
+            .px(space(2.))
             .role(Role::Button)
             .aria_label(title)
+            .aria_description(text::setting_description(setting))
             .tab_index(0)
             .flex()
             .flex_col()
             .rounded(theme::radius::MD)
             .cursor_pointer()
             .hover(|style| style.bg(tokens.fill.faint))
-            .focus_visible(|style| style.bg(tokens.fill.subtle))
+            .focus_visible(|style| style.bg(tokens.accent.subtle))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.navigate_to(TabId::Shortcuts, None, window, cx);
+                this.commit_focused_input(window, cx);
+                window.focus(&this.focus, cx);
                 this.open_shortcut_detail(id, cx);
             }))
             .child(row)
@@ -590,7 +649,7 @@ impl Preferences {
                 entry.child(
                     div()
                         .kp_text(TextSize::Xs)
-                        .text_color(tokens.status.danger.solid)
+                        .text_color(tokens.status.danger.text)
                         .px(space(1.))
                         .pb(space(2.5))
                         .child(problem),
@@ -599,7 +658,7 @@ impl Preferences {
             .into_any_element()
     }
 
-    /// 二级页：返回、标题，然后是触发方式（快速粘贴是开关和修饰键）。
+    /// 详情正文保留触发方式说明，标题和返回由设置页统一提供。
     pub(super) fn render_shortcut_detail(
         &self,
         id: &'static str,
@@ -607,49 +666,10 @@ impl Preferences {
     ) -> gpui::AnyElement {
         let tokens = theme::semantic(cx);
         let setting_key = format!("preferences:schema.settings.{id}");
-        let title = i18n::t(&format!("{setting_key}.title"));
         let mut lead = text::optional(&format!("{setting_key}.description")).to_string();
         if allowed_triggers(id).len() > 1 {
             lead = format!("{lead}{}", words("anyTrigger"));
         }
-        let back = div()
-            .id("shortcut-detail-back")
-            .role(Role::Button)
-            .aria_label(text::tab_title(TabId::Shortcuts))
-            .tab_index(0)
-            .flex()
-            .items_center()
-            .gap(space(1.))
-            .self_start()
-            .px(space(1.5))
-            .py(space(1.))
-            .rounded(theme::radius::MD)
-            .kp_text(TextSize::Sm)
-            .text_color(tokens.text.secondary)
-            .cursor_pointer()
-            .hover(|style| style.bg(tokens.fill.subtle).text_color(tokens.text.primary))
-            .focus_visible(|style| style.bg(tokens.fill.subtle))
-            .child(PrefIcon::ArrowLeft.view(rems(1.), tokens.text.secondary))
-            .child(text::tab_title(TabId::Shortcuts))
-            .on_click(cx.listener(|this, _, _, cx| this.close_shortcut_detail(cx)));
-        let head = div()
-            .flex()
-            .flex_col()
-            .gap(space(1.))
-            .child(
-                div()
-                    .kp_text(TextSize::Lg)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .when(!lead.is_empty(), |head| {
-                head.child(
-                    div()
-                        .kp_text(TextSize::Sm)
-                        .text_color(tokens.text.muted)
-                        .child(lead),
-                )
-            });
         let body = if id == "shortcuts.quickPaste" {
             self.render_quick_paste_detail(cx)
         } else {
@@ -659,10 +679,54 @@ impl Preferences {
             .flex()
             .flex_col()
             .gap(space(4.))
-            .child(back)
-            .child(head)
+            .when(!lead.is_empty(), |container| {
+                container.child(
+                    div()
+                        .kp_text(TextSize::Sm)
+                        .text_color(tokens.text.secondary)
+                        .child(lead),
+                )
+            })
             .child(body)
             .into_any_element()
+    }
+
+    /// 已添加的触发方式定位到自己的行，未添加时只定位“添加触发方式”入口。
+    pub(super) fn reveal_shortcut_trigger(
+        &mut self,
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(detail) = self.shortcut_detail else {
+            return;
+        };
+        let target = match id {
+            "shortcuts.quickPasteModifiers" if self.settings.shortcuts.quick_paste.enabled => {
+                "shortcut.trigger.modifiers"
+            }
+            "shortcuts.quickPaste" | "shortcuts.quickPasteModifiers" => {
+                "shortcut.trigger.quickPaste"
+            }
+            _ => {
+                let trigger = match id {
+                    "shortcuts.doubleTap" | "shortcuts.doubleTapSide" => Trigger::DoubleTap,
+                    "shortcuts.mouseTrigger" => Trigger::Mouse,
+                    "shortcuts.winV" => Trigger::WinV,
+                    _ => Trigger::Combo,
+                };
+                if self.trigger_present(detail, trigger) {
+                    trigger.key()
+                } else {
+                    "shortcut.trigger.add"
+                }
+            }
+        };
+        self.setting_anchors.insert(
+            target,
+            ScrollAnchor::for_handle(self.shortcut_scroll.clone()),
+        );
+        self.reveal_target(target, window, cx);
     }
 
     fn render_trigger_list(&self, id: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -671,7 +735,8 @@ impl Preferences {
         let mut rows = Vec::new();
         for trigger in allowed {
             if self.trigger_present(id, *trigger) {
-                rows.push(self.render_trigger_row(id, *trigger, rows.is_empty(), cx));
+                let row = self.render_trigger_row(id, *trigger, rows.is_empty(), cx);
+                rows.push(self.target_row(trigger.key(), row, cx));
             }
         }
         if rows.is_empty() {
@@ -723,13 +788,12 @@ impl Preferences {
                         .collect()
                 })
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(space(3.))
-            .child(section_block(Some(words("triggers")), None, rows, tokens))
-            .children(add.map(|add| div().flex().child(add)))
-            .into_any_element()
+        section_block(
+            Some(words("triggers")),
+            add.map(|button| self.target_row("shortcut.trigger.add", button, cx)),
+            rows,
+            tokens,
+        )
     }
 
     fn render_trigger_row(
@@ -747,10 +811,8 @@ impl Preferences {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(rems(2.))
-            .rounded(theme::radius::MD)
-            .bg(tokens.accent.subtle)
-            .child(trigger.icon().view(rems(1.125), tokens.accent.text));
+            .size(space(5.))
+            .child(trigger.icon().view(rems(1.), tokens.text.secondary));
         let remove = Button::icon(
             format!("shortcut-remove-{}", trigger.key()),
             IconName::Close,
@@ -787,7 +849,7 @@ impl Preferences {
                 } else {
                     ChipLook::Normal
                 };
-                controls.push(chip(text::format_shortcut(value), look, tokens).into_any_element());
+                controls.push(combo_keys(value, look, tokens).into_any_element());
                 controls.push(
                     Button::new("shortcut-record-again", words("rerecord"))
                         .small()
@@ -801,7 +863,7 @@ impl Preferences {
                     notes.push(
                         div()
                             .kp_text(TextSize::Xs)
-                            .text_color(tokens.status.danger.solid)
+                            .text_color(tokens.status.danger.text)
                             .child(problem)
                             .into_any_element(),
                     );
@@ -871,13 +933,15 @@ impl Preferences {
             notes.push(self.render_conflict(conflict, cx));
         }
         let row = row_frame(first, tokens)
+            .flex_wrap()
+            .gap_y(space(2.))
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(10.))
                     .items_center()
-                    .gap(space(3.))
+                    .gap(space(2.))
                     .child(icon)
                     .child(row_label(
                         words(&format!("kinds.{}.title", trigger.key())),
@@ -888,8 +952,11 @@ impl Preferences {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .flex_wrap()
+                    .max_w_full()
+                    .ml_auto()
                     .items_center()
+                    .justify_end()
                     .gap(space(2.))
                     .children(controls),
             );
@@ -903,8 +970,7 @@ impl Preferences {
                         .flex()
                         .flex_col()
                         .gap(space(2.))
-                        .pl(space(12.))
-                        .pr(space(1.))
+                        .pl(space(7.))
                         .pb(space(2.5))
                         .children(notes),
                 )
@@ -936,6 +1002,7 @@ impl Preferences {
         div()
             .flex()
             .items_center()
+            .flex_wrap()
             .gap(space(2.5))
             .px(space(3.))
             .py(space(2.))
@@ -943,11 +1010,11 @@ impl Preferences {
             .border_1()
             .border_color(tokens.status.danger.border)
             .bg(tokens.status.danger.subtle)
-            .child(PrefIcon::Alert.view(rems(1.), tokens.status.danger.solid))
+            .child(PrefIcon::Alert.view(rems(1.), tokens.status.danger.text))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(9.))
                     .kp_text(TextSize::Sm)
                     .child(message),
             )
@@ -1031,13 +1098,14 @@ impl Preferences {
             ),
             tokens,
         );
-        let mut rows = vec![enable];
+        let mut rows = vec![self.target_row("shortcut.trigger.quickPaste", enable, cx)];
         if quick_paste.enabled {
             let segments = schema::QUICK_PASTE_MODIFIERS
                 .iter()
                 .map(|(value, accelerator)| {
                     let value = *value;
                     let selected = modifiers_value(quick_paste.modifiers) == value;
+                    let label = SharedString::from(text::format_shortcut(accelerator));
                     segment(
                         match value {
                             "controlShift" => "quick-paste-mod-control-shift",
@@ -1046,17 +1114,19 @@ impl Preferences {
                             "alt" => "quick-paste-mod-alt",
                             _ => "quick-paste-mod-control",
                         },
-                        text::format_shortcut(accelerator).into(),
+                        label.clone(),
                         selected,
                         cx,
                     )
+                    .child(label)
+                    .tab_index(0)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update("shortcuts.quickPaste.modifiers", json!(value), cx);
                     }))
                 });
             let problem =
                 shortcut_setting_problem("shortcuts.quickPasteModifiers", &self.settings, None, cx);
-            rows.push(
+            rows.push(self.target_row("shortcut.trigger.modifiers",
                 row_frame(false, tokens)
                     .flex_col()
                     .items_start()
@@ -1072,7 +1142,7 @@ impl Preferences {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap(space(1.))
+                            .gap(space(0.5))
                             .p(space(0.75))
                             .rounded(theme::radius::MD)
                             .bg(tokens.fill.default)
@@ -1082,12 +1152,11 @@ impl Preferences {
                         row.child(
                             div()
                                 .kp_text(TextSize::Xs)
-                                .text_color(tokens.status.danger.solid)
+                                .text_color(tokens.status.danger.text)
                                 .child(problem),
                         )
                     })
-                    .into_any_element(),
-            );
+                    .into_any_element(),cx));
             let mods = text::format_shortcut(quick_paste.modifiers.accelerator());
             let caps = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
                 .into_iter()
@@ -1097,7 +1166,7 @@ impl Preferences {
                         .flex()
                         .flex_col()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(rems(2.5))
                         .items_center()
                         .gap(space(1.))
                         .child(
@@ -1129,7 +1198,14 @@ impl Preferences {
                             .text_color(tokens.text.secondary)
                             .child(words_args("quickPaste.hold", &[("mods", &mods)])),
                     )
-                    .child(div().flex().w_full().gap(space(1.5)).children(caps))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .w_full()
+                            .gap(space(1.5))
+                            .children(caps),
+                    )
                     .into_any_element(),
             );
         }
@@ -1209,30 +1285,31 @@ impl Preferences {
         let tokens = theme::semantic(cx);
         let translate = crate::core_host::core(cx).is_some_and(|core| core.translate_enabled());
         let columns = [&PANEL_GROUPS[..2], &PANEL_GROUPS[2..]].map(|groups| {
-            let mut items: Vec<gpui::AnyElement> = Vec::new();
-            for (group, actions) in groups {
-                items.push(
-                    div()
-                        .kp_text(TextSize::Xs)
-                        .text_color(tokens.text.muted)
-                        .pt(space(3.))
-                        .pb(space(1.))
-                        .child(words(&format!("panel.groups.{group}")))
-                        .into_any_element(),
-                );
-                let listed = actions
+            let sections = groups.iter().map(|(group, actions)| {
+                let rows = actions
                     .iter()
-                    .filter(|action| translate || **action != PanelAction::TranslateSelected);
-                for (index, action) in listed.enumerate() {
-                    items.push(self.render_panel_item(*action, index == 0, cx));
-                }
-            }
+                    .filter(|action| translate || **action != PanelAction::TranslateSelected)
+                    .enumerate()
+                    .map(|(index, action)| {
+                        let item = self.render_panel_item(*action, index == 0, cx);
+                        self.target_row(action.id(), item, cx)
+                    })
+                    .collect();
+                section_block(
+                    Some(words(&format!("panel.groups.{group}"))),
+                    None,
+                    rows,
+                    tokens,
+                )
+            });
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w(rems(16.))
-                .children(items)
+                .gap(space(5.))
+                .flex_basis(rems(18.))
+                .min_w_0()
+                .children(sections)
         });
         let conflict = self
             .shortcut_conflict
@@ -1247,28 +1324,30 @@ impl Preferences {
             .pb(space(2.))
             .child(
                 div()
-                    .kp_text(TextSize::Xs)
-                    .text_color(tokens.text.muted)
-                    .pt(space(2.))
-                    .px(space(1.))
-                    .child(words("panel.hint")),
-            )
-            .children(conflict)
-            .child(
-                div()
                     .flex()
                     .flex_wrap()
-                    .gap_x(space(7.))
-                    .px(space(1.))
-                    .children(columns),
+                    .items_center()
+                    .justify_between()
+                    .gap(space(2.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_basis(rems(12.))
+                            .kp_text(TextSize::Xs)
+                            .text_color(tokens.text.secondary)
+                            .child(words("panel.hint")),
+                    )
+                    .children(self.render_panel_reset_all(cx)),
             )
+            .children(conflict)
+            .child(div().flex().flex_wrap().gap(space(5.)).children(columns))
             .child(
                 div()
                     .id("shortcut-card-click-link")
                     .role(Role::Link)
                     .tab_index(0)
                     .self_start()
-                    .mx(space(1.))
                     .mt(space(1.))
                     .kp_text(TextSize::Xs)
                     .text_color(tokens.text.link)
@@ -1342,7 +1421,11 @@ impl Preferences {
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(|style| style.border_color(tokens.accent.border))
-                .focus_visible(|style| style.border_color(tokens.accent.border))
+                .focus_visible(|style| {
+                    style
+                        .border_color(tokens.accent.solid)
+                        .bg(tokens.accent.subtle)
+                })
                 .kp_tooltip(i18n::t("preferences:controls.recordShortcut"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.begin_panel_recording(action, window, cx);
@@ -1366,24 +1449,30 @@ impl Preferences {
             .flex()
             .items_center()
             .justify_between()
-            .gap(space(3.))
-            .min_h(rems(2.25))
+            .flex_wrap()
+            .gap_x(space(3.))
+            .gap_y(space(1.5))
+            .min_h(rems(2.75))
+            .py(space(1.5))
             .when(!first, |item| {
                 item.border_t_1().border_color(tokens.border.divider)
             })
             .child(
                 div()
                     .flex_1()
+                    .flex_basis(rems(7.))
                     .min_w_0()
                     .kp_text(TextSize::Sm)
-                    .text_color(tokens.text.secondary)
-                    .truncate()
+                    .text_color(tokens.text.primary)
                     .child(panel_action_title(action)),
             )
             .child(
                 div()
                     .flex()
                     .flex_none()
+                    .max_w_full()
+                    .ml_auto()
+                    .flex_wrap()
                     .items_center()
                     .gap(space(1.))
                     .children(reset)
@@ -1408,6 +1497,10 @@ impl Preferences {
         let current = current.to_owned();
         let entity = cx.entity().downgrade();
         MenuTrigger::new("panel-key-pasteNth")
+            .role(Role::Button)
+            .aria_label(panel_action_title(PanelAction::PasteNth))
+            .aria_value(label.clone())
+            .tab_index(0)
             .child(
                 dropdown_face(label, tokens)
                     .h(rems(1.5))

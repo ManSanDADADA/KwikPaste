@@ -70,19 +70,20 @@
     }
   },
   "cleanupConfirm": {
-    "breakdown": "Past retention: {{expired}} · Over max count: {{overCount}} · Over storage limit: {{overStorage}}",
-    "content": "Favorites, pinned, grouped and noted records are not affected. Cleaned records can't be restored.",
-    "freed": "About {{size}} will be freed.",
-    "ok": "Save and Clean Up",
-    "title": "Saving will clean up {{count}} records now",
-    "unknownContent": "The impact can't be estimated right now. Favorites, pinned, grouped and noted records are not affected.",
-    "unknownTitle": "Saving may clean up some records now"
+    "content": "Favorites, pinned records, grouped records and records with notes will be kept. Removal cannot be undone.",
+    "expired": "Past retention period ({{count}})",
+    "freed": "Estimated space freed is {{size}}.",
+    "ok": "Apply and clean up",
+    "overCount": "Over record limit ({{count}})",
+    "overStorage": "Over storage limit ({{count}})",
+    "title_one": "Saving may remove {{count}} record",
+    "title_other": "Saving may remove {{count}} records"
   },
   "cleanupStatus": {
     "lastRun": "{{time}}: cleaned {{count}}",
     "lastRunDetail": "Freed about {{size}}. Past retention: {{expired}}, over max count: {{overCount}}, over storage limit: {{overStorage}}",
-    "never": "Nothing cleaned up since launch",
-    "storageBlocked": "Storage is still over the limit: regular records can't free enough space, most of it is protected records",
+    "never": "No items have been cleaned up since launch.",
+    "storageBlocked": "Removing regular records alone cannot bring usage under the limit. Check the cache or raise the limit.",
     "today": "Today {{time}}"
   },
   "controls": {
@@ -92,7 +93,8 @@
     "saving": "Saving…",
     "shortcutConflict": "Conflicts with “{{name}}”",
     "shortcutInUse": "In use by another app",
-    "shortcutNotSet": "Not set"
+    "shortcutNotSet": "Not set",
+    "unlimited": "Unlimited"
   },
   "customRules": {
     "action": "Action",
@@ -120,6 +122,22 @@
     "test": "Test text"
   },
   "extensions": {
+    "catalog": {
+      "checked": "Checked for available versions",
+      "failed": "Unable to load the extension catalog. Check your connection and try again.",
+      "installed": "Installed",
+      "loading": "Checking for available versions…",
+      "modelsUnavailable": "No recognition models are available to download.",
+      "more": "More Extensions",
+      "notAvailable": "No version available",
+      "offline": "Offline mode is on. Downloads and updates are paused.",
+      "partial": "Some extensions have no installable version right now.",
+      "retry": "Reload extension catalog",
+      "retryFailed": "Could not reload the extension catalog",
+      "service": "The extension service is unavailable.",
+      "unavailable": "No versions are available to install. You can still view extension details.",
+      "viewSettings": "View Settings"
+    },
     "details": {
       "feature": "What it does",
       "how": "How it works",
@@ -133,7 +151,7 @@
       "description": "Recognizes text in images for search and copying.",
       "feature": "Recognizes the text in images you copy. You can then find an image by its text, use “Copy Text in Image” from the context menu, or switch the preview to Text to pick and copy part of it.",
       "how": "Uses the system's built-in text recognition: Windows.Media.Ocr on Windows and the Vision framework on macOS. Recognition runs in a separate background process that starts only when there are new images and exits when it is done, so it doesn't stay in memory. Supported languages depend on the language packs installed on the system. On Windows you can also download a more accurate PP-OCRv6 engine.",
-      "name": "Image text recognition",
+      "name": "Text recognition",
       "privacy": "Recognition happens entirely on this device. Neither images nor recognized text are uploaded.",
       "uninstallContent": "New images will no longer be recognized; recognized text is kept."
     },
@@ -147,19 +165,19 @@
       "how": "Capture and annotations run locally. On Windows x64, choose a PP-OCRv6 model to read text and use the Translate extension to translate it. Capture on macOS requires version 12.3 or later.",
       "modelUnsupported": "PP-OCR is unavailable on this platform. Capture, scrolling capture and annotations are still available.",
       "name": "Screenshot",
-      "needed": "Required extensions",
-      "neededDescription": "Recognition uses the local PP-OCR model. Enable the Translate extension for screenshot translation.",
-      "neededInstalled": "Installed",
       "needsMac": "Requires macOS 12.3 or later",
       "openSettings": "Open System Settings",
       "permission": "Screenshot needs the Screen Recording permission. Turn on KwikPaste under System Settings → Privacy & Security → Screen Recording, then restart KwikPaste.",
       "privacy": "Screenshots are processed on this computer and are not saved by default. Only the recognized text is sent, to the service chosen in the Translate extension; the picture itself is never uploaded.",
+      "recognitionGroup": "Text Recognition & Translation",
       "storeHistory": "Save screenshots to clipboard history",
       "storeHistoryDescription": "Every screenshot is saved as an image item with its recognized text, so you can find it by that text later. When off, only what you copy out goes into history.",
       "translate": "Translation languages and service",
-      "translateMissing": "The Translate extension is not installed.",
+      "translateDisabled": "Enable the Translate extension to translate screenshots.",
+      "translateMissing": "Install and enable the Translate extension to translate screenshots.",
       "translateOpen": "View",
-      "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}"
+      "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}",
+      "uninstallContent": "After uninstalling, the screenshot shortcuts stop working. Screenshots already saved to history and their recognized text are kept."
     },
     "settings": "Settings",
     "stateDisabled": "Disabled",
@@ -189,6 +207,7 @@
       },
       "auto": "Translate newly copied foreign text automatically",
       "autoDescription": "Only text copied after you turn this on is translated. Text in your first language, or text whose language is unclear, is not translated and is not sent anywhere.",
+      "behaviorGroup": "Display & Auto-translation",
       "clear": "Clear translations",
       "clearConfirm": "Clear",
       "clearContent": "This deletes all saved translations. The original text is not affected. To see a translation again you need to translate the item again.",
@@ -208,10 +227,11 @@
       "feature": "Choose Translate in the context menu or press the shortcut. The translation appears under the original and can be copied or pasted on its own. You can also turn on automatic translation, which translates newly copied foreign text into your first language.",
       "firstLanguage": "First language",
       "firstLanguageDescription": "Other languages are translated into it. Text already in it is translated into the second language.",
-      "followInterface": "Follow the interface language",
+      "followInterface": "Match app language",
       "how": "Translation runs in a separate background process that starts when there is work and exits after a minute of inactivity. Free translation uses the web endpoints of Google Translate, Microsoft Translator, Volcano Translate and Tencent TranSmart and needs no account. The AI endpoint works with OpenAI-compatible services, including Ollama on this computer.",
       "installContent": "Translation sends the text to be translated to a third-party translation service. Free translation currently uses the web endpoints of Google Translate, Microsoft Translator, Volcano Translate and Tencent TranSmart. These are unofficial endpoints and may stop working at any time. The AI endpoint sends text to the address you enter. Items marked as sensitive are never sent. Install it?",
       "installTitle": "Install translation",
+      "languageGroup": "Engine & Languages",
       "name": "Translation",
       "privacy": "The text to be translated is sent to the translation service you choose. Items marked as sensitive, and links, email addresses, colors and paths, are never sent. The AI endpoint address and key are stored only on this computer and are not included in backups.",
       "secondLanguage": "Second language",
@@ -248,6 +268,7 @@
       "paired": "Paired",
       "pairedDescription": "This computer appears as “{{name}}” on your phone.",
       "pairedToast": "Paired. Copied items now sync automatically.",
+      "pairingGroup": "Device Pairing",
       "pairTitle": "Pair with WeType",
       "privacy": "Synced content passes through Tencent's servers, just like WeType's own cross-device paste. Items marked sensitive and files are never sent.",
       "sendImage": "Send images copied here",
@@ -349,8 +370,11 @@
     "withText": "{{count}} with text"
   },
   "lanSync": {
+    "add": "Add device",
+    "collapse": "Hide nearby devices",
     "connect": {
       "addressPlaceholder": "e.g. [fe80::1%12]:41573",
+      "hint": "Enter the paired device’s current address. No pairing code is needed.",
       "manual": "Connect by address",
       "ok": "Connect",
       "success": "Connected to {{name}}",
@@ -358,49 +382,122 @@
     },
     "devices": {
       "empty": "No paired devices yet",
+      "emptyHint": "Enable LAN sync on the other device, then select Add device above.",
       "lastSeen": "Last online {{time}}",
+      "manage": "Manage {{name}}",
       "offline": "Offline",
       "online": "Online",
       "remove": "Unpair",
       "removeConfirmContent": "The two devices stop syncing. Records already received are kept.",
       "removeConfirmTitle": "Unpair from {{name}}?",
       "removed": "Device unpaired",
-      "title": "Paired Devices"
+      "title": "Paired Devices",
+      "titleCount": "Paired Devices · {{count}}"
     },
-    "firewallHint": "If other devices can't find or reach this computer, allow KwikPaste through Windows Firewall. Check Public networks too if your home Wi-Fi is set as public.",
+    "firewallHint": "If other devices still can't find this computer, check whether Windows Firewall allows KwikPaste on this network.",
+    "limit": "{{size}} MB per image",
     "nearby": {
-      "empty": "Looking for devices on this network with LAN sync on",
+      "empty": "No devices found yet. Check that both devices are on the same network with LAN sync on.",
+      "hint": "Can't find a new device?",
       "incompatible": "Incompatible version",
-      "manual": "Add manually",
+      "manual": "Pair by address",
       "pair": "Pair",
       "title": "Nearby Devices"
     },
-    "off": "Turn on LAN sync to pair devices on the same network with a pairing code.",
+    "off": "Off · Turn on to pair devices on the same network",
     "pairedByOther": "{{name}} paired with this device",
     "pairingCode": {
       "exhausted": "This code has expired. Refresh it",
-      "hide": "Hide pairing code",
-      "hint_one": "Pick this device on the other one and enter the code. {{count}} attempt left",
-      "hint_other": "Pick this device on the other one and enter the code. {{count}} attempts left",
+      "hide": "Hide my pairing code",
+      "hint_one": "Select Add device on the other device, choose {{name}} and enter this code. {{count}} attempt left.",
+      "hint_other": "Select Add device on the other device, choose {{name}} and enter this code. {{count}} attempts left.",
       "refresh": "Refresh pairing code",
-      "show": "Show pairing code",
+      "show": "Show my pairing code",
       "title": "Pairing Code"
     },
     "pairModal": {
       "address": "Address",
       "addressPlaceholder": "e.g. 192.168.1.8:41573",
-      "code": "Pairing code shown on the other device",
-      "codeHint": "Find the 6-digit code on the Sync page of the other device.",
-      "manualTitle": "Add a Device",
+      "addressRequired": "Enter the address of the other device.",
+      "code": "6-digit code from the other device",
+      "codeHint": "On the other device, open LAN Sync and select Show my pairing code.",
+      "manualTitle": "Pair a new device by address",
       "ok": "Pair",
       "title": "Pair with {{name}}"
     },
+    "ready_one": "On · {{count}} device online",
+    "ready_other": "On · {{count}} devices online",
+    "rename": "Rename this device",
     "startFailed": "LAN sync couldn't start",
     "starting": "Starting LAN sync",
     "thisDevice": {
+      "addresses": "Local addresses",
+      "addressHint": "Enter a reachable address below on the other device to pair or connect manually.",
       "noAddress": "No network connection",
       "title": "This Device"
     }
+  },
+  "livePreview": {
+    "collapse": "Shrink preview",
+    "details": "Design review · 3:00 PM, room 302, meeting ID 827 615 309",
+    "earlier": "5 min",
+    "expand": "Expand preview",
+    "files": {
+      "file1": "Notes.md",
+      "file2": "Sketch.png",
+      "file3": "Style guide.pdf",
+      "file4": "Timeline.xlsx",
+      "file5": "Release.txt"
+    },
+    "folder": "Project files",
+    "image": "Sample image",
+    "lines": {
+      "line1": "Friday design review",
+      "line2": "Check the new layout",
+      "line3": "Try larger text",
+      "line4": "Capture dark mode",
+      "line5": "Share by 3 pm"
+    },
+    "meeting": "Design review · Friday, 3:00 PM",
+    "notes": "Notes",
+    "now": "Now",
+    "release": "Release notes · KwikPaste 2.0",
+    "replies": "Common replies",
+    "thanks": "Thank you for your feedback!",
+    "title": "Live preview"
+  },
+  "maintenance": {
+    "cacheDone_one": "Removed {{count}} cached file and freed {{size}}",
+    "cacheDone_other": "Removed {{count}} cached files and freed {{size}}",
+    "changed": "The cleanup rules have changed. Please review them and try again.",
+    "confirmTitle_one": "Clean up {{count}} regular record?",
+    "confirmTitle_other": "Clean up {{count}} regular records?",
+    "empty": "Nothing to clean up",
+    "historyDone_one": "Removed {{count}} record and freed about {{size}}",
+    "historyDone_other": "Removed {{count}} records and freed about {{size}}",
+    "missingBody": "Only regular entries where every file is missing will be removed. Favorites, pins, grouped items and items with notes are kept. Connect external and network drives first to avoid removing offline entries. Original files are untouched.",
+    "missingDone_one": "Removed {{count}} missing file entry",
+    "missingDone_other": "Removed {{count}} missing file entries",
+    "missingTitle_one": "Remove {{count}} missing file entry?",
+    "missingTitle_other": "Remove {{count}} missing file entries?",
+    "paused": "Automatic cleanup is paused because some rules could not be loaded. Review and update the rules to resume.",
+    "remove": "Remove entries",
+    "working": "Working…"
+  },
+  "navigation": {
+    "back": "Back to {{page}}",
+    "cardLimits": "Display Limits",
+    "customDensity": "Switch to custom",
+    "details": "View details",
+    "headerHint": "Controlled by the {{density}} density preset.",
+    "more": "More options for {{section}}",
+    "off": "Not set",
+    "options": {
+      "capture": "Size limits and line breaks",
+      "deleteProtection": "Favorite and pin protection",
+      "window": "Default scope on open"
+    },
+    "rules": "{{count}} rules"
   },
   "ocrEngine": {
     "columns": {
@@ -472,7 +569,8 @@
       "confirm": "Clean up",
       "content": "{{value}} records will be deleted. This can't be undone.",
       "contentWithKept": "{{value}} records will be deleted; {{kept}} favorites and pinned records are kept. This can't be undone.",
-      "done": "Cleaned up {{count}} records",
+      "done_one": "Cleaned up {{count}} record",
+      "done_other": "Cleaned up {{count}} records",
       "nothing": "All of these are favorites or pinned, nothing to clean up",
       "sourceAppTitle": "Clean up records from {{name}}",
       "tooltip": "Clean up these records"
@@ -505,6 +603,7 @@
     "space": {
       "adjustLimit": "Adjust",
       "cacheClean": "No cache to clean",
+      "cap": "Limit {{limit}}",
       "cleanCache": "Clean",
       "hints": {
         "database": "Text records, search index and groups",
@@ -530,7 +629,8 @@
         "over": "Over the limit ({{percent}}%)",
         "warning": "{{percent}}% used, near the limit"
       },
-      "title": "Storage"
+      "title": "Storage",
+      "used": "used"
     },
     "tiles": {
       "recent": {
@@ -596,39 +696,58 @@
     "ungrouped": "Include ungrouped records"
   },
   "remoteSync": {
-    "deviceNameDescription": "The name other devices see, shared by LAN and remote sync.",
+    "deviceNameDescription": "LAN and remote sync share this name. Leave it blank to use your computer’s name.",
     "devices": {
       "add": "Add Device",
       "alone": "No other devices yet. Click Add Device to get a pairing code.",
+      "editName": "Rename this device",
+      "more": "Manage {{name}}",
       "remove": "Remove",
       "removeConfirmContent": "It stops sending and receiving synced items. Records already received are kept.",
       "removeConfirmTitle": "Remove {{name}} from the group?",
       "removed": "Device removed",
       "self": "This device",
-      "title": "Devices in the Group"
+      "title": "Devices in the Group",
+      "titleCount": "Group Devices · {{count}}",
+      "unavailable": "Connect to the server to see which devices are online.",
+      "unknown": "Status unknown"
     },
     "enabledOfficial": "Sync through the KwikPaste server. Content is end-to-end encrypted.",
     "enabledSelfHost": "Sync through your own server. Content is end-to-end encrypted.",
+    "history": {
+      "confirm": "Sync full history?",
+      "enable": "Enable",
+      "impact": "Your existing history will be uploaded first. Favorites, pins, notes and deletions will also sync to other devices in the group."
+    },
     "historyUploading": "Uploading full history: {{done}} / {{total}}",
     "join": {
-      "description": "On a device in the group, open Sync → Remote Sync, click Add Device, then enter the 8-digit code it shows.",
+      "description": "Click Add Device on a device in the group. Enter its 8-digit code and keep that device online.",
+      "invalid": "Enter all 8 digits of the pairing code.",
       "joined": "Joined the sync group",
       "ok": "Join",
       "placeholder": "8-digit code",
-      "title": "Join with a Pairing Code"
+      "title": "Pairing Code"
     },
     "official": {
-      "imageNote": "Compressed and sent to online devices only",
+      "imageNote": "Compressed images go only to online devices and are never stored.",
       "short": "Text kept {{hours}} h · images relayed live only · end-to-end encrypted",
-      "summary": "Syncs new copies and settings only: text is kept for {{hours}} hours so offline devices catch up; images are compressed and relayed live, never stored. Content is end-to-end encrypted, so the server can't read it."
+      "summary": "Syncs new copies and settings. Devices can catch up on text for {{hours}} hours. Compressed images are relayed live and never stored. Content is end-to-end encrypted.",
+      "textNote": "Text is kept for {{hours}} hours so offline devices can catch up."
     },
     "pairing": {
+      "cancel": "Invalidate Code",
       "code": "Pairing code {{code}}",
-      "hint": "Enter it on another device under Join a Sync Group. Valid until {{time}}."
+      "hint": "Enter it on another device under Join a Sync Group. Valid until {{time}}.",
+      "instructions": "On the other computer, choose Join a Sync Group and enter this code.",
+      "remaining": "Expires in {{time}}",
+      "validity": "Stay online. Leaving Remote Sync invalidates this code."
     },
     "selfHost": {
+      "check": "Test Connection",
+      "checked": "Connected",
       "guide": "Deploy the Server",
       "guideOpen": "Setup Guide",
+      "hint": "Run the service on your server or NAS. Its policy determines what you can sync.",
       "summary": "Run the KwikPaste sync server with Docker on your own server or NAS. You choose image quality and size, and can sync your whole history. Content is end-to-end encrypted.",
       "token": "Server Token",
       "tokenDescription": "Printed in the server's startup log and saved as server-token in its data folder.",
@@ -638,36 +757,51 @@
       "urlRequired": "Enter the server address"
     },
     "server": {
+      "encrypted": "End-to-end encrypted",
       "leave": "Leave Group",
-      "leaveConfirmContent": "This device stops syncing with the group. Records already received are kept.",
+      "leaveConfirmContent": "This device stops syncing but keeps records it has received. If it is the last device, the server deletes the group and all its data.",
       "leaveConfirmTitle": "Leave the sync group?",
       "left": "Left the sync group",
       "official": "Official Server",
+      "same": "Choose the same server as the inviting device.",
       "selfHost": "Self-Hosted Server",
       "title": "Server"
     },
     "setup": {
-      "create": "Create",
-      "createDescription": "Start a group on this device, then join from other devices with a pairing code.",
+      "action": "Connect to a sync group",
+      "create": "Create and Enable Sync",
+      "createDescription": "Start here on your first computer, then invite other devices.",
       "created": "Sync group created",
       "createTitle": "Create a Sync Group",
-      "join": "Join",
-      "joinDescription": "Enter the pairing code shown on any device in the group.",
-      "joinTitle": "Join a Sync Group"
+      "history": "Full history",
+      "image": "Images",
+      "join": "Join and Enable Sync",
+      "joinDescription": "Already syncing on another device? Use its 8-digit code.",
+      "joinTitle": "Join a Sync Group",
+      "none": "None",
+      "noUpload": "Existing history stays local.",
+      "settings": "Settings",
+      "settingsJoin": "Joining applies the group’s preferences to this device.",
+      "settingsOff": "This device’s preferences stay local.",
+      "settingsOn": "Devices in the group will share preferences.",
+      "text": "Text",
+      "upload": "Existing history will be uploaded."
     },
     "starting": "Starting remote sync",
     "status": {
       "connected": "Connected",
       "connectedAt": "Connected · last synced {{time}}",
       "connecting": "Connecting to the server",
-      "imageQuota": "The server quota is used up until {{time}}. Some items won't sync until then.",
+      "imageQuota": "Image uploads paused until {{time}}. Text sync is unaffected.",
       "offline": "Can't reach the server: {{reason}}",
-      "paused": "Remote sync is off",
+      "offlineMode": "Offline mode is on. Turn it off in General to use remote sync.",
+      "paused": "Paused · still in group",
       "rateLimited": "Too many requests. Retrying at {{time}}",
       "revoked": "This device is no longer in the group",
       "serverToken": "The server token is incorrect"
     },
     "views": {
+      "hint": "LAN and remote sync can run together",
       "lan": "LAN Sync",
       "remote": "Remote Sync"
     }
@@ -738,6 +872,11 @@
       "unused": "Copied only once"
     }
   },
+  "saveError": {
+    "full": "The disk is full. Free up some space and try again.",
+    "permission": "Couldn’t save. Check write access to the settings folder.",
+    "write": "Couldn’t write settings. Check that the drive is available."
+  },
   "schema": {
     "captureKinds": {
       "files": "Files and Folders",
@@ -771,9 +910,6 @@
       "appearance": {
         "title": "Appearance"
       },
-      "autoGroup": {
-        "title": "Auto Grouping"
-      },
       "backup": {
         "description": "Export or import KwikPaste backup packages.",
         "title": "Backup & Migration"
@@ -782,16 +918,16 @@
         "title": "Capture"
       },
       "cards": {
-        "title": "Card Content"
+        "title": "Cards"
       },
       "cleanup": {
-        "title": "Auto Cleanup"
+        "title": "Storage Limit & Cleanup"
+      },
+      "clearHistory": {
+        "title": "Clear history"
       },
       "click": {
         "title": "Click Actions"
-      },
-      "customRules": {
-        "title": "Text Matching Rules"
       },
       "deleteProtection": {
         "title": "Delete Protection"
@@ -806,7 +942,7 @@
         "title": "Default Format"
       },
       "globalShortcuts": {
-        "title": "Global Shortcuts"
+        "title": "Global"
       },
       "imageText": {
         "title": "Text in Images"
@@ -820,11 +956,17 @@
       "lanSync": {
         "title": "LAN Sync"
       },
+      "layout": {
+        "title": "Layout"
+      },
       "localData": {
         "title": "Data Management"
       },
       "network": {
         "title": "Network"
+      },
+      "organizeRules": {
+        "title": "Organization Rules"
       },
       "organizing": {
         "title": "Favorites & Groups"
@@ -833,13 +975,19 @@
         "title": "Overview"
       },
       "panelShortcuts": {
-        "title": "In the Clipboard Window"
+        "title": "In Panel"
       },
       "permissions": {
         "title": "System Permissions"
       },
       "preview": {
         "title": "Content Preview"
+      },
+      "retention": {
+        "title": "History Retention"
+      },
+      "search": {
+        "title": "Search"
       },
       "sensitive": {
         "title": "Privacy"
@@ -854,7 +1002,7 @@
         "title": "Sound"
       },
       "startup": {
-        "title": "Startup & Icons"
+        "title": "Startup, Icons & Language"
       },
       "updates": {
         "title": "Updates"
@@ -880,7 +1028,7 @@
       },
       "actions": {
         "deleteConfirm": {
-          "description": "Favorited and pinned records have their own switches under More options.",
+          "description": "Adjust protection for favorites and pinned items separately below.",
           "title": "Confirm Regular Deletes"
         },
         "deleteFavoriteConfirm": {
@@ -924,7 +1072,7 @@
         },
         "headerRow": {
           "description": "Show source, type, and time above the content. Turn off for shorter records.",
-          "title": "Show Header Row"
+          "title": "Show record info"
         },
         "imageMaxHeight": {
           "description": "Range: 20–100 px.",
@@ -968,7 +1116,7 @@
           "title": "List Density"
         },
         "listStyle": {
-          "description": "Cards draws each record as its own rounded card. Seamless lines records up edge to edge with dividers.",
+          "description": "Seamless uses thin dividers between records.",
           "options": {
             "card": "Cards",
             "seamless": "Seamless"
@@ -976,7 +1124,7 @@
           "title": "List Style"
         },
         "material": {
-          "description": "Falls back to a solid color when unsupported or when reduced transparency is on.",
+          "description": "Adjust window transparency. A solid background is used when transparency is unavailable.",
           "options": {
             "acrylic": "Frosted",
             "default": "Default",
@@ -986,7 +1134,7 @@
           "unsupported": "Not supported on this system; a solid background is used."
         },
         "panelLayout": {
-          "description": "Two columns keeps favorites and custom groups beside the history, so you don't have to switch back and forth.",
+          "description": "Show history and favorite groups side by side.",
           "options": {
             "single": "Single column",
             "split": "Two columns"
@@ -1008,7 +1156,7 @@
           "title": "Maximum Text Lines"
         },
         "textSize": {
-          "description": "Also scales spacing and icons, on top of the system text size.",
+          "description": "Adjusts text, spacing and icons together.",
           "options": {
             "large": "Large",
             "small": "Small",
@@ -1171,24 +1319,24 @@
           "title": "Cleanup Status"
         },
         "maxCount": {
-          "description": "When regular records exceed this number, the least recently used ones are cleaned up. 0 means no limit.",
+          "description": "Remove the least recently used regular items first. Enter 0 for no limit.",
           "title": "Maximum Items"
         },
         "retention": {
-          "description": "Regular records that match no custom rule are cleaned up once they go unused for this long.",
+          "description": "Unused regular records follow this period unless a custom rule applies. Enter 0 to disable time-based cleanup.",
           "title": "Default Retention"
         },
         "rules": {
           "description": "Set separate retention by content type, size and more. Rules match from top to bottom, and a record follows the first rule it matches.",
-          "title": "Custom Rules"
+          "title": "Custom retention rules"
         }
       },
       "localData": {
         "cleanCache": {
-          "confirmContent": "File records whose files no longer exist on disk will be deleted (favorites and pinned items are kept), along with images, thumbnails and icons no longer referenced by history, and the database file will be compacted. Resources in use are kept. This can take a few seconds with a large history.",
+          "confirmContent": "Remove unused images, thumbnails and icons, then compact the database. All history is kept.",
           "confirmTitle": "Clean Resource Cache",
           "controlLabel": "Clean Cache",
-          "description": "Remove file records whose files were deleted, plus images, thumbnails and icons no longer referenced by history, and compact the database file.",
+          "description": "Remove unused images, thumbnails and icons, then compact the database. All history is kept.",
           "title": "Clean Cache"
         },
         "clearHistory": {
@@ -1205,8 +1353,13 @@
           "controlLabel": "Open",
           "title": "Log Directory"
         },
+        "missingFiles": {
+          "controlLabel": "Check entries",
+          "description": "Review regular entries with no remaining files before removing them. Original files are untouched.",
+          "title": "Missing file entries"
+        },
         "storageLimit": {
-          "description": "The storage bar on the Data page is full at this size. What happens beyond it is set below.",
+          "description": "Based on actual usage. 1 GB = 1,024 MB. Choose what happens at the limit below.",
           "title": "Storage Limit"
         },
         "storageLimitAction": {
@@ -1483,8 +1636,8 @@
       "sync": {
         "lan": {
           "deviceName": {
-            "description": "The name other devices see.",
-            "placeholder": "Computer name when empty",
+            "description": "Other devices see this name. Leave it blank to use your computer’s name.",
+            "placeholder": "Computer name",
             "title": "Device Name"
           },
           "devices": {
@@ -1597,16 +1750,16 @@
     },
     "tabs": {
       "about": {
-        "title": "About"
+        "title": "About & Help"
       },
       "appearance": {
-        "title": "Appearance"
+        "title": "Look & Layout"
       },
       "capture": {
-        "title": "Capture & Cleanup"
+        "title": "Capture & Privacy"
       },
       "data": {
-        "title": "Data"
+        "title": "History & Storage"
       },
       "extensions": {
         "title": "Extensions"
@@ -1614,8 +1767,11 @@
       "general": {
         "title": "General"
       },
+      "organize": {
+        "title": "Groups & Sorting"
+      },
       "paste": {
-        "title": "Paste & Copy"
+        "title": "Copy & Paste"
       },
       "shortcuts": {
         "title": "Shortcuts"
@@ -1624,14 +1780,18 @@
         "title": "Sync"
       },
       "window": {
-        "title": "Clipboard Window"
+        "title": "Window & Preview"
       }
     }
   },
   "search": {
+    "count": "Results ({{count}})",
     "empty": "No matching settings",
     "group": "{{tab}} · {{section}}",
+    "lanRequired": "Enable LAN sync first",
+    "noGap": "Use Cards with Custom density",
     "openTab": "Open {{tab}}",
+    "parent": "Set up {{setting}} first",
     "placeholder": "Search settings",
     "title": "Search Results"
   },
@@ -1693,10 +1853,12 @@
     "triggers": "Triggers"
   },
   "sidebar": {
+    "clipboard": "Clipboard",
     "collapse": "Collapse Sidebar",
     "collapseExtensions": "Collapse Extensions",
     "expand": "Expand Sidebar",
-    "expandExtensions": "Expand Extensions"
+    "expandExtensions": "Expand Extensions",
+    "services": "Data & Services"
   },
   "status": {
     "alwaysOn": "Default",
@@ -1707,6 +1869,7 @@
   "storage": {
     "error": "Calculation failed",
     "loading": "Calculating",
+    "retry": "Retry",
     "usage": "{{total}} / {{target}}"
   },
   "storageLocation": {

@@ -226,11 +226,13 @@ impl Render for ContentEditor {
                     .pt(space(2.))
                     .pb(space(4.))
                     .child(
-                        div().flex().items_center().gap(space(2.)).children(
-                            TOOLS
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, (tool, label, tip))| {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space(2.))
+                            .children(TOOLS.into_iter().enumerate().map(
+                                |(index, (tool, label, tip))| {
                                     let editor = editor.clone();
                                     Button::new(("editor-tool", index), t(label))
                                         .small()
@@ -242,8 +244,8 @@ impl Render for ContentEditor {
                                                 })
                                                 .ok();
                                         })
-                                }),
-                        ),
+                                },
+                            )),
                     )
                     .child(
                         div()

@@ -36,6 +36,54 @@ fn contrast(foreground: Hsla, background: Hsla) -> f32 {
 }
 
 #[test]
+fn preference_groups_stand_out_against_the_page() {
+    for frosted in [false, true] {
+        let light = intern(Appearance::Light, frosted);
+        let colors = &light.components.preferences;
+        let group = light.semantic.surface.raised;
+        assert_eq!(colors.content_background.a, 1.);
+        assert_eq!(group.a, 1.);
+        // 白色桌面会让半透明的浅灰底色最接近白色分组。
+        for page in [
+            colors.content_background,
+            gpui::white().blend(colors.content_backdrop),
+        ] {
+            assert!(page.l < group.l);
+            assert!(contrast(group, page) >= 1.05);
+        }
+
+        let dark = intern(Appearance::Dark, frosted);
+        let colors = &dark.components.preferences;
+        assert_eq!(
+            colors.content_background,
+            dark.semantic.surface.panel.alpha(1.)
+        );
+        assert_eq!(
+            colors.content_backdrop,
+            dark.semantic.surface.panel.alpha(0.94)
+        );
+    }
+}
+
+#[test]
+fn preference_surfaces_keep_text_readable_over_light_and_dark_desktops() {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let theme = intern(appearance, true);
+        let colors = &theme.components.preferences;
+        assert!(colors.sidebar_backdrop.a < colors.content_backdrop.a);
+        for backdrop in [gpui::black(), gpui::white()] {
+            for layer in [colors.content_backdrop, colors.sidebar_backdrop] {
+                let surface = backdrop.blend(layer);
+                let primary = contrast(theme.semantic.text.primary, surface);
+                let secondary = contrast(theme.semantic.text.secondary, surface);
+                assert!(primary >= 7., "{appearance:?}: {primary}");
+                assert!(secondary >= 4.5, "{appearance:?}: {secondary}");
+            }
+        }
+    }
+}
+
+#[test]
 fn palettes_define_roles_and_vary_by_appearance() {
     assert_ne!(
         palette::LIGHT.surfaces.window,
@@ -74,10 +122,27 @@ fn text_contrast_is_readable_on_surfaces() {
                 contrast(semantic.text.secondary, surface)
             );
             assert!(
-                contrast(semantic.text.muted, surface) >= 3.,
+                contrast(semantic.text.muted, surface) >= 4.5,
                 "muted contrast {appearance:?}: {}",
                 contrast(semantic.text.muted, surface)
             );
+        }
+    }
+}
+
+#[test]
+fn navigation_and_list_distinguish_hover_focus_and_selection() {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let s = semantic_for(appearance);
+        let c = components_for(appearance);
+        let row = c.card_row;
+        assert_eq!(row.active, c.preferences.nav_selected);
+        assert_eq!(row.active, c.icon_button.chip_background);
+        assert!(row.active.a > row.hover.a);
+        assert_ne!(row.active, row.checked);
+        for surface in [s.surface.panel, s.surface.window, s.surface.raised] {
+            assert!(contrast(s.text.link, surface) >= 4.5);
+            assert!(contrast(s.text.placeholder, surface) >= 3.);
         }
     }
 }

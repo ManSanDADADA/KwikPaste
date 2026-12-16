@@ -185,6 +185,37 @@ pub struct Palette {
     pub radii: Radii,
     pub materials: Materials,
 }
+/// 外观页的模拟桌面，波纹和背景各用一组渐变端点。
+pub(super) struct PreviewPalette {
+    pub sky: [Color; 2],
+    pub wave: [Color; 2],
+    pub crest: [Color; 2],
+    pub caption: Color,
+    pub zoom: Color,
+    pub panel: Color,
+    pub border: Color,
+}
+
+pub(super) const LIGHT_PREVIEW: PreviewPalette = PreviewPalette {
+    sky: [hex(0xdaeafa), hex(0xe6e6f9)],
+    wave: [rgba(0x98d4ec, 0.5), rgba(0xafb8ed, 0.5)],
+    crest: [rgba(0xf8fbff, 0.5), rgba(0xa9c3e9, 0.15)],
+    caption: hex(0x526886),
+    zoom: rgba(0xffffff, 0.5),
+    panel: hex(0xffffff),
+    border: rgba(0xffffff, 0.74),
+};
+
+pub(super) const DARK_PREVIEW: PreviewPalette = PreviewPalette {
+    sky: [hex(0x243354), hex(0x37345c)],
+    wave: [rgba(0x25628a, 0.5), rgba(0x514e89, 0.5)],
+    crest: [rgba(0x88b5ff, 0.5), rgba(0x424580, 0.15)],
+    caption: hex(0xbfcee6),
+    zoom: rgba(0x151b32, 0.33),
+    panel: hex(0x19191c),
+    border: rgba(0xffffff, 0.055),
+};
+
 const LIGHT_EXTRAS: ExtraHues = ExtraHues {
     blue_1: hex(0xeef2fe),
     blue_6: hex(0x3268ed),
@@ -280,9 +311,9 @@ pub const LIGHT: Palette = Palette {
     text: TextPalette {
         primary: hex(0x18181b),
         secondary: hex(0x55555e),
-        muted: hex(0x8b8b95),
+        muted: hex(0x70707a),
         faint: hex(0xb4b4bb),
-        placeholder: hex(0xa1a1aa),
+        placeholder: hex(0x82828d),
         disabled: hex(0xb4b4bb),
         on_accent: hex(0xffffff),
     },
@@ -312,8 +343,8 @@ pub const LIGHT: Palette = Palette {
         subtle: rgba(0x3268ed, 0.085),
         subtle_hover: rgba(0x3268ed, 0.16),
         border: hex(0xb3c6f9),
-        text: hex(0x3268ed),
-        text_hover: hex(0x4c7ef0),
+        text: hex(0x2457cf),
+        text_hover: hex(0x3268ed),
         text_active: hex(0x2552c9),
     },
     success: StatusPalette {
@@ -354,8 +385,8 @@ pub const LIGHT: Palette = Palette {
         overlay_ring: rgba(0x000000, 0.1),
         overlay: [
             shadow(1., 2., 0., rgba(0, 0.06)),
-            shadow(4., 12., 0., rgba(0, 0.08)),
-            shadow(12., 32., -4., rgba(0, 0.1)),
+            shadow(4., 12., -2., rgba(0, 0.065)),
+            shadow(10., 24., -4., rgba(0, 0.085)),
         ],
         card: [
             shadow(1., 2., 0., rgba(0, 0.04)),
@@ -380,9 +411,9 @@ pub const DARK: Palette = Palette {
     text: TextPalette {
         primary: hex(0xededef),
         secondary: hex(0xa0a0ab),
-        muted: hex(0x85858f),
+        muted: hex(0x93939d),
         faint: hex(0x55555e),
-        placeholder: hex(0x70707a),
+        placeholder: hex(0x85858f),
         disabled: hex(0x55555e),
         on_accent: hex(0xffffff),
     },
@@ -412,8 +443,8 @@ pub const DARK: Palette = Palette {
         subtle: rgba(0x5b8cf7, 0.14),
         subtle_hover: rgba(0x5b8cf7, 0.2),
         border: rgba(0x5b8cf7, 0.4),
-        text: hex(0x74a0f9),
-        text_hover: hex(0x8db2fa),
+        text: hex(0x8cb1fb),
+        text_hover: hex(0xa3c1fc),
         text_active: hex(0x5b8cf7),
     },
     success: StatusPalette {
@@ -454,8 +485,8 @@ pub const DARK: Palette = Palette {
         overlay_ring: rgba(0xffffff, 0.12),
         overlay: [
             shadow(1., 2., 0., rgba(0, 0.3)),
-            shadow(4., 12., 0., rgba(0, 0.35)),
-            shadow(12., 32., -4., rgba(0, 0.45)),
+            shadow(4., 12., -2., rgba(0, 0.26)),
+            shadow(10., 24., -4., rgba(0, 0.32)),
         ],
         card: [
             shadow(1., 2., 0., rgba(0, 0.2)),

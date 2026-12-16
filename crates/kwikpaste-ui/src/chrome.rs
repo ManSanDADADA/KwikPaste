@@ -3,10 +3,10 @@
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     Radians, Rems, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, svg,
+    prelude::FluentBuilder as _,
 };
 
-use crate::{Icon, IconName, KeyHint, TooltipExt as _, theme};
+use crate::{IconName, KeyHint, TooltipExt as _, theme};
 
 /// 按钮里的图标：内置图标（可旋转）或资源路径（自定义分组图标）。
 #[derive(Clone)]
@@ -17,21 +17,18 @@ pub enum Glyph {
 }
 
 impl Glyph {
-    pub fn render(&self, size: Rems, color: gpui::Hsla) -> AnyElement {
+    /// 未指定颜色时继承按钮的文字色，内置图标和自定义 SVG 同步响应悬停与按下。
+    fn icon(&self, size: Rems) -> gpui_component::Icon {
         match self {
-            Self::Icon(name) => Icon::new(*name).size(size).color(color).into_any_element(),
-            Self::Rotated(name, angle) => Icon::new(*name)
-                .size(size)
-                .color(color)
-                .rotate(*angle)
-                .into_any_element(),
-            Self::Path(path) => svg()
-                .path(path.clone())
-                .flex_none()
-                .size(size)
-                .text_color(color)
-                .into_any_element(),
+            Self::Icon(name) => name.kit_icon(),
+            Self::Rotated(name, angle) => name.kit_icon().rotate(*angle),
+            Self::Path(path) => gpui_component::Icon::empty().path(path.clone()),
         }
+        .size(size)
+    }
+
+    pub fn render(&self, size: Rems, color: gpui::Hsla) -> AnyElement {
+        self.icon(size).text_color(color).into_any_element()
     }
 }
 
@@ -57,18 +54,25 @@ pub fn icon_button(
 ) -> Stateful<Div> {
     let semantic = theme::semantic(cx);
     let button = &theme::components(cx).icon_button;
-    let (color, background, hover) = match look {
-        Look::Text => (semantic.text.secondary, None, button.hover),
+    let (color, background, hover, pressed) = match look {
+        Look::Text => (button.foreground, None, button.hover, button.pressed),
         Look::Selected => (
-            semantic.accent.solid,
+            semantic.accent.text,
             Some(button.selected),
+            button.selected_hover,
             button.selected_hover,
         ),
         Look::Chip => (
             button.chip_foreground,
             Some(button.chip_background),
             button.chip_hover,
+            button.pressed,
         ),
+    };
+    let hover_color = if look == Look::Text {
+        semantic.text.primary
+    } else {
+        color
     };
     let hinted = hint.is_some();
     let keyshortcuts = hint.clone();
@@ -81,18 +85,20 @@ pub fn icon_button(
         .relative()
         .flex()
         .flex_none()
-        .size(theme::space(6.))
+        .size(theme::control_height::SM)
         .items_center()
         .justify_center()
-        .rounded(theme::space(1.75))
+        .rounded(theme::radius::LG)
+        .text_color(color)
         .cursor_pointer()
         .when_some(background, |button, background| button.bg(background))
-        .hover(move |style| style.bg(hover))
+        .hover(move |style| style.bg(hover).text_color(hover_color))
+        .active(move |style| style.bg(pressed).text_color(hover_color))
         .child(
             div()
                 .flex()
                 .when(hinted, |icon| icon.opacity(0.))
-                .child(glyph.render(theme::TextSize::Base.font_size(), color)),
+                .child(glyph.icon(theme::TextSize::Base.font_size())),
         )
         .when_some(hint, |button, key| {
             button.child(

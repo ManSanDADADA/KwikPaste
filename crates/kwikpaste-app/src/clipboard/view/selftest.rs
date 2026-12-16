@@ -1604,13 +1604,17 @@ impl Driver {
         self.key(cx, "secondary-a");
         self.settle(cx, |list, _| list.checked_count() > 0).await;
         let checked = self.read(cx, |list, _| list.checked_count());
+        // 进入多选后复选框会改变正文换行和卡片位置，仍从同一条记录上拖出。
+        let center = self.card_center(cx, &item.id).await;
         self.intents.borrow_mut().clear();
-        self.press_and_move(cx, (180., 360.), (230., 380.));
+        if let Some(center) = center {
+            self.press_move_points(cx, center, center + point(px(50.), px(20.)), true);
+        }
         let selecting = dragged(&self.intents.borrow());
         let kept = self.read(cx, |list, _| list.checked_count());
         self.check(
             "dragging a checked card drags the selection and keeps it checked",
-            selecting.as_ref() == Some(&item.id) && kept == checked,
+            checked > 0 && selecting.as_ref() == Some(&item.id) && kept == checked,
             || format!("drag {selecting:?}, checked {checked} -> {kept}"),
         );
         self.key(cx, "escape");

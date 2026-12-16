@@ -1769,14 +1769,13 @@ impl ClipboardList {
         let layout = self.layout;
         let env = CardEnv {
             tokens,
-            kind_tags: theme::components(cx).kind_tag,
+            components: theme::components(cx),
             snippet_colors: self
                 .settings
                 .clipboard
                 .display
                 .quick_snippet_colors
                 .then(|| theme::components(cx).snippet),
-            reorder_source_opacity: theme::components(cx).reorder.source_opacity,
             layout: &layout,
             now: self.now,
             reduce_motion: self.reduce_motion(cx),
@@ -1873,14 +1872,13 @@ impl Render for ClipboardList {
         let layout = self.layout;
         let env = CardEnv {
             tokens,
-            kind_tags: theme::components(cx).kind_tag,
+            components: theme::components(cx),
             snippet_colors: self
                 .settings
                 .clipboard
                 .display
                 .quick_snippet_colors
                 .then(|| theme::components(cx).snippet),
-            reorder_source_opacity: theme::components(cx).reorder.source_opacity,
             layout: &layout,
             now: self.now,
             reduce_motion: self.reduce_motion(cx),

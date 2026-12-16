@@ -16,7 +16,7 @@ use kwikpaste_core::{
         CaptureKind, Content, CopySoundTone, GroupBarEntry, ItemAction, RetentionRule,
         RetentionUnit, SettingsDelta,
     },
-    sync::{LanDeviceView, LanNearbyView, LanSyncState, PairTarget},
+    sync::LanSyncState,
 };
 use kwikpaste_ui::{
     Button, Checkbox, ConfirmSpec, DialogSpec, Icon, IconName, Input, KpStyled as _, NumberInput,
@@ -27,7 +27,7 @@ use kwikpaste_ui::{
 };
 use serde_json::json;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -55,25 +55,32 @@ use crate::{
     platform::{core_events, hotkey},
 };
 
+mod appearance_preview;
 mod auto_group;
 pub(super) mod choices;
+mod cleanup;
 mod custom_rules;
 mod extensions;
 mod feedback;
 mod image_text;
+mod lan_sync;
+mod navigation;
 mod ocr_engine;
 mod overview;
 mod remote_sync;
 mod screenshot;
+mod search;
+mod settings_page;
 mod shortcut_page;
+mod sync_ui;
 mod translate;
 mod wetype;
 
 const WINDOW_MIN_SIZE: gpui::Size<gpui::Pixels> = size(px(640.), px(480.));
 /// 侧栏展开、收起时的宽度（rem）和过渡时长。
-const SIDEBAR_WIDTH: f32 = 14.;
-const SIDEBAR_COLLAPSED_WIDTH: f32 = 4.25;
-const SIDEBAR_TRANSITION: Duration = Duration::from_millis(200);
+const SIDEBAR_WIDTH: f32 = 11.875;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 4.;
+const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
 /// 侧栏二级项比一级项多缩进的量（间距单位）。
 const NESTED_NAV_INDENT: f32 = 3.5;
 
@@ -107,6 +114,7 @@ fn initial_tab() -> TabId {
             Some("shortcuts") => TabId::Shortcuts,
             Some("appearance") => TabId::Appearance,
             Some("capture") => TabId::Capture,
+            Some("organize") => TabId::Organize,
             Some("window") => TabId::Window,
             Some("paste") => TabId::Paste,
             Some("sync") => TabId::Sync,
@@ -256,16 +264,49 @@ pub(crate) fn bring_window_to_front(window: &Window, cx: &App) {
     .detach();
 }
 
+/// 记录设置行是否在本次键盘操作中刚获得焦点。手动滚动时不抢回视口。
+struct RowFocus {
+    handle: FocusHandle,
+    inside: Cell<bool>,
+}
+
+impl RowFocus {
+    fn new(cx: &App) -> Rc<Self> {
+        Rc::new(Self {
+            handle: cx.focus_handle(),
+            inside: Cell::new(false),
+        })
+    }
+}
+
 struct Preferences {
     tab: TabId,
-    /// 每个页面的更多选项展开状态，仅在此窗口存活期间保留。
-    advanced_expanded: std::collections::HashSet<TabId>,
+    /// 每个分组的更多选项展开状态，仅在此窗口存活期间保留。
+    advanced_expanded: std::collections::HashSet<&'static str>,
+    appearance_section: usize,
+    shortcut_section: usize,
+    preview_expanded: bool,
+    card_sample: appearance_preview::CardSample,
+    row_focus: RefCell<std::collections::HashMap<&'static str, Rc<RowFocus>>>,
+    /// 各详情复用独立滚动区，返回时主列表的浏览位置不变。
+    settings_detail: Option<&'static str>,
+    detail_scroll: ScrollHandle,
+    highlighted: Option<(&'static str, Instant)>,
+    search_query: SharedString,
+    search_scroll: ScrollHandle,
+    search_selected: usize,
+    sidebar_scroll: ScrollHandle,
+    reveal_sidebar_tab: bool,
+    search_expanded: bool,
     setting_anchors: std::collections::HashMap<&'static str, ScrollAnchor>,
     sidebar_collapsed: bool,
+    /// 窄窗里临时展开的导航不写回偏好，选中页面或拉宽窗口时收起。
+    narrow_sidebar_open: bool,
     /// 侧栏宽度过渡的开始时间；过渡结束后清掉。
     sidebar_transition: Option<Instant>,
     settings: Settings,
-    retention_pending: bool,
+    window_handle: AnyWindowHandle,
+    changes: cleanup::Changes,
     search: TextInput,
     _subscriptions: Vec<Subscription>,
     language: SelectState,
@@ -279,17 +320,22 @@ struct Preferences {
     recording: Option<&'static str>,
     /// 快捷键页打开的二级页（设置项 id）。
     shortcut_detail: Option<&'static str>,
+    shortcut_scroll: ScrollHandle,
     /// 正在录制的剪贴板窗口内按键。
     recording_panel: Option<kwikpaste_core::settings::PanelAction>,
     /// 录到的按键已被占用，等用户选择取消或改用到这里。
     shortcut_conflict: Option<shortcut_page::ShortcutConflict>,
     storage_overview: Option<StorageOverview>,
+    storage_failed: bool,
+    storage_load: Option<gpui::Task<()>>,
     storage_location: Option<StorageLocation>,
     storage_migrating: bool,
     lan_state: Option<LanSyncState>,
-    lan_code_hidden: bool,
-    /// 扩展列表里展开了介绍的扩展 id。
-    extensions_expanded: std::collections::HashSet<String>,
+    lan_ui: lan_sync::LanUi,
+    /// 同一窗口内仅保留一次目录拉取，列表和重试按钮共用加载状态。
+    extensions_refreshing: bool,
+    /// 展开的扩展及其待定位标记。只在用户刚展开的一帧把说明滚入视野。
+    extensions_expanded: std::collections::HashMap<String, Rc<Cell<bool>>>,
     /// 侧栏二级菜单打开的扩展页（扩展 id）；只在扩展分类下有值。
     extension_page: Option<String>,
     /// 侧栏「扩展」下的二级菜单是否展开：默认收起，进入扩展分类时展开，箭头随时切换。
@@ -377,8 +423,31 @@ impl Preferences {
         let settings = core_host::core(cx).map_or_else(Settings::default, |core| core.settings());
         let icons = cx.new(|_| KpImageCache::with_capacity(128));
         let search = TextInput::new(i18n::t("preferences:search.placeholder"), window, cx);
-        let search_subscription = search.on_change(cx, |this, _, cx| {
-            this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        let search_subscription = search.on_event_in(window, cx, |this, event, _, cx| {
+            use kwikpaste_ui::TextInputEvent;
+            match event {
+                TextInputEvent::Change(value) => {
+                    if this.tab == TabId::Sync
+                        && this.search_query.trim().is_empty()
+                        && !value.trim().is_empty()
+                    {
+                        this.lan_ui.clear();
+                        this.abandon_remote_code(cx);
+                    }
+                    this.search_query = value;
+                    this.search_selected = 0;
+                    this.search_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                }
+                TextInputEvent::Focus => {
+                    this.stop_recording(cx);
+                    this.shortcut_conflict = None;
+                }
+                TextInputEvent::Blur => {
+                    if this.search_query.trim().is_empty() {
+                        this.search_expanded = false;
+                    }
+                }
+            }
             cx.notify();
         });
         let language_value = settings.appearance.language;
@@ -430,6 +499,15 @@ impl Preferences {
         let mut number_inputs = std::collections::HashMap::new();
         let mut sliders = std::collections::HashMap::new();
         let mut setting_subscriptions = Vec::new();
+        let mut row_focus = std::collections::HashMap::new();
+        for (id, sample) in appearance_preview::SAMPLE_CONTROLS {
+            let row = RowFocus::new(cx);
+            setting_subscriptions.push(cx.on_focus_in(&row.handle, window, move |this, _, cx| {
+                this.card_sample = sample;
+                cx.notify();
+            }));
+            row_focus.insert(id, row);
+        }
         let settings_json = values::to_json(&settings);
         for tab in schema::tabs(portable) {
             for section in &tab.sections {
@@ -505,7 +583,27 @@ impl Preferences {
                             let value = values::get(&settings_json, setting.path.unwrap_or(""))
                                 .and_then(serde_json::Value::as_u64)
                                 .unwrap_or(min);
-                            let state = NumberInputState::new(value, min, max, window, cx);
+                            let mut state = NumberInputState::new(value, min, max, window, cx);
+                            if setting.id == "history.maxCount" {
+                                state = state.with_zero_placeholder(
+                                    i18n::t("preferences:controls.unlimited"),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            if setting.id == "appearance.imageMaxHeight" {
+                                setting_subscriptions.push(state.on_edit_in(
+                                    window,
+                                    cx,
+                                    |this, focused, _, cx| {
+                                        if focused {
+                                            this.card_sample =
+                                                appearance_preview::CardSample::Image;
+                                        }
+                                        cx.notify();
+                                    },
+                                ));
+                            }
                             let path = setting.path;
                             let subscription =
                                 state.on_commit(window, cx, move |this, value, _, cx| {
@@ -528,10 +626,9 @@ impl Preferences {
             window,
             cx,
         );
-        let retention_value_sub =
-            retention_value.on_commit(window, cx, |this, value, window, cx| {
-                this.change_retention(Some(value as u32), None, window, cx);
-            });
+        let retention_value_sub = retention_value.on_commit(window, cx, |this, value, _, cx| {
+            this.change_retention(Some(value as u32), None, cx);
+        });
         number_inputs.insert("history.retention.value", retention_value);
         let retention_unit = match settings.clipboard.history.retention.unit {
             kwikpaste_core::settings::RetentionUnit::Minutes => "minutes",
@@ -544,9 +641,9 @@ impl Preferences {
         let retention_unit_state =
             SelectState::new(retention_unit_options(), Some(retention_unit), window, cx);
         let retention_unit_sub =
-            retention_unit_state.on_change_in(window, cx, |this, value, window, cx| {
+            retention_unit_state.on_change_in(window, cx, |this, value, _, cx| {
                 if let Some(value) = value {
-                    this.change_retention(None, Some(retention_unit_from_key(&value)), window, cx);
+                    this.change_retention(None, Some(retention_unit_from_key(&value)), cx);
                 }
             });
         selects.insert("history.retention.unit", retention_unit_state);
@@ -608,7 +705,15 @@ impl Preferences {
                         CoreEvent::LanSyncChanged | CoreEvent::LanDevicePaired { .. }
                     ) && let Some(core) = core_host::core(cx)
                     {
-                        this.lan_state = Some(core.lan_sync_state());
+                        let state = core.lan_sync_state();
+                        if matches!(event, CoreEvent::LanDevicePaired { .. }) {
+                            this.lan_ui.paired();
+                        }
+                        if !state.running && this.lan_state.as_ref().is_some_and(|old| old.running)
+                        {
+                            this.lan_ui.clear();
+                        }
+                        this.lan_state = Some(state);
                         cx.notify();
                     }
                     if matches!(event, CoreEvent::RemoteSyncChanged)
@@ -637,6 +742,9 @@ impl Preferences {
                         this.storage_location =
                             core_host::core(cx).and_then(|core| core.storage_location().ok());
                         this.icons.update(cx, |icons, cx| icons.clear(None, cx));
+                        cx.notify();
+                    }
+                    if this.tab == TabId::Data && matches!(event, CoreEvent::CleanupStatus(_)) {
                         cx.notify();
                     }
                     if this.tab == TabId::Data
@@ -687,11 +795,8 @@ impl Preferences {
         subscriptions.push(cx.on_blur(&focus, window, |this, _, cx| this.stop_recording(cx)));
         let view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                this.commit_focused_input(window, cx);
-                this.abandon_remote_code(cx);
-            });
-            true
+            view.update(cx, |this, cx| this.prepare_close(window, cx))
+                .unwrap_or(true)
         });
         let scroll = ScrollHandle::new();
         let setting_anchors = schema::tabs(portable)
@@ -704,11 +809,27 @@ impl Preferences {
         let mut preferences = Self {
             tab,
             advanced_expanded: Default::default(),
+            appearance_section: 0,
+            shortcut_section: 0,
+            preview_expanded: false,
+            card_sample: Default::default(),
+            row_focus: RefCell::new(row_focus),
+            settings_detail: None,
+            detail_scroll: ScrollHandle::new(),
+            highlighted: None,
+            search_query: SharedString::default(),
+            search_scroll: ScrollHandle::new(),
+            search_selected: 0,
+            sidebar_scroll: ScrollHandle::new(),
+            reveal_sidebar_tab: true,
+            search_expanded: false,
             setting_anchors,
             sidebar_collapsed: settings.appearance.preferences_sidebar_collapsed,
+            narrow_sidebar_open: false,
             sidebar_transition: None,
             settings,
-            retention_pending: false,
+            window_handle: window.window_handle(),
+            changes: cleanup::Changes::default(),
             search,
             _subscriptions: subscriptions,
             language,
@@ -720,13 +841,17 @@ impl Preferences {
             focus,
             recording: None,
             shortcut_detail: None,
+            shortcut_scroll: ScrollHandle::new(),
             recording_panel: None,
             shortcut_conflict: None,
             storage_overview: None,
+            storage_failed: false,
+            storage_load: None,
             storage_location,
             storage_migrating: false,
             lan_state,
-            lan_code_hidden: false,
+            lan_ui: lan_sync::LanUi::default(),
+            extensions_refreshing: false,
             extensions_expanded: Default::default(),
             extension_page: None,
             extension_nav_open: tab == TabId::Extensions,
@@ -815,6 +940,9 @@ impl Preferences {
         self.sync_startup_group_options(window, cx);
         self.search
             .set_placeholder(i18n::t("preferences:search.placeholder"), window, cx);
+        if let Some(state) = self.number_inputs.get("history.maxCount") {
+            state.set_placeholder(i18n::t("preferences:controls.unlimited"), window, cx);
+        }
         self.lan_name.set_placeholder(
             i18n::t("preferences:schema.settings.sync.lan.deviceName.placeholder"),
             window,
@@ -897,106 +1025,26 @@ impl Preferences {
         }
     }
 
-    /// 先按候选策略预演；会删除历史时，确认之前不落盘。
+    /// 值和单位各自提交，预演前合并成一份候选设置。
     fn change_retention(
         &mut self,
         value: Option<u32>,
         unit: Option<RetentionUnit>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.retention_pending {
-            return;
-        }
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        let mut history = core.settings().clipboard.history;
-        let saved = history.retention.clone();
         if let Some(value) = value {
-            history.retention.value = value;
+            self.update("clipboard.history.retention.value", json!(value), cx);
         }
         if let Some(unit) = unit {
-            history.retention.unit = unit;
+            self.update("clipboard.history.retention.unit", json!(unit), cx);
         }
-        if history.retention == saved {
-            return;
-        }
-        self.retention_pending = true;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let preview = core.preview_cleanup(history.clone()).await;
-            let confirmed = match preview {
-                Ok(preview) if preview.removed > 0 => {
-                    let Ok(answer) = this.update_in(cx, |_, window, cx| {
-                        kwikpaste_ui::confirm(
-                            ConfirmSpec::new(i18n::t("preferences:retentionConfirm.title"))
-                                .content(i18n::t_args(
-                                    "preferences:retentionConfirm.content",
-                                    &[("count", &preview.removed.to_string())],
-                                ))
-                                .danger(),
-                            window,
-                            cx,
-                        )
-                    }) else {
-                        return;
-                    };
-                    answer.await.unwrap_or(false)
-                }
-                Ok(_) => true,
-                Err(error) => {
-                    let _ = cx.update(|window, cx| {
-                        toast::show(
-                            Toast::error(i18n::t_args(
-                                "commands:error",
-                                &[
-                                    ("label", &i18n::t("commands:labels.previewHistoryCleanup")),
-                                    ("message", &error.to_string()),
-                                ],
-                            )),
-                            window,
-                            cx,
-                        )
-                    });
-                    false
-                }
-            };
-            let result = if confirmed {
-                Some(
-                    core.update_settings(values::patch(
-                        "clipboard.history.retention",
-                        json!(history.retention),
-                    ))
-                    .await,
-                )
-            } else {
-                None
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.retention_pending = false;
-                this.settings = core.settings();
-                this.sync_retention(window, cx);
-                if let Some(Err(error)) = result {
-                    toast::show(
-                        Toast::error(i18n::t_args(
-                            "commands:error",
-                            &[
-                                ("label", &i18n::t("commands:labels.saveSettings")),
-                                ("message", &error.to_string()),
-                            ],
-                        )),
-                        window,
-                        cx,
-                    );
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn update(&mut self, path: &'static str, value: serde_json::Value, cx: &mut Context<Self>) {
+        if let Some(sample) = appearance_preview::sample_for_path(path) {
+            self.card_sample = sample;
+            cx.notify();
+        }
         let mut patch = values::patch(path, value.clone());
         if path == "clipboard.display.density"
             && value == "custom"
@@ -1005,31 +1053,6 @@ impl Preferences {
             patch = values::merge(patch, seed);
         }
         self.apply_patch(patch, cx);
-    }
-
-    /// 所有控件共用同一条落盘路径，不把结构化设置误写成字符串。
-    fn apply_patch(&mut self, patch: serde_json::Value, cx: &mut Context<Self>) {
-        if let Some(core) = core_host::core(cx).cloned() {
-            let patch_for_task = patch.clone();
-            cx.spawn(
-                async move |this, cx| match core.update_settings(patch_for_task).await {
-                    Ok(settings) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.settings = settings;
-                            cx.notify();
-                        });
-                    }
-                    Err(error) => log::error!("preferences update failed: {error}"),
-                },
-            )
-            .detach();
-        } else {
-            let merged = values::merge(values::to_json(&self.settings), patch);
-            if let Ok(settings) = serde_json::from_value(merged) {
-                self.settings = settings;
-            }
-            cx.notify();
-        }
     }
 
     fn begin_recording(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1145,58 +1168,29 @@ impl Preferences {
         }
     }
 
+    /// 连续刷新时只展示最后一次请求的结果，读取失败时允许原地重试。
     fn refresh_storage_overview(&mut self, cx: &mut Context<Self>) {
         let Some(core) = core_host::core(cx).cloned() else {
+            self.storage_failed = true;
+            cx.notify();
             return;
         };
-        cx.spawn(async move |this, cx| {
+        self.storage_failed = false;
+        self.storage_load = Some(cx.spawn(async move |this, cx| {
             let result = core.storage_overview().await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(overview) => this.storage_overview = Some(overview),
-                    Err(error) => log::warn!("storage overview failed: {error:#}"),
+                    Err(error) => {
+                        this.storage_overview = None;
+                        this.storage_failed = true;
+                        log::warn!("storage overview failed: {error:#}");
+                    }
                 }
                 cx.notify();
             });
-        })
-        .detach();
-    }
-
-    fn clean_resource_cache(&mut self, cx: &mut Context<Self>) {
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            match core.clean_resource_cache().await {
-                Ok(result) => log::info!(
-                    "preferences cleaned {} cache files ({} bytes)",
-                    result.removed_files,
-                    result.removed_bytes
-                ),
-                Err(error) => log::warn!("preferences cache cleanup failed: {error:#}"),
-            }
-            if let Ok(overview) = core.storage_overview().await {
-                let _ = this.update(cx, |this, cx| {
-                    this.storage_overview = Some(overview);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn run_history_cleanup(&mut self, cx: &mut Context<Self>) {
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        cx.spawn(async move |_this, _cx| match core.run_cleanup_now().await {
-            Ok(result) => log::info!(
-                "preferences history cleanup removed {} items",
-                result.removed
-            ),
-            Err(error) => log::warn!("preferences history cleanup failed: {error:#}"),
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 
     /// 打开确认框后按内容类别或来源应用清理普通记录；收藏与置顶由 core 保留。
@@ -1208,13 +1202,14 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(core) = core_host::core(cx).cloned() else {
+        if self.changes.pending() {
             return;
-        };
+        }
         let entity = cx.entity().downgrade();
         let answer = form_dialog(
             DialogSpec::new(title)
                 .ok_text(i18n::t("preferences:overview.clear.confirm"))
+                .danger()
                 .cancel_text(i18n::t("common:actions.cancel")),
             move |_, _| {
                 div()
@@ -1230,31 +1225,18 @@ impl Preferences {
                 if !answer.await.unwrap_or(false) {
                     return;
                 }
-                match core.clear_items_in_scope(scope).await {
-                    Ok(removed) => {
-                        let _ = entity.update_in(cx, |this, window, cx| {
-                            toast::show(
-                                Toast::success(i18n::t_args(
-                                    "preferences:overview.clear.done",
-                                    &[("count", &removed.to_string())],
-                                )),
-                                window,
-                                cx,
-                            );
-                            this.refresh_storage_overview(cx);
-                        });
-                    }
-                    Err(error) => log::warn!("scoped storage cleanup failed: {error:#}"),
-                }
+                let _ = entity.update_in(cx, |this, window, cx| {
+                    this.clear_confirmed(Some(scope), false, false, window, cx)
+                });
             })
             .detach();
     }
 
     /// 清空记录（1.x `confirmClearClipboardItems`）：收藏和置顶默认保留，勾选后连带删除。
     fn clear_history(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(core) = core_host::core(cx).cloned() else {
+        if self.changes.pending() {
             return;
-        };
+        }
         let delete_favorites = Rc::new(Cell::new(false));
         let delete_pinned = Rc::new(Cell::new(false));
         let answer = form_dialog(
@@ -1311,32 +1293,14 @@ impl Preferences {
                 if !answer.await.unwrap_or(false) {
                     return;
                 }
-                let result = core
-                    .clear_items(delete_favorites.get(), delete_pinned.get())
-                    .await;
-                let _ = entity.update_in(cx, |this, window, cx| match result {
-                    Ok(removed) => {
-                        toast::show(
-                            Toast::success(i18n::t_args(
-                                "preferences:overview.clear.done",
-                                &[("count", &removed.to_string())],
-                            )),
-                            window,
-                            cx,
-                        );
-                        this.refresh_storage_overview(cx);
-                    }
-                    Err(error) => {
-                        log::warn!("clearing history failed: {error:#}");
-                        let message = i18n::t_args(
-                            "commands:error",
-                            &[
-                                ("label", &i18n::t("commands:labels.clearClipboardItems")),
-                                ("message", &error.to_string()),
-                            ],
-                        );
-                        toast::show(Toast::error(message), window, cx);
-                    }
+                let _ = entity.update_in(cx, |this, window, cx| {
+                    this.clear_confirmed(
+                        None,
+                        delete_favorites.get(),
+                        delete_pinned.get(),
+                        window,
+                        cx,
+                    )
                 });
             })
             .detach();
@@ -1678,7 +1642,16 @@ impl Preferences {
             }
         };
         let entity = cx.entity().downgrade();
+        let cleanup_action = matches!(
+            id,
+            "history.cleanupStatus"
+                | "localData.cleanCache"
+                | "localData.missingFiles"
+                | "localData.clearHistory"
+        );
+        let label = self.changes.action_label(id, label);
         Button::new(format!("action-{id}"), label)
+            .disabled(cleanup_action && self.changes.pending())
             .when(danger, |button| button.danger_outline())
             .on_click(move |_, window, cx| {
                 let Some(entity) = entity.upgrade() else {
@@ -1687,8 +1660,9 @@ impl Preferences {
                 entity.update(cx, |this, cx| match id {
                     "backup.export" => this.open_export(ExportKind::Backup, window, cx),
                     "backup.importHistory" => this.import_backup(window, cx),
-                    "localData.cleanCache" => this.clean_resource_cache(cx),
-                    "history.cleanupStatus" => this.run_history_cleanup(cx),
+                    "localData.cleanCache" | "localData.missingFiles" | "history.cleanupStatus" => {
+                        this.clean_up(id, window, cx)
+                    }
                     "localData.clearHistory" => this.clear_history(window, cx),
                     "localData.dataDirectory" => this.open_directory(PreferenceDirectory::Data, cx),
                     "localData.logDirectory" => this.open_directory(PreferenceDirectory::Logs, cx),
@@ -1702,14 +1676,18 @@ impl Preferences {
                     "capture.mergeLinesApps" => {
                         this.open_source_apps_for("capture.mergeLinesApps", window, cx)
                     }
-                    "actions.visible" => this.open_action_visibility(window, cx),
+                    "actions.visible" => {
+                        this.card_sample = appearance_preview::CardSample::Actions;
+                        this.open_action_visibility(window, cx);
+                        cx.notify();
+                    }
                     "appearance.groupBar" => this.open_group_bar(window, cx),
                     "control.reopenOnboarding" => {
                         if let Err(error) = super::open_onboarding(cx) {
                             log::warn!("could not reopen onboarding: {error:#}");
                         }
                     }
-                    "about.checkUpdates" => crate::platform::updater::check_now(cx),
+                    "about.checkUpdates" => crate::platform::updater::check_now(window, cx),
                     "about.website" => cx.open_url(text::WEBSITE_URL),
                     "about.github" => cx.open_url(text::REPOSITORY_URL),
                     "diagnostics.reportProblem" => this.report_problem(window, cx),
@@ -1737,6 +1715,10 @@ impl Preferences {
                     && let Ok(tone) = serde_json::from_value(json!(value))
                 {
                     this.preview_copy_sound(tone, cx);
+                }
+                if let Some(sample) = appearance_preview::sample_for_path(path) {
+                    this.card_sample = sample;
+                    cx.notify();
                 }
                 if numeric {
                     this.apply_patch(values::choice_patch(path, value, true), cx);
@@ -1920,8 +1902,10 @@ impl Preferences {
                 let _ = entity.update(cx, |this, cx| {
                     let mut rules = this.settings.clipboard.history.rules.clone();
                     if let Some(index) = index {
-                        if let Some(current) = rules.get_mut(index) {
+                        if let Some(current) = rules.get_mut(index).filter(|item| **item == base) {
                             *current = rule;
+                        } else {
+                            return;
                         }
                     } else {
                         rules.insert(0, rule);
@@ -1990,6 +1974,7 @@ impl Preferences {
                     Switch::new(format!("retention-enabled-{index}"))
                         .small()
                         .checked(enabled)
+                        .disabled(self.changes.pending())
                         .accessibility_label(summary.clone())
                         .on_change({
                             let entity = entity.clone();
@@ -2035,7 +2020,7 @@ impl Preferences {
                     )
                     .small()
                     .ghost()
-                    .disabled(index == 0)
+                    .disabled(self.changes.pending() || index == 0)
                     .on_click(move |_, _, cx| {
                         if let Some(entity) = up.upgrade() {
                             entity.update(cx, |this, cx| {
@@ -2055,7 +2040,7 @@ impl Preferences {
                     )
                     .small()
                     .ghost()
-                    .disabled(index + 1 >= rules.len())
+                    .disabled(self.changes.pending() || index + 1 >= rules.len())
                     .on_click(move |_, _, cx| {
                         if let Some(entity) = down.upgrade() {
                             entity.update(cx, |this, cx| {
@@ -2075,6 +2060,7 @@ impl Preferences {
                     )
                     .small()
                     .ghost()
+                    .disabled(self.changes.pending())
                     .on_click({
                         let entity = entity.clone();
                         move |_, window, cx| {
@@ -2093,6 +2079,7 @@ impl Preferences {
                     )
                     .small()
                     .danger_outline()
+                    .disabled(self.changes.pending())
                     .on_click(move |_, _, cx| {
                         if let Some(entity) = remove.upgrade() {
                             entity.update(cx, |this, cx| {
@@ -2129,6 +2116,7 @@ impl Preferences {
                     Button::new("retention-add", i18n::t("preferences:retentionRules.add"))
                         .small()
                         .with_icon(IconName::Plus)
+                        .disabled(self.changes.pending())
                         .on_click(move |_, window, cx| {
                             if let Some(entity) = add.upgrade() {
                                 entity.update(cx, |this, cx| this.add_retention_rule(window, cx));
@@ -2239,12 +2227,12 @@ impl Preferences {
                 row.child(
                     NumberInput::new(value_state)
                         .width(rems(4.5))
-                        .disabled(self.retention_pending),
+                        .disabled(self.changes.busy()),
                 )
             })
             .child(
                 Select::new(unit_state)
-                    .disabled(self.retention_pending)
+                    .disabled(self.changes.busy())
                     .width(if keep_forever {
                         CONTROL_WIDTH
                     } else {
@@ -2255,530 +2243,6 @@ impl Preferences {
                     )),
             )
             .into_any_element()
-    }
-
-    fn refresh_lan_code(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        let entity = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                match core.refresh_lan_pairing_code().await {
-                    Ok(state) => {
-                        let _ = entity.update(cx, |this, cx| {
-                            this.lan_state = Some(state);
-                            cx.notify();
-                        });
-                    }
-                    Err(error) => log::warn!("refresh LAN pairing code failed: {error:#}"),
-                }
-            })
-            .detach();
-    }
-
-    /// 设备行的配对对话框；附近设备用 id，手动添加时改用地址。
-    fn open_lan_pair_dialog(
-        &self,
-        nearby: Option<LanNearbyView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        let address = TextInput::new(
-            i18n::t("preferences:lanSync.pairModal.addressPlaceholder"),
-            window,
-            cx,
-        );
-        let code = TextInput::new(i18n::t("preferences:lanSync.pairModal.code"), window, cx);
-        let address_content = address.clone();
-        let code_content = code.clone();
-        let nearby_for_content = nearby.clone();
-        let title = nearby.as_ref().map_or_else(
-            || i18n::t("preferences:lanSync.pairModal.manualTitle"),
-            |device| {
-                i18n::t_args(
-                    "preferences:lanSync.pairModal.title",
-                    &[("name", &device.name)],
-                )
-            },
-        );
-        let answer = form_dialog(
-            DialogSpec::new(title)
-                .ok_text(i18n::t("preferences:lanSync.pairModal.ok"))
-                .cancel_text(i18n::t("common:actions.cancel")),
-            move |_, _| {
-                let mut body = div().flex().flex_col().gap(space(2.));
-                if nearby_for_content.is_none() {
-                    body = body.child(Input::new(&address_content));
-                }
-                body.child(Input::new(&code_content)).into_any_element()
-            },
-            window,
-            cx,
-        );
-        let entity = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                if !answer.await.unwrap_or(false) {
-                    return;
-                }
-                let values = cx
-                    .update(|_, cx| (address.value(cx).to_string(), code.value(cx).to_string()))
-                    .unwrap_or_default();
-                let target = nearby.map_or_else(
-                    || PairTarget::Address(values.0.trim().to_owned()),
-                    |device| PairTarget::Device(device.id),
-                );
-                match core.pair_lan_device(target, values.1).await {
-                    Ok(name) => {
-                        let _ = entity.update_in(cx, |_, window, cx| {
-                            toast::show(
-                                Toast::success(i18n::t_args(
-                                    "preferences:lanSync.pairedByOther",
-                                    &[("name", &name)],
-                                )),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    Err(error) => {
-                        let _ = entity.update_in(cx, |_, window, cx| {
-                            toast::show(Toast::error(error.to_string()), window, cx);
-                        });
-                    }
-                }
-            })
-            .detach();
-    }
-
-    fn open_lan_connect_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        let address = TextInput::new(
-            i18n::t("preferences:lanSync.connect.addressPlaceholder"),
-            window,
-            cx,
-        );
-        let content = address.clone();
-        let answer = form_dialog(
-            DialogSpec::new(i18n::t("preferences:lanSync.connect.title"))
-                .ok_text(i18n::t("preferences:lanSync.connect.ok"))
-                .cancel_text(i18n::t("common:actions.cancel")),
-            move |_, _| div().child(Input::new(&content)).into_any_element(),
-            window,
-            cx,
-        );
-        let entity = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                if !answer.await.unwrap_or(false) {
-                    return;
-                }
-                let address = cx
-                    .update(|_, cx| address.value(cx).to_string())
-                    .unwrap_or_default();
-                match core.connect_lan_device(address.trim().to_owned()).await {
-                    Ok(name) => {
-                        let _ = entity.update_in(cx, |_, window, cx| {
-                            toast::show(
-                                Toast::success(i18n::t_args(
-                                    "preferences:lanSync.connect.success",
-                                    &[("name", &name)],
-                                )),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    Err(error) => {
-                        let _ = entity.update_in(cx, |_, window, cx| {
-                            toast::show(Toast::error(error.to_string()), window, cx);
-                        });
-                    }
-                }
-            })
-            .detach();
-    }
-
-    fn remove_lan_device(
-        &self,
-        device: LanDeviceView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        let entity = cx.entity().downgrade();
-        let title = i18n::t_args(
-            "preferences:lanSync.devices.removeConfirmTitle",
-            &[("name", &device.name)],
-        );
-        let answer = form_dialog(
-            DialogSpec::new(title)
-                .ok_text(i18n::t("preferences:lanSync.devices.remove"))
-                .cancel_text(i18n::t("common:actions.cancel")),
-            move |_, _| {
-                div()
-                    .kp_text(TextSize::Sm)
-                    .child(i18n::t("preferences:lanSync.devices.removeConfirmContent"))
-                    .into_any_element()
-            },
-            window,
-            cx,
-        );
-        window
-            .spawn(cx, async move |cx| {
-                if !answer.await.unwrap_or(false) {
-                    return;
-                }
-                match core.remove_lan_device(device.id).await {
-                    Ok(()) => {
-                        let _ = entity.update_in(cx, |_, window, cx| {
-                            toast::show(
-                                Toast::success(i18n::t("preferences:lanSync.devices.removed")),
-                                window,
-                                cx,
-                            );
-                        });
-                    }
-                    Err(error) => {
-                        let _ = entity.update_in(cx, |_, window, cx| {
-                            toast::show(Toast::error(error.to_string()), window, cx);
-                        });
-                    }
-                }
-            })
-            .detach();
-    }
-
-    /// 同步页：上面是同步开关与选项，下面按“本机”“已配对设备”“附近设备”分组，
-    /// 全部用与其他页相同的扁平设置行。
-    fn render_lan_sync(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let entity = cx.entity().downgrade();
-        let tokens = theme::semantic(cx);
-        let lan = &self.settings.sync.lan;
-        let enabled = Switch::new("lan-sync-enabled")
-            .accessibility_label(i18n::t(
-                "preferences:schema.settings.sync.lan.enabled.title",
-            ))
-            .checked(lan.enabled)
-            .on_change({
-                let entity = entity.clone();
-                move |checked, _, cx| {
-                    if let Some(entity) = entity.upgrade() {
-                        entity.update(cx, |this, cx| {
-                            this.update("sync.lan.enabled", json!(checked), cx);
-                        });
-                    }
-                }
-            });
-        let options = vec![
-            setting_row(
-                true,
-                i18n::t("preferences:schema.settings.sync.lan.enabled.title"),
-                i18n::t("preferences:schema.settings.sync.lan.enabled.description"),
-                Some(enabled.into_any_element()),
-                tokens,
-            ),
-            setting_row(
-                false,
-                i18n::t("preferences:schema.settings.sync.lan.deviceName.title"),
-                i18n::t("preferences:schema.settings.sync.lan.deviceName.description"),
-                Some(
-                    Input::new(&self.lan_name)
-                        .width(CONTROL_WIDTH)
-                        .into_any_element(),
-                ),
-                tokens,
-            ),
-            setting_row(
-                false,
-                i18n::t("preferences:schema.settings.sync.lan.text.title"),
-                gpui::SharedString::default(),
-                Some(self.render_lan_switch(
-                    "sync.lan.text",
-                    lan.text,
-                    i18n::t("preferences:schema.settings.sync.lan.text.title"),
-                    cx,
-                )),
-                tokens,
-            ),
-            setting_row(
-                false,
-                i18n::t("preferences:schema.settings.sync.lan.image.title"),
-                gpui::SharedString::default(),
-                Some(self.render_lan_switch(
-                    "sync.lan.image",
-                    lan.image,
-                    i18n::t("preferences:schema.settings.sync.lan.image.title"),
-                    cx,
-                )),
-                tokens,
-            ),
-            setting_row(
-                false,
-                i18n::t("preferences:schema.settings.sync.lan.writeClipboard.title"),
-                i18n::t("preferences:schema.settings.sync.lan.writeClipboard.description"),
-                Some(self.render_lan_switch(
-                    "sync.lan.writeClipboard",
-                    lan.write_clipboard,
-                    i18n::t("preferences:schema.settings.sync.lan.writeClipboard.title"),
-                    cx,
-                )),
-                tokens,
-            ),
-            setting_row(
-                false,
-                i18n::t("preferences:schema.settings.sync.lan.maxImageMb.title"),
-                i18n::t("preferences:schema.settings.sync.lan.maxImageMb.description"),
-                Some(
-                    NumberInput::new(&self.lan_max_image)
-                        .suffix("MB")
-                        .width(CONTROL_WIDTH)
-                        .accessibility_label(i18n::t(
-                            "preferences:schema.settings.sync.lan.maxImageMb.title",
-                        ))
-                        .into_any_element(),
-                ),
-                tokens,
-            ),
-        ];
-        let page = div()
-            .flex()
-            .flex_col()
-            .gap(space(7.))
-            .child(section_block(None, None, options, tokens));
-
-        // 没开、正在启动或启动失败时，下面只有一句状态说明。
-        let status = if !lan.enabled {
-            Some((i18n::t("preferences:lanSync.off"), tokens.text.muted))
-        } else {
-            match self.lan_state.as_ref() {
-                None => Some((i18n::t("preferences:lanSync.starting"), tokens.text.muted)),
-                Some(state) if !state.running => Some((
-                    state
-                        .error
-                        .clone()
-                        .map_or_else(|| i18n::t("preferences:lanSync.starting"), Into::into),
-                    tokens.status.danger.solid,
-                )),
-                Some(_) => None,
-            }
-        };
-        let Some(state) = self.lan_state.as_ref().filter(|_| status.is_none()) else {
-            let (text, color) =
-                status.unwrap_or_else(|| (i18n::t("preferences:lanSync.off"), tokens.text.muted));
-            return page
-                .child(section_block(
-                    Some(i18n::t("preferences:lanSync.devices.title")),
-                    None,
-                    vec![note_row(true, text, color, tokens)],
-                    tokens,
-                ))
-                .into_any_element();
-        };
-
-        let port = state.port.unwrap_or(kwikpaste_core::sync::DEFAULT_PORT);
-        let addresses = if state.addresses.is_empty() {
-            i18n::t("preferences:lanSync.thisDevice.noAddress").to_string()
-        } else {
-            state
-                .addresses
-                .iter()
-                .map(|address| format_socket_address(address, port))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        };
-        let code = state
-            .pairing_code
-            .as_deref()
-            .map_or_else(String::new, ToOwned::to_owned);
-        let code_label = if code.is_empty() {
-            i18n::t("preferences:lanSync.pairingCode.exhausted")
-        } else {
-            i18n::t_args(
-                "preferences:lanSync.pairingCode.hint",
-                &[("count", &state.pairing_attempts_left.to_string())],
-            )
-        };
-        let code_toggle = Button::new(
-            "lan-code-toggle",
-            if self.lan_code_hidden || code.is_empty() {
-                "••••••".to_owned()
-            } else {
-                code.clone()
-            },
-        )
-        .tooltip(if self.lan_code_hidden {
-            i18n::t("preferences:lanSync.pairingCode.show")
-        } else {
-            i18n::t("preferences:lanSync.pairingCode.hide")
-        })
-        .disabled(code.is_empty())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.lan_code_hidden = !this.lan_code_hidden;
-            cx.notify();
-        }));
-        let code_refresh = Button::new(
-            "lan-code-refresh",
-            i18n::t("preferences:lanSync.pairingCode.refresh"),
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.refresh_lan_code(window, cx);
-        }));
-        let this_device = vec![
-            setting_row(
-                true,
-                state.device_name.clone().into(),
-                addresses.into(),
-                None,
-                tokens,
-            ),
-            setting_row(
-                false,
-                i18n::t("preferences:lanSync.pairingCode.title"),
-                code_label,
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space(2.))
-                        .child(code_toggle)
-                        .child(code_refresh)
-                        .into_any_element(),
-                ),
-                tokens,
-            ),
-        ];
-
-        let mut paired = Vec::new();
-        for device in state.devices.iter().cloned() {
-            let entity = entity.clone();
-            let address = device.address.as_deref().map_or_else(
-                || i18n::t("preferences:lanSync.devices.offline").to_string(),
-                ToOwned::to_owned,
-            );
-            let presence = if device.online {
-                i18n::t("preferences:lanSync.devices.online")
-            } else {
-                i18n::t("preferences:lanSync.devices.offline")
-            };
-            let name = device.name.clone();
-            let remove = Button::new(
-                format!("lan-remove-{}", device.id),
-                i18n::t("preferences:lanSync.devices.remove"),
-            )
-            .on_click(move |_, window, cx| {
-                if let Some(entity) = entity.upgrade() {
-                    entity.update(cx, |this, cx| {
-                        this.remove_lan_device(device.clone(), window, cx);
-                    });
-                }
-            });
-            paired.push(setting_row(
-                paired.is_empty(),
-                name.into(),
-                format!("{address} · {presence}").into(),
-                Some(remove.into_any_element()),
-                tokens,
-            ));
-        }
-        if paired.is_empty() {
-            paired.push(note_row(
-                true,
-                i18n::t("preferences:lanSync.devices.empty"),
-                tokens.text.muted,
-                tokens,
-            ));
-        }
-
-        let mut nearby = Vec::new();
-        for device in state.nearby.iter().cloned() {
-            let entity = entity.clone();
-            let label = if device.compatible {
-                i18n::t("preferences:lanSync.nearby.pair")
-            } else {
-                i18n::t("preferences:lanSync.nearby.incompatible")
-            };
-            let description = format!("{} · {}", device.address, platform_label(device.platform));
-            let name = device.name.clone();
-            let pair = Button::new(format!("lan-pair-{}", device.id), label)
-                .primary()
-                .disabled(!device.compatible)
-                .on_click(move |_, window, cx| {
-                    if let Some(entity) = entity.upgrade() {
-                        entity.update(cx, |this, cx| {
-                            this.open_lan_pair_dialog(Some(device.clone()), window, cx);
-                        });
-                    }
-                });
-            nearby.push(setting_row(
-                nearby.is_empty(),
-                name.into(),
-                description.into(),
-                Some(pair.into_any_element()),
-                tokens,
-            ));
-        }
-        if nearby.is_empty() {
-            nearby.push(note_row(
-                true,
-                i18n::t("preferences:lanSync.nearby.empty"),
-                tokens.text.muted,
-                tokens,
-            ));
-        }
-
-        let connect = Button::new("lan-connect", i18n::t("preferences:lanSync.connect.manual"))
-            .small()
-            .ghost()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_lan_connect_dialog(window, cx);
-            }));
-        let manual_pair = Button::new(
-            "lan-manual-pair",
-            i18n::t("preferences:lanSync.nearby.manual"),
-        )
-        .small()
-        .ghost()
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.open_lan_pair_dialog(None, window, cx);
-        }));
-
-        let page = page
-            .child(section_block(
-                Some(i18n::t("preferences:lanSync.thisDevice.title")),
-                None,
-                this_device,
-                tokens,
-            ))
-            .child(section_block(
-                Some(i18n::t("preferences:lanSync.devices.title")),
-                Some(connect.into_any_element()),
-                paired,
-                tokens,
-            ))
-            .child(section_block(
-                Some(i18n::t("preferences:lanSync.nearby.title")),
-                Some(manual_pair.into_any_element()),
-                nearby,
-                tokens,
-            ));
-        #[cfg(target_os = "windows")]
-        let page = page.child(
-            div()
-                .px(space(1.))
-                .kp_text(TextSize::Xs)
-                .text_color(tokens.text.muted)
-                .child(i18n::t("preferences:lanSync.firewallHint")),
-        );
-        page.into_any_element()
     }
 
     fn render_lan_switch(
@@ -3103,269 +2567,6 @@ impl Preferences {
             .detach();
     }
 
-    /// 侧栏宽度过渡的进度（0–1，已缓动）；没有过渡时为 `None`。
-    fn sidebar_progress(&mut self, window: &mut Window) -> Option<f32> {
-        let start = self.sidebar_transition?;
-        let linear = start.elapsed().as_secs_f32() / SIDEBAR_TRANSITION.as_secs_f32();
-        if linear >= 1. {
-            self.sidebar_transition = None;
-            return None;
-        }
-
-        window.request_animation_frame();
-        // 缓出（三次）：开头快、收尾慢。
-        Some(1. - (1. - linear).powi(3))
-    }
-
-    fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let portable = core_host::core(cx).is_some_and(|core| core.paths().is_portable());
-        let tabs = schema::tabs(portable);
-        let tokens = theme::semantic(cx);
-        let component_tokens = theme::components(cx).preferences;
-        let collapsed = self.sidebar_collapsed;
-        let progress = self.sidebar_progress(window);
-        let (from, to) = if collapsed {
-            (SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH)
-        } else {
-            (SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH)
-        };
-        let width = progress.map_or(to, |progress| from + (to - from) * progress);
-        // 过渡中文字仍在：收起时前半程淡出，展开时后半程淡入；侧栏裁掉放不下的部分。
-        let show_labels = !collapsed || progress.is_some();
-        let label_opacity = progress.map_or(1., |progress| {
-            if collapsed {
-                (1. - progress * 2.).max(0.)
-            } else {
-                (progress * 2. - 1.).max(0.)
-            }
-        });
-        // 二级项的缩进跟着侧栏宽度一起过渡，收起后和一级图标对齐。
-        let nested_indent = NESTED_NAV_INDENT
-            * match (collapsed, progress) {
-                (true, Some(progress)) => 1. - progress,
-                (true, None) => 0.,
-                (false, Some(progress)) => progress,
-                (false, None) => 1.,
-            };
-        let nav_item = |key: gpui::ElementId,
-                        title: gpui::SharedString,
-                        icon: PrefIcon,
-                        selected: bool,
-                        nested: bool| {
-            div()
-                .id(key)
-                .role(Role::Tab)
-                .aria_label(title.clone())
-                .flex()
-                .items_center()
-                .gap(space(2.))
-                .w_full()
-                .h(rems(2.25))
-                .px(space(2.5))
-                .when(nested, |item| item.pl(space(2.5 + nested_indent)))
-                .rounded(theme::radius::MD)
-                .kp_text(TextSize::Sm)
-                // 选中项是中性灰底（同剪贴板面板的当前项），悬停浅一档。
-                .when(selected, |item| {
-                    item.bg(component_tokens.nav_selected)
-                        .text_color(tokens.text.primary)
-                })
-                .when(!selected, |item| {
-                    item.text_color(tokens.text.secondary)
-                        .hover(|style| style.bg(component_tokens.nav_hover))
-                })
-                .cursor_pointer()
-                .child(icon.view(
-                    rems(1.),
-                    if selected {
-                        tokens.text.primary
-                    } else {
-                        tokens.text.secondary
-                    },
-                ))
-                // 收起时只留图标，名称放进提示。
-                .when(collapsed && progress.is_none(), |item| {
-                    item.kp_tooltip(title.clone())
-                })
-                .when(show_labels, |item| {
-                    item.child(
-                        div()
-                            .whitespace_nowrap()
-                            .opacity(label_opacity)
-                            .child(title),
-                    )
-                })
-        };
-        let open_extension = self.open_extension(cx).map(|status| status.id);
-        let mut nav = div().flex().flex_col().gap(space(0.5));
-        let mut group = None;
-        for tab in tabs {
-            if group != Some(tab.group) && group.is_some() {
-                nav = nav.child(div().h(px(1.)).my(space(1.)).bg(tokens.border.divider));
-            }
-            group = Some(tab.group);
-            let id = tab.id;
-            let extensions = id == TabId::Extensions;
-            let pages = if extensions {
-                extensions::installed_pages(cx)
-            } else {
-                Vec::new()
-            };
-            let submenu_open = self.extension_nav_open && !pages.is_empty();
-            // 二级菜单收起时，打开的扩展页由「扩展」本身显示选中。
-            let selected = id == self.tab && !(open_extension.is_some() && submenu_open);
-            let mut item = nav_item(
-                id.key().into(),
-                text::tab_title_of(tab),
-                tab.icon,
-                selected,
-                false,
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.navigate_to(id, None, window, cx);
-            }));
-            if !pages.is_empty() && show_labels {
-                let label = i18n::t(if submenu_open {
-                    "preferences:sidebar.collapseExtensions"
-                } else {
-                    "preferences:sidebar.expandExtensions"
-                });
-                item = item.child(
-                    div()
-                        .id("preferences-extensions-submenu")
-                        .role(Role::Button)
-                        .aria_label(label)
-                        .aria_expanded(submenu_open)
-                        .ml_auto()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(rems(1.5))
-                        .rounded(theme::radius::SM)
-                        .opacity(label_opacity)
-                        .text_color(tokens.text.muted)
-                        .hover(|style| {
-                            style
-                                .bg(tokens.fill.default)
-                                .text_color(tokens.text.primary)
-                        })
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .size(rems(0.875))
-                                .when(!submenu_open, |icon| {
-                                    icon.rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))
-                                }),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.extension_nav_open = !this.extension_nav_open;
-                            cx.notify();
-                        })),
-                );
-            }
-            nav = nav.child(item);
-            if !submenu_open {
-                continue;
-            }
-            // 已安装的扩展各占一个二级项，点开是它自己的设置页。
-            for extension in pages {
-                let selected = open_extension.as_deref() == Some(extension.as_str());
-                nav = nav.child(
-                    nav_item(
-                        gpui::SharedString::from(format!("extension-page-{extension}")).into(),
-                        extensions::name(&extension),
-                        extensions::icon(&extension),
-                        selected,
-                        true,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_extension_page(extension.clone(), window, cx);
-                    })),
-                );
-            }
-        }
-        let (toggle_icon, toggle_label) = if collapsed {
-            (
-                PrefIcon::PanelLeftOpen,
-                i18n::t("preferences:sidebar.expand"),
-            )
-        } else {
-            (
-                PrefIcon::PanelLeftClose,
-                i18n::t("preferences:sidebar.collapse"),
-            )
-        };
-        let toggle = kwikpaste_ui::icon_button(
-            cx,
-            "preferences-sidebar-toggle",
-            kwikpaste_ui::Glyph::Path(toggle_icon.path()),
-            toggle_label,
-            None,
-            kwikpaste_ui::IconButtonLook::Text,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.sidebar_collapsed = !this.sidebar_collapsed;
-            this.apply_patch(
-                serde_json::json!({
-                    "appearance": { "preferencesSidebarCollapsed": this.sidebar_collapsed }
-                }),
-                cx,
-            );
-            this.sidebar_transition = (!cx.reduce_motion()).then(Instant::now);
-            cx.notify();
-        }));
-        let brand = div()
-            .window_control_area(WindowControlArea::Drag)
-            .flex()
-            .items_center()
-            .gap(space(2.))
-            .px(space(1.))
-            .child(img(ImageSource::Image(logo())).size(rems(2.5)).flex_none())
-            .when(show_labels, |brand| {
-                brand.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .whitespace_nowrap()
-                        .opacity(label_opacity)
-                        .child(div().kp_text(TextSize::Base).child("KwikPaste"))
-                        .child(
-                            div()
-                                .kp_text(TextSize::Xs)
-                                .text_color(tokens.text.secondary)
-                                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                        ),
-                )
-            });
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .justify_between()
-            .h_full()
-            .w(rems(width))
-            .overflow_hidden()
-            .p(space(3.))
-            .border_r_1()
-            .border_color(tokens.border.divider)
-            .bg(crate::platform::material::chrome_surface(cx))
-            .child(
-                div()
-                    .id("preferences-sidebar-nav")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .gap(space(3.))
-                    .child(brand)
-                    .child(nav),
-            )
-            .child(div().flex().pt(space(2.)).child(toggle))
-    }
-
     /// 跳转先退出搜索，展开目标所在的更多选项，等目标完成布局后滚动到真实设置行。
     fn navigate_to(
         &mut self,
@@ -3375,36 +2576,68 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) {
         let opening = self.tab != tab;
+        if self.tab == TabId::Data {
+            self.changes.data_offset = self.scroll.offset();
+        }
         if opening && self.tab == TabId::Sync {
+            self.lan_ui.clear();
             self.abandon_remote_code(cx);
         }
+        self.commit_focused_input(window, cx);
         self.tab = tab;
+        self.narrow_sidebar_open = false;
+        self.reveal_sidebar_tab = true;
         self.extension_page = None;
         self.shortcut_detail = None;
         self.shortcut_conflict = None;
         self.stop_recording(cx);
-        self.search.set_value("", window, cx);
+        self.clear_settings_search(window, cx);
+        self.settings_detail = None;
+        self.highlighted = None;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         if let Some(id) = setting_id {
             let portable = core_host::core(cx).is_some_and(|core| core.paths().is_portable());
-            if schema::tabs(portable)
+            if let Some((index, section, setting)) = schema::tabs(portable)
                 .iter()
-                .filter(|page| page.id == tab)
-                .flat_map(|page| &page.sections)
-                .flat_map(|section| &section.settings)
-                .any(|setting| setting.id == id && setting.is_advanced(&self.settings))
+                .find(|page| page.id == tab)
+                .and_then(|page| {
+                    page.sections
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, section)| {
+                            section
+                                .settings
+                                .iter()
+                                .find(|setting| setting.id == id)
+                                .map(|setting| (index, section, setting))
+                        })
+                })
             {
-                self.advanced_expanded.insert(tab);
+                match tab {
+                    TabId::Appearance => self.appearance_section = index,
+                    TabId::Shortcuts => self.shortcut_section = index,
+                    _ => {}
+                }
+                if setting.advanced {
+                    self.advanced_expanded.insert(section.id);
+                }
+                if !matches!(
+                    setting.control,
+                    Control::LanSync
+                        | Control::PanelShortcuts
+                        | Control::ShortcutEntry
+                        | Control::AutoGroupRules
+                        | Control::CustomRules
+                        | Control::CaptureOrder
+                        | Control::RetentionRules
+                ) && id != "ocr.status"
+                {
+                    self.reveal_target(id, window, cx);
+                }
             }
             if id == "ocr.status" {
                 self.extension_page = Some("ocr".to_owned());
-            }
-            if let Some(anchor) = self.setting_anchors.get(id).cloned() {
-                // 页面和折叠内容需先完成布局，不能使用上一页或搜索结果的锚点位置。
-                window.on_next_frame(move |window, cx| {
-                    anchor.scroll_to(window, cx);
-                    window.on_next_frame(|window, _| window.refresh());
-                });
+                self.detail_scroll.set_offset(gpui::point(px(0.), px(0.)));
             }
         }
         if tab == TabId::Data {
@@ -3422,12 +2655,19 @@ impl Preferences {
 
     /// 打开侧栏二级菜单里一个扩展自己的页面。
     fn open_extension_page(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate_to(TabId::Extensions, None, window, cx);
+        if self.tab != TabId::Extensions || !self.search_query.is_empty() {
+            self.navigate_to(TabId::Extensions, None, window, cx);
+        }
+        self.detail_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.extension_page = Some(id);
+        self.extension_nav_open = true;
+        self.reveal_sidebar_tab = true;
+        self.narrow_sidebar_open = false;
+        cx.notify();
     }
 
-    /// 父开关关闭的子项仍收起；搜索不受页面或更多选项折叠的限制。
-    fn setting_visible(&self, setting: &Setting, cx: &App) -> bool {
+    /// 未安装的扩展不在设置页和搜索结果中占位。
+    fn setting_available(&self, setting: &Setting, cx: &App) -> bool {
         if setting.id == "ocr.status"
             && (!extensions::ocr_installed(cx) || !self.image_text_row_visible())
         {
@@ -3436,14 +2676,13 @@ impl Preferences {
         if setting.id.starts_with("shortcuts.screenshot") && !extensions::screenshot_enabled(cx) {
             return false;
         }
-        search_setting_matches(setting, &self.settings, &self.search.value(cx))
+        true
     }
 
     fn render_setting(
         &self,
         setting: &Setting,
         first: bool,
-        hide_title: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -3481,8 +2720,11 @@ impl Preferences {
                         ))
                 });
             return row_frame(first, tokens)
+                .flex_wrap()
+                .gap_y(space(2.))
                 .child(
                     row_label(title, description.into(), tokens)
+                        .flex_basis(rems(15.))
                         .when_some(warning, |label, warning| label.child(warning)),
                 )
                 .child(
@@ -3496,6 +2738,9 @@ impl Preferences {
                 .into_any_element();
         }
         let mut description = text::setting_description(setting);
+        if setting.id == "history.cleanupStatus" {
+            description = self.cleanup_description(description, cx);
+        }
         if matches!(
             setting.control,
             Control::Permission(PermissionKind::RunAsAdministrator)
@@ -3526,6 +2771,8 @@ impl Preferences {
         let settings_json = values::to_json(&self.settings);
         let value = path.and_then(|path| values::get(&settings_json, path).cloned());
         let choice = path.and_then(|path| values::get_choice(&settings_json, path));
+        let disabled = setting.is_disabled(&self.settings)
+            || (self.changes.busy() && path.is_some_and(|p| p.starts_with("clipboard.history.")));
         let control = match setting.control {
             Control::Switch => {
                 let configured = value
@@ -3556,10 +2803,21 @@ impl Preferences {
                 title.clone(),
                 text::options(setting),
                 choice.as_deref(),
-                setting.is_disabled(&self.settings),
+                disabled,
                 self.choice_handler(path, matches!(options, schema::Options::Numbers(_)), cx),
                 cx,
             ),
+            Control::Tiles(kind) if kind != schema::TilesKind::WindowPosition => {
+                choices::segmented(
+                    setting.id,
+                    title.clone(),
+                    text::options(setting),
+                    choice.as_deref(),
+                    disabled,
+                    self.choice_handler(path, false, cx),
+                    cx,
+                )
+            }
             Control::Tiles(kind) => choices::tiles(
                 kind,
                 setting.id,
@@ -3575,7 +2833,7 @@ impl Preferences {
                             select.placeholder(startup_group_label("missingGroup"))
                         })
                         .width(CONTROL_WIDTH)
-                        .disabled(setting.is_disabled(&self.settings))
+                        .disabled(disabled)
                         .accessibility_label(title.clone())
                         .into_any_element()
                 } else {
@@ -3586,16 +2844,18 @@ impl Preferences {
                 if let Some(state) = self.sliders.get(setting.id) {
                     div()
                         .flex()
+                        .max_w_full()
                         .items_center()
                         .gap(space(3.))
                         .child(
                             Slider::new(state)
                                 .width(CONTROL_WIDTH)
-                                .disabled(setting.is_disabled(&self.settings))
+                                .disabled(disabled)
                                 .accessibility_label(title.clone()),
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .w(rems(3.))
                                 .text_right()
                                 .child(format!("{}%", state.value(cx))),
@@ -3612,7 +2872,7 @@ impl Preferences {
                         .when_some(suffix, |input, suffix| {
                             input.suffix(text::number_suffix(suffix))
                         })
-                        .disabled(setting.is_disabled(&self.settings))
+                        .disabled(disabled)
                         .accessibility_label(title.clone())
                         .into_any_element()
                 } else {
@@ -3680,333 +2940,95 @@ impl Preferences {
             Control::Action { danger } => self.render_action(setting.id, danger, cx),
             _ => self.render_action(setting.id, false, cx),
         };
+        if self.settings_detail == Some(setting.id) {
+            return control;
+        }
         let tokens = theme::semantic(cx);
-        let full_width = setting.control.full_width();
+        let full_width = match setting.control {
+            Control::Tiles(schema::TilesKind::WindowPosition) => true,
+            Control::Tiles(_)
+            | Control::Segmented(_)
+            | Control::Slider { .. }
+            | Control::Retention => self.compact_page(window),
+            _ => setting.control.full_width(),
+        };
+        // 字号放大时窄列容不下固定宽度输入框，标签至少保留 10 rem，再让输入框换行。
+        let can_wrap = !full_width
+            && matches!(
+                setting.control,
+                Control::Number { .. }
+                    | Control::Select(_)
+                    | Control::GroupSelect
+                    | Control::ShortcutRecorder
+            );
+        let label = row_label(title, description, tokens)
+            .when(full_width, |label| label.w_full())
+            .when(can_wrap, |label| label.flex_basis(rems(10.)));
+        let label = if let Some(path) = path.filter(|_| switch_label_enabled(setting) && !disabled)
+        {
+            let current = values::get_bool(&settings_json, path);
+            label
+                .id(SharedString::from(format!("setting-label-{}", setting.id)))
+                .cursor_pointer()
+                .hover(|style| style.text_color(tokens.accent.text))
+                .on_click(cx.listener(move |this, _, _, cx| this.update(path, json!(!current), cx)))
+                .into_any_element()
+        } else {
+            label.into_any_element()
+        };
         let row = row_frame(first, tokens)
+            .when(can_wrap, |row| row.flex_wrap().gap_y(space(2.)))
             .when(full_width, |row| {
                 row.flex_col().items_start().gap(space(3.))
             })
-            .when(setting.parent.is_some(), |row| row.pl(space(5.)))
-            .child(
-                row_label(
-                    if hide_title {
-                        Default::default()
-                    } else {
-                        title
-                    },
-                    description,
-                    tokens,
-                )
-                .when(full_width, |label| label.w_full()),
+            .when(
+                setting.parent.is_some() && setting.id != "appearance.headerRow",
+                |row| {
+                    row.when(!Self::narrow_window(window), |row| row.ml(space(5.)))
+                        .min_h(space(12.))
+                        .py(space(2.))
+                },
             )
+            .child(label)
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .justify_end()
+                    .max_w_full()
                     .when(full_width, |wrapper| wrapper.w_full().justify_start())
                     .child(control),
             )
             .into_any_element();
         row_with_shortcut_feedback(row, setting, &self.settings, self.recording, cx)
     }
+}
 
-    fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let portable = core_host::core(cx).is_some_and(|core| core.paths().is_portable());
-        let tabs = schema::tabs(portable);
-        let query = self.search.value(cx);
-        let searching = !query.trim().is_empty();
-        let tokens = theme::semantic(cx);
-        let mut blocks: Vec<gpui::AnyElement> = Vec::new();
-        let detail = self
-            .shortcut_detail
-            .filter(|_| self.tab == TabId::Shortcuts && !searching);
-        if let Some(id) = detail {
-            blocks.push(self.render_shortcut_detail(id, cx));
-        }
-        let extension = self.open_extension(cx).filter(|_| !searching);
-        if let Some(status) = &extension {
-            blocks.extend(self.render_extension_page(status, cx));
-        }
-        for tab in tabs
-            .iter()
-            .filter(|_| detail.is_none() && extension.is_none())
-            .filter(|tab| page_in_scope(tab.id, self.tab, &query))
-        {
-            // 默认区只剩一个分组时，标题和页面标题重复，不显示。
-            let default_sections = tab
-                .sections
-                .iter()
-                .filter(|section| {
-                    section
-                        .settings
-                        .iter()
-                        .any(|setting| !setting.is_advanced(&self.settings))
-                })
-                .count();
-            let expanded = self.advanced_expanded.contains(&tab.id);
-            let has_advanced = tab
-                .sections
-                .iter()
-                .flat_map(|section| &section.settings)
-                .any(|setting| setting.is_advanced(&self.settings));
-            for advanced in [false, true] {
-                if advanced && (searching || !has_advanced) {
-                    break;
-                }
-                if advanced {
-                    blocks.push(
-                        div()
-                            .id("preferences-more-options")
-                            .role(Role::Button)
-                            .aria_label(i18n::t("preferences:controls.moreOptions"))
-                            .aria_expanded(expanded)
-                            .tab_index(0)
-                            .flex()
-                            .items_center()
-                            .gap(space(2.))
-                            .px(space(1.))
-                            .py(space(2.))
-                            .kp_text(TextSize::Sm)
-                            .rounded(theme::radius::MD)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(tokens.fill.subtle))
-                            .focus_visible(|style| style.bg(tokens.fill.subtle))
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(rems(1.))
-                                    .when(expanded, |icon| {
-                                        icon.rotate(gpui::radians(std::f32::consts::PI))
-                                    }),
-                            )
-                            .child(i18n::t("preferences:controls.moreOptions"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.advanced_expanded.remove(&this.tab) {
-                                    this.advanced_expanded.insert(this.tab);
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    );
-                    if !expanded {
-                        break;
-                    }
-                }
-                for section in &tab.sections {
-                    let visible: Vec<&Setting> = section
-                        .settings
-                        .iter()
-                        .filter(|setting| self.setting_visible(setting, cx))
-                        .filter(|setting| {
-                            searching || setting.is_advanced(&self.settings) == advanced
-                        })
-                        .collect();
-                    if visible.is_empty() {
-                        continue;
-                    }
-                    if !searching {
-                        if visible
-                            .iter()
-                            .any(|setting| matches!(setting.control, Control::StorageOverview))
-                        {
-                            blocks.push(
-                                div()
-                                    .id("preferences-overview-anchor")
-                                    .anchor_scroll(
-                                        self.setting_anchors.get("overview.dashboard").cloned(),
-                                    )
-                                    .child(self.render_storage_overview(window, cx))
-                                    .into_any_element(),
-                            );
-                            continue;
-                        }
-                        if visible
-                            .iter()
-                            .any(|setting| matches!(setting.control, Control::LanSync))
-                        {
-                            blocks.push(
-                                div()
-                                    .id("preferences-sync-anchor")
-                                    .anchor_scroll(
-                                        self.setting_anchors.get("sync.lan.devices").cloned(),
-                                    )
-                                    .child(self.render_sync_page(cx))
-                                    .into_any_element(),
-                            );
-                            continue;
-                        }
-                        if visible
-                            .iter()
-                            .any(|setting| matches!(setting.control, Control::PanelShortcuts))
-                        {
-                            blocks.push(
-                                div()
-                                    .id("preferences-panel-shortcuts-anchor")
-                                    .anchor_scroll(
-                                        self.setting_anchors.get("shortcuts.panel").cloned(),
-                                    )
-                                    .child(section_block(
-                                        Some(text::section_title(section)),
-                                        self.render_panel_reset_all(cx),
-                                        vec![self.render_panel_shortcuts(cx)],
-                                        tokens,
-                                    ))
-                                    .into_any_element(),
-                            );
-                            continue;
-                        }
-                        if tab.id == TabId::Extensions {
-                            if section.id == "extensions" {
-                                blocks.push(
-                                    div()
-                                        .id("preferences-extensions-anchor")
-                                        .anchor_scroll(
-                                            self.setting_anchors.get("extensions.manager").cloned(),
-                                        )
-                                        .child(self.render_extensions(cx))
-                                        .into_any_element(),
-                                );
-                            }
-                            continue;
-                        }
-                    }
-                    let title = if searching {
-                        Some(i18n::t_args(
-                            "preferences:search.group",
-                            &[
-                                ("tab", &text::tab_title(tab.id)),
-                                ("section", &text::section_title(section)),
-                            ],
-                        ))
-                    } else {
-                        let show_titles = if advanced {
-                            tab.sections.len() > 1
-                        } else {
-                            default_sections > 1
-                        };
-                        show_titles.then(|| text::section_title(section))
-                    };
-                    // 分组只有一行、行标题又和分组标题一样时，行里不再重复标题，只留说明。
-                    let hide_row_title = !searching
-                        && visible.len() == 1
-                        && title.as_ref() == Some(&text::setting_title(visible[0]));
-                    let mut rows = Vec::with_capacity(visible.len());
-                    for (index, setting) in visible.into_iter().enumerate() {
-                        let row = if searching && search_navigation_only(setting.control) {
-                            let id = setting.id;
-                            let tab_id = tab.id;
-                            setting_row(
-                                index == 0,
-                                text::setting_title(setting),
-                                text::setting_description(setting),
-                                Some(
-                                    Button::new(
-                                        format!("search-open-{id}"),
-                                        i18n::t_args(
-                                            "preferences:search.openTab",
-                                            &[("tab", &text::tab_title(tab_id))],
-                                        ),
-                                    )
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.navigate_to(tab_id, Some(id), window, cx);
-                                    }))
-                                    .into_any_element(),
-                                ),
-                                tokens,
-                            )
-                        } else {
-                            self.render_setting(setting, index == 0, hide_row_title, window, cx)
-                        };
-                        rows.push(
-                            div()
-                                .id(format!("preferences-row-{}", setting.id))
-                                .anchor_scroll(self.setting_anchors.get(setting.id).cloned())
-                                .child(row)
-                                .into_any_element(),
-                        );
-                    }
-                    blocks.push(section_block(title, None, rows, tokens));
-                }
-            }
-        }
-        if blocks.is_empty() {
-            blocks.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(space(3.))
-                    .pt(space(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .size(rems(3.))
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .bg(tokens.fill.subtle)
-                            .child(PrefIcon::Search.view(rems(1.5), tokens.text.muted)),
-                    )
-                    .child(
-                        div()
-                            .kp_text(TextSize::Sm)
-                            .text_color(tokens.text.muted)
-                            .child(i18n::t("preferences:search.empty")),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let content = ScrollArea::new("preferences-scroll", &self.scroll)
-            .flex()
-            .flex_col()
-            .px(space(7.))
-            .py(space(6.))
-            .gap(space(7.))
-            .children(blocks);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .bg(crate::platform::material::shell_surface(
-                cx,
-                tokens.surface.panel,
-            ))
-            .child(kwikpaste_ui::TitleBar::new())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .h(rems(if kwikpaste_ui::DRAWS_TITLE_BAR {
-                        3.
-                    } else {
-                        4.
-                    }))
-                    .px(space(7.))
-                    .border_b_1()
-                    .border_color(tokens.border.divider)
-                    .child(
-                        div()
-                            .kp_text(TextSize::Lg)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(if searching {
-                                i18n::t("preferences:search.title")
-                            } else if let Some(status) = &extension {
-                                extensions::name(&status.id)
-                            } else {
-                                text::tab_title(self.tab)
-                            }),
-                    )
-                    .child(Input::search(&self.search).small().width(rems(16.))),
-            )
-            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
-    }
+/// 点击说明区也可切换单一低风险偏好。系统权限、隐私、同步与删除保护始终由控件明确操作。
+fn switch_label_enabled(setting: &Setting) -> bool {
+    matches!(setting.control, Control::Switch)
+        && matches!(
+            setting.id,
+            "appearance.headerRow"
+                | "paste.quickSnippets"
+                | "paste.quickSnippetColors"
+                | "window.scrollToTopOnOpen"
+                | "search.defaultFocus"
+                | "search.clearOnHide"
+                | "preview.hover"
+                | "preview.space"
+                | "appearance.showOriginalPreview"
+                | "copy.hideWindow"
+                | "paste.plainDefault"
+                | "paste.fileMode"
+                | "copy.plainDefault"
+                | "copy.sound"
+                | "organizing.hideFavoritesInAll"
+                | "organizing.autoFavorite"
+                | "copy.updateOnReuse"
+                | "shortcuts.pauseInFullscreen"
+        )
 }
 
 /// 导出弹框的两种产物：可完整恢复的 `.kwikpastebak` 备份包，或给人看的 Excel / Markdown。
@@ -4158,14 +3180,15 @@ impl ExportDialog {
                     ),
                 ]
                 .map(|(range, id, key)| {
-                    segment(id, i18n::t(key), self.backup_range == range, cx).on_click(cx.listener(
-                        move |dialog, _, _, cx| {
+                    let label = i18n::t(key);
+                    segment(id, label.clone(), self.backup_range == range, cx)
+                        .child(label)
+                        .on_click(cx.listener(move |dialog, _, _, cx| {
                             if dialog.backup_range != range {
                                 dialog.backup_range = range;
                                 cx.notify();
                             }
-                        },
-                    ))
+                        }))
                 }),
             );
         let groups = (self.backup_range == BackupRange::Groups).then(|| {
@@ -4235,14 +3258,14 @@ impl Render for ExportDialog {
                         i18n::t("preferences:backup.export.kindReadable"),
                     ),
                 };
-                segment(id, label, self.kind == kind, cx).on_click(cx.listener(
-                    move |dialog, _, _, cx| {
+                segment(id, label.clone(), self.kind == kind, cx)
+                    .child(label)
+                    .on_click(cx.listener(move |dialog, _, _, cx| {
                         if dialog.kind != kind {
                             dialog.kind = kind;
                             cx.notify();
                         }
-                    },
-                ))
+                    }))
             }));
         let hint = match (self.kind, self.backup_range) {
             (ExportKind::Backup, BackupRange::All) => {
@@ -4685,10 +3708,11 @@ impl Render for ReadableExportDialog {
                     } else {
                         "readable-groups-all"
                     },
-                    label,
+                    label.clone(),
                     selecting_groups == selected_mode,
                     cx,
                 )
+                .child(label)
                 .on_click(cx.listener(move |dialog, _, _, cx| {
                     if dialog.group_ids.is_some() != selected_mode {
                         dialog.group_ids = selected_mode.then(Vec::new);
@@ -4851,14 +3875,23 @@ fn segment(
     div()
         .id(id)
         .role(Role::Tab)
+        .aria_label(label)
         .aria_selected(selected)
         .flex()
         .items_center()
-        .h(rems(1.5))
-        .px(space(3.))
+        .h(space(6.5))
+        .gap(space(1.5))
+        .px(px_rems(11.))
         .rounded(theme::radius::SM)
+        .border_1()
+        .border_color(tokens.accent.solid.opacity(0.))
         .kp_text(TextSize::Sm)
         .cursor_pointer()
+        .focus_visible(|style| {
+            style
+                .border_color(tokens.accent.solid)
+                .text_color(tokens.accent.text)
+        })
         .map(|segment| {
             if selected {
                 segment
@@ -4868,10 +3901,10 @@ fn segment(
             } else {
                 segment
                     .text_color(tokens.text.secondary)
+                    .focus(|style| style.border_color(tokens.accent.solid))
                     .hover(|style| style.text_color(tokens.text.primary))
             }
         })
-        .child(label)
 }
 
 /// 每个应用一行（同一应用的多个安装版本已在 core 合并）。设置里存的 id 原样保留，可能是旧版本的
@@ -5795,18 +4828,6 @@ pub(super) fn empty_tile(text: gpui::SharedString, tokens: &SemanticTokens) -> g
         .into_any_element()
 }
 
-/// 设置分组的卡片：很淡的填充底、细边框、小圆角，行与行之间的分隔线留在卡片内。
-fn section_card(tokens: &SemanticTokens) -> gpui::Div {
-    div()
-        .flex()
-        .flex_col()
-        .px(space(3.))
-        .rounded(theme::radius::LG)
-        .bg(tokens.fill.faint)
-        .border_1()
-        .border_color(tokens.border.subtle)
-}
-
 /// 设置行右侧下拉框、数字框、文本框的统一宽度，右边缘和左边缘都对齐。
 const CONTROL_WIDTH: Rems = Rems(12.);
 
@@ -5817,8 +4838,7 @@ pub(super) fn row_frame(first: bool, tokens: &SemanticTokens) -> gpui::Div {
         .items_center()
         .justify_between()
         .gap(space(4.))
-        .px(space(1.))
-        .py(space(2.5))
+        .py(space(3.))
         .min_h(rems(3.5))
         .when(!first, |row| {
             row.border_t_1().border_color(tokens.border.divider)
@@ -5844,7 +4864,7 @@ pub(super) fn row_label(
             label.child(
                 div()
                     .kp_text(TextSize::Xs)
-                    .text_color(tokens.text.muted)
+                    .text_color(tokens.text.secondary)
                     .child(description),
             )
         })
@@ -5888,11 +4908,15 @@ fn setting_row(
     tokens: &SemanticTokens,
 ) -> gpui::AnyElement {
     row_frame(first, tokens)
-        .child(row_label(title, description, tokens))
+        .flex_wrap()
+        .gap_y(space(2.))
+        .child(row_label(title, description, tokens).flex_basis(rems(10.)))
         .children(control.map(|control| {
             div()
                 .flex()
                 .flex_none()
+                .max_w_full()
+                .flex_wrap()
                 .items_center()
                 .gap(space(2.))
                 .child(control)
@@ -5919,9 +4943,72 @@ fn note_row(
         .into_any_element()
 }
 
-/// 一个设置分组：小号灰字标题（可带右侧的操作按钮），下面是装在分组卡片里的设置行。
+/// 根据本地化后的名称去重。同名分组在普通页省略，搜索时仍保留一次来源名称。
+fn section_heading(
+    tab: &str,
+    section: SharedString,
+    searching: bool,
+    show_titles: bool,
+) -> Option<SharedString> {
+    if tab == section.as_ref() {
+        return searching.then_some(section);
+    }
+    if searching {
+        return Some(i18n::t_args(
+            "preferences:search.group",
+            &[("tab", tab), ("section", &section)],
+        ));
+    }
+    show_titles.then_some(section)
+}
+
+/// 组标题和附属操作共用基线。标题在框外，和可操作的设置行分开。
+fn section_header(
+    title: SharedString,
+    action: Option<gpui::AnyElement>,
+    tokens: &SemanticTokens,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(space(2.))
+        .min_h(space(6.))
+        .child(
+            div()
+                .id(SharedString::from(format!("preferences-heading-{title}")))
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(title.clone())
+                .min_w_0()
+                .text_size(px_rems(15.))
+                .line_height(space(5.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(tokens.text.primary)
+                .child(title),
+        )
+        .children(action)
+}
+
+/// 组内留白用逻辑像素，放大字号时给控件保留可用行宽。
+const SECTION_INSET: gpui::Pixels = px(16.);
+
+/// 一个功能组只画一次轮廓。子行的分隔线留在内边距内，焦点和悬停也不越过组边界。
+fn section_body(tokens: &SemanticTokens) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .rounded(space(2.5))
+        .border_1()
+        .border_color(tokens.border.default)
+        .bg(tokens.surface.raised)
+        .px(SECTION_INSET)
+}
+
 fn section_block(
-    title: Option<gpui::SharedString>,
+    title: Option<SharedString>,
     action: Option<gpui::AnyElement>,
     rows: Vec<gpui::AnyElement>,
     tokens: &SemanticTokens,
@@ -5929,27 +5016,14 @@ fn section_block(
     div()
         .flex()
         .flex_col()
-        .gap(space(1.))
+        .min_w_0()
+        .gap(space(2.))
         .when_some(title, |section, title| {
-            section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space(2.))
-                    .min_h(rems(1.5))
-                    .px(space(1.))
-                    .child(
-                        div()
-                            .kp_text(TextSize::Xs)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(tokens.text.secondary)
-                            .child(title),
-                    )
-                    .children(action),
-            )
+            section.child(section_header(title, action, tokens))
         })
-        .child(section_card(tokens).children(rows))
+        .when(!rows.is_empty(), |section| {
+            section.child(section_body(tokens).children(rows))
+        })
         .into_any_element()
 }
 
@@ -5989,9 +5063,13 @@ impl Render for Preferences {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::search_key))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // 下拉框、弹框自己处理的 Esc 不会传到这里；录制快捷键时 Esc 只取消录制，
                 // 快捷键二级页里 Esc 先关掉冲突提示，再回到列表。
+                if this.search.is_focused(window, cx) || !this.search_query.trim().is_empty() {
+                    return;
+                }
                 if this.recording_panel.is_some() {
                     this.capture_panel_shortcut(event, window, cx);
                     return;
@@ -6000,14 +5078,26 @@ impl Render for Preferences {
                     && event.keystroke.key.eq_ignore_ascii_case("escape")
                     && !event.keystroke.modifiers.modified()
                 {
+                    if this.tab == TabId::Sync
+                        && match this.remote.view {
+                            remote_sync::SyncView::Lan => this.close_lan_panel(window, cx),
+                            remote_sync::SyncView::Remote => this.close_remote_panel(window, cx),
+                        }
+                    {
+                        return;
+                    }
                     if this.shortcut_conflict.take().is_some() {
                         cx.notify();
-                    } else if this.shortcut_detail.is_some() {
-                        this.close_shortcut_detail(cx);
+                    } else if this.shortcut_detail.is_some()
+                        || this.settings_detail.is_some()
+                        || this.extension_page.is_some()
+                    {
+                        this.close_settings_detail(window, cx);
                     } else {
-                        this.commit_focused_input(window, cx);
-                        // 提交事件要在窗口还在时送达，关窗排在它后面。
-                        cx.defer_in(window, |_, window, _| window.remove_window());
+                        if this.prepare_close(window, cx) {
+                            // 提交事件要在窗口还在时送达，关窗排在它后面。
+                            cx.defer_in(window, |_, window, _| window.remove_window());
+                        }
                     }
                     return;
                 }
@@ -6321,32 +5411,6 @@ pub(crate) fn shortcut_recorder_button(
         .tooltip(problem.unwrap_or_else(|| i18n::t("preferences:controls.recordShortcut")))
 }
 
-/// 搜索非空时包含所有页面，清空后恢复当前页面。
-fn page_in_scope(tab: TabId, current: TabId, query: &str) -> bool {
-    !query.trim().is_empty() || tab == current
-}
-
-/// 搜索与普通页面共用父子可见性，不读取更多选项的展开状态。
-fn search_setting_matches(setting: &Setting, settings: &Settings, query: &str) -> bool {
-    !setting.is_collapsed(settings)
-        && (search_matches(query, &text::setting_title(setting), setting.keywords)
-            || search_matches(query, &text::setting_description(setting), &[])
-            || text::options(setting)
-                .iter()
-                .any(|(_, label)| search_matches(query, label, &[])))
-}
-
-/// 复杂面板在搜索结果中只提供跳转，普通设置继续使用原控件。
-fn search_navigation_only(control: Control) -> bool {
-    matches!(
-        control,
-        Control::LanSync
-            | Control::Extensions
-            | Control::StorageOverview
-            | Control::ImageTextStatus
-    )
-}
-
 pub(crate) fn search_matches(query: &str, title: &str, keywords: &[&str]) -> bool {
     let query = query.trim().to_ascii_lowercase();
     query.is_empty()
@@ -6365,9 +5429,8 @@ mod tests {
     use kwikpaste_core::settings::Settings;
 
     use super::{
-        backup_confirmation_required, format_socket_address, page_in_scope, reorder_capture_kinds,
-        search_matches, search_setting_matches, shortcut_conflicts,
-        shortcut_conflicts_with_settings, shortcut_from_keystroke,
+        backup_confirmation_required, format_socket_address, reorder_capture_kinds, search_matches,
+        shortcut_conflicts, shortcut_conflicts_with_settings, shortcut_from_keystroke,
     };
 
     #[test]
@@ -6462,44 +5525,21 @@ mod tests {
     }
 
     #[test]
-    fn global_search_includes_advanced_rows_but_not_collapsed_children() {
-        use super::schema::{self, TabId};
-        let tabs = schema::tabs(false);
-        let mut settings = Settings::default();
-        assert!(page_in_scope(TabId::Paste, TabId::General, "volume"));
-        assert!(!page_in_scope(TabId::Paste, TabId::General, "  "));
-        assert!(page_in_scope(TabId::General, TabId::General, ""));
-        let volume = tabs
-            .iter()
-            .flat_map(|tab| &tab.sections)
-            .flat_map(|section| &section.settings)
-            .find(|setting| setting.id == "copy.sound.volume")
-            .unwrap();
-        assert!(volume.advanced);
-        assert!(!search_setting_matches(volume, &settings, "volume"));
-        settings.clipboard.feedback.copy_sound = true;
-        assert!(search_setting_matches(volume, &settings, "volume"));
-    }
-
-    #[test]
-    fn search_matches_descriptions_and_option_labels() {
-        use super::schema;
-        use kwikpaste_core::settings::ListDensity;
-        let tabs = schema::tabs(false);
-        let mut settings = Settings::default();
-        let find = |id: &str| {
-            tabs.iter()
-                .flat_map(|tab| &tab.sections)
-                .flat_map(|section| &section.settings)
-                .find(|setting| setting.id == id)
-                .unwrap()
-        };
-        let image_height = find("appearance.imageMaxHeight");
-        assert!(search_setting_matches(image_height, &settings, "20–100"));
-        assert!(!search_setting_matches(image_height, &settings, "zzzz"));
-        let gap = find("appearance.itemGap");
-        settings.clipboard.display.density = ListDensity::Custom;
-        assert!(search_setting_matches(gap, &settings, "12 px"));
+    fn section_headings_avoid_repeating_localized_tab_names() {
+        for title in ["外观", "Appearance"] {
+            assert_eq!(
+                super::section_heading(title, title.into(), false, true),
+                None
+            );
+            assert_eq!(
+                super::section_heading(title, title.into(), true, false),
+                Some(title.into()),
+            );
+        }
+        assert_eq!(
+            super::section_heading("外观", "卡片内容".into(), false, true),
+            Some("卡片内容".into()),
+        );
     }
 
     #[test]
