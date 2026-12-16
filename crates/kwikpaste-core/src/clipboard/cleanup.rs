@@ -198,19 +198,26 @@ pub(crate) fn status(core: &CoreInner) -> CleanupStatus {
 
 /// 立即按当前设置完整清理一次，返回本轮结果（没有删除记录时 `removed = 0`）。
 /// 这是用户的显式操作，自动清理暂停时也照常执行。
-pub(crate) async fn run_now(core: &CoreInner) -> Result<CleanupReport> {
+pub(crate) async fn run_now(
+    core: &CoreInner,
+    expected: Option<History>,
+) -> Result<Option<CleanupReport>> {
+    let _ocr = core.ocr.suspend().await;
+    let _running = core.cleanup.exclusive().await;
+    let history = core.settings.snapshot().clipboard.history;
+    if expected.as_ref().is_some_and(|base| *base != history) {
+        return Ok(None);
+    }
     {
         let mut pending = core.cleanup.pending();
         pending.storage_dirty = false;
         pending.last_storage_check = Some(Instant::now());
     }
 
-    let _ocr = core.ocr.suspend().await;
-    let _running = core.cleanup.exclusive().await;
     let paused = core.settings.cleanup_paused();
-    let (report, storage) = execute(core, PassScope::FULL, false).await?;
+    let (report, storage) = execute(core, PassScope::FULL, false, history).await?;
     core.cleanup.record(core, &report, storage, paused);
-    Ok(report)
+    Ok(Some(report))
 }
 
 /// 按候选设置在事务里预演一轮完整清理后回滚，不删除任何记录或文件。
@@ -381,7 +388,8 @@ pub(crate) async fn run_due(core: &CoreInner) {
     let _running = core.cleanup.exclusive().await;
     let paused = core.settings.cleanup_paused();
 
-    match execute(core, scope, paused).await {
+    let history = core.settings.snapshot().clipboard.history;
+    match execute(core, scope, paused, history).await {
         Ok((report, storage)) => core.cleanup.record(core, &report, storage, paused),
         Err(err) => log::warn!("history cleanup failed: {err}"),
     }
@@ -393,8 +401,8 @@ async fn execute(
     core: &CoreInner,
     scope: PassScope,
     paused: bool,
+    history: History,
 ) -> Result<(CleanupReport, Option<StorageCheck>)> {
-    let history = core.settings.snapshot().clipboard.history;
     let pool = core.db.pool().await;
 
     if paused {

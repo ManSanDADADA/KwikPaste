@@ -543,15 +543,42 @@ fn image_file_name(kind: ClipboardKind, content: String) -> Option<String> {
 /// 批量删除单条 `DELETE` 最多绑定的 id 数，远低于 SQLite 的绑定变量上限。
 const DELETE_BATCH_SIZE: usize = 500;
 
-/// 没有被收藏或置顶的文件记录的 id 与路径串（换行分隔），供清理缓存时判断文件是否还在。
+/// 失效文件清理只扫描未受保护的普通文件记录，沿用自动清理的保护范围。
 pub async fn unprotected_file_items(pool: &SqlitePool) -> Result<Vec<(String, String)>> {
-    Ok(sqlx::query_as(
-        "SELECT id, content FROM clipboard_items \
-         WHERE kind = 'files' AND is_favorite = 0 AND is_pinned = 0",
-    )
+    Ok(sqlx::query_as(concat!(
+        "SELECT id, content FROM clipboard_items WHERE kind = 'files' AND ",
+        super::retention::removable!()
+    ))
     .fetch_all(pool)
     .await
     .context("failed to list file items")?)
+}
+
+/// 只删除预演过的文件记录。在写入事务内再次校验路径和保护状态，避免删除确认期间修改过的内容。
+pub(crate) async fn delete_missing_file_items(
+    pool: &SqlitePool,
+    confirmed: &[(String, String)],
+) -> Result<CleanupOutcome> {
+    let mut outcome = CleanupOutcome::default();
+    if confirmed.is_empty() {
+        return Ok(outcome);
+    }
+    let mut tx = pool.begin().await.context("failed to begin file cleanup")?;
+    for (id, content) in confirmed {
+        let rows = sqlx::query_as::<_, DeletedRow>(concat!(
+            "DELETE FROM clipboard_items WHERE id = ? AND kind = 'files' AND content = ? AND ",
+            super::retention::removable!(),
+            " RETURNING kind, content, size"
+        ))
+        .bind(id)
+        .bind(content)
+        .fetch_all(&mut *tx)
+        .await
+        .context("failed to remove missing file item")?;
+        absorb_deleted(&mut outcome, rows);
+    }
+    tx.commit().await.context("failed to commit file cleanup")?;
+    Ok(outcome)
 }
 
 /// 按 id 批量删除，返回删除行数与被删图片文件名（供调用方删图）；不存在的 id 忽略。
@@ -1834,7 +1861,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_delete_rechecks_protection_after_candidate_scan() {
+    async fn missing_file_cleanup_rechecks_protection_after_candidate_scan() {
         let pool = memory_pool().await;
         for id in ["missing", "favorite", "pinned"] {
             let mut item = sample_item(id);
@@ -1842,11 +1869,10 @@ mod tests {
             insert_item(&pool, &item).await.unwrap();
         }
         let candidates = unprotected_file_items(&pool).await.unwrap();
-        let ids: Vec<_> = candidates.into_iter().map(|(id, _)| id).collect();
         mark_item_favorite(&pool, "favorite").await.unwrap();
         toggle_item_pinned(&pool, "pinned").await.unwrap();
 
-        let outcome = delete_items(&pool, &ids, false, false).await.unwrap();
+        let outcome = delete_missing_file_items(&pool, &candidates).await.unwrap();
 
         assert_eq!(outcome.removed, 1);
         assert!(find_item_by_id(&pool, "missing").await.unwrap().is_none());

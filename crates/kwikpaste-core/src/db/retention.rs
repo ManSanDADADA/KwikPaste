@@ -19,6 +19,8 @@ macro_rules! removable {
     };
 }
 
+pub(crate) use removable;
+
 /// 按存储上限清理时每条 DELETE 绑定的 id 数，远低于 SQLite 的绑定参数上限。
 const DELETE_BATCH: usize = 500;
 

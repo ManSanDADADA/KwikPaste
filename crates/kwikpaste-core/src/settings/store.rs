@@ -22,7 +22,7 @@ use crate::paths::CorePaths;
 use super::delta::SettingsDelta;
 use super::lenient::{self, SettingsLoadReport};
 use super::model::{
-    LanSync, Language, RetentionRule, Settings, LAN_SYNC_DEVICE_NAME_MAX_CHARS,
+    History, LanSync, Language, RetentionRule, Settings, LAN_SYNC_DEVICE_NAME_MAX_CHARS,
     LAN_SYNC_MAX_IMAGE_MB_MAX, LAN_SYNC_MAX_IMAGE_MB_MIN, MAX_RETENTION_RULES,
     WINDOW_OPEN_GROUP_PREFIX, WINDOW_OPEN_SELECTION_ALL, WINDOW_OPEN_SELECTION_PRESERVE,
 };
@@ -130,11 +130,35 @@ impl SettingsStore {
         let next: Settings = serde_json::from_value(merged)
             .map_err(|err| AppError::Other(anyhow::anyhow!("invalid settings patch: {err}")))?;
 
-        validate_settings(&next)?;
+        self.commit_update(&mut guard, next, &delta)
+    }
 
-        let path = self.path();
-        self.persist(&path, &next, &delta)?;
-        *guard = next.clone();
+    /// 用户确认期间可能从同步或备份载入了另一份策略。在同一把写锁内检查基线并提交预演过的完整策略。
+    pub(crate) fn apply_reviewed_history(
+        &self,
+        base: &History,
+        history: History,
+        delta: &SettingsDelta,
+    ) -> Result<Option<Settings>> {
+        let mut guard = self.current.write().unwrap_or_else(|err| err.into_inner());
+        if guard.clipboard.history != *base {
+            return Ok(None);
+        }
+        let mut next = guard.clone();
+        next.clipboard.history = history;
+        self.commit_update(&mut guard, next, delta).map(Some)
+    }
+
+    /// 持有当前设置的写锁，落盘成功之后才更新内存快照。
+    fn commit_update(
+        &self,
+        current: &mut Settings,
+        next: Settings,
+        delta: &SettingsDelta,
+    ) -> Result<Settings> {
+        validate_settings(&next)?;
+        self.persist(&self.path(), &next, delta)?;
+        *current = next.clone();
         Ok(next)
     }
 

@@ -53,6 +53,17 @@ pub struct CleanCacheResult {
     pub storage_usage: StorageUsage,
 }
 
+/// 仅供用户确认的失效文件记录快照。路径和记录 id 留在 core，界面只能读取条数。
+pub struct MissingFilePreview {
+    candidates: Vec<(String, String)>,
+}
+
+impl MissingFilePreview {
+    pub fn count(&self) -> usize {
+        self.candidates.len()
+    }
+}
+
 /// 数据实际占用按来源拆分，各项之和等于 [`StorageUsage::total_bytes`]。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -203,8 +214,35 @@ impl Core {
         .await
     }
 
-    /// 删除路径已全部不在磁盘上的文件记录（收藏与置顶保留），再删除资源目录中不再被记录或
-    /// 资源索引引用的文件，最后整库 VACUUM 压缩数据库。
+    /// 仅统计已经失效的普通文件记录。确认前不占用清理锁或数据库事务。
+    pub async fn preview_missing_files(&self) -> Result<MissingFilePreview> {
+        let core = self.clone();
+        self.hop(async move {
+            let pool = core.0.db.pool().await;
+            let candidates = crate::db::items::unprotected_file_items(&pool).await?;
+            Ok(MissingFilePreview {
+                candidates: missing_paths(candidates).await?,
+            })
+        })
+        .await
+    }
+
+    /// 执行前重新检查原路径，确认后新出现的失效记录留到下一次预演。
+    pub async fn remove_missing_files(&self, preview: MissingFilePreview) -> Result<u64> {
+        let core = self.clone();
+        self.hop(async move {
+            let inner = &core.0;
+            let _exclusive = inner.cleanup.exclusive().await;
+            let missing = missing_paths(preview.candidates).await?;
+            let pool = inner.db.pool().await;
+            let outcome = crate::db::items::delete_missing_file_items(&pool, &missing).await?;
+            clipboard::cleanup::apply_outcome(inner, &outcome, "missing files").await;
+            Ok(outcome.removed)
+        })
+        .await
+    }
+
+    /// 只删除不再被记录或资源索引引用的缓存，并压缩数据库。永远不删除历史记录。
     ///
     /// 历史设置回落、自动清理暂停时也照常执行；与自动清理互斥，正在清理时等它结束再开始。
     pub async fn clean_resource_cache(&self) -> Result<CleanCacheResult> {
@@ -216,7 +254,6 @@ impl Core {
             {
                 let _exclusive = inner.cleanup.exclusive().await;
                 let pool = inner.db.pool().await;
-                remove_missing_file_items(inner, &pool).await?;
                 removed = sweep_resource_cache(inner, &pool, CacheSweep::Delete).await?;
 
                 let before = database_bytes(&inner.paths)?;
@@ -533,27 +570,21 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 删除路径已全部不在磁盘上的文件记录并通知列表刷新；还有一个路径在就保留。
-async fn remove_missing_file_items(core: &CoreInner, pool: &SqlitePool) -> Result<()> {
-    let candidates = crate::db::items::unprotected_file_items(pool).await?;
-    let missing = tokio::task::spawn_blocking(move || {
+/// 只接受所有绝对路径均明确不存在的记录。空内容、相对路径和无访问权限都保留。
+async fn missing_paths(mut candidates: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
+    Ok(tokio::task::spawn_blocking(move || {
+        candidates.retain(|(_, content)| {
+            let mut paths = content.lines().filter(|path| !path.is_empty()).peekable();
+            paths.peek().is_some()
+                && paths.all(|path| {
+                    let path = Path::new(path);
+                    path.is_absolute() && matches!(path.try_exists(), Ok(false))
+                })
+        });
         candidates
-            .into_iter()
-            .filter(|(_, content)| {
-                content
-                    .split('\n')
-                    .filter(|path| !path.is_empty())
-                    .all(|path| matches!(Path::new(path).try_exists(), Ok(false)))
-            })
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>()
     })
     .await
-    .context("failed to check file paths")?;
-
-    let outcome = crate::db::items::delete_items(pool, &missing, false, false).await?;
-    clipboard::cleanup::apply_outcome(core, &outcome, "missing files").await;
-    Ok(())
+    .context("failed to check file paths")?)
 }
 
 /// 查询仍被 image 历史记录引用的图片文件名。

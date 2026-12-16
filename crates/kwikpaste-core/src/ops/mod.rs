@@ -22,6 +22,6 @@ pub use items::{
     CapturedItem, CopyOutcome, ImageSave, MergedSelection, QuickPasteTicket, UpdateNoteResult,
 };
 pub use storage::{
-    ChangeStorageLocationResult, CleanCacheResult, PreferenceDirectory, ReclaimableCache,
-    StorageBreakdown, StorageOverview, StorageUsage,
+    ChangeStorageLocationResult, CleanCacheResult, MissingFilePreview, PreferenceDirectory,
+    ReclaimableCache, StorageBreakdown, StorageOverview, StorageUsage,
 };

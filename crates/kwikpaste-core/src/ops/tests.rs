@@ -27,6 +27,231 @@ fn copy_in(core: &Core, state: MemoryState) -> Option<String> {
     notify_in(core, state, &mut RepeatFilter::new(Duration::ZERO))
 }
 
+/// 用临时图片的实际落盘大小触发超限，检查调整上限、切换处理方式以及保护后目标不可达。
+#[test]
+fn history_preview_storage_only_removes_reachable_excess_when_enabled() {
+    use crate::settings::{StorageLimitAction, MIN_STORAGE_LIMIT_MB};
+
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let id = copy_in(
+        &core,
+        MemoryState {
+            png: Some(sample_png(40, 24)),
+            ..MemoryState::default()
+        },
+    )
+    .unwrap();
+    let row = block_on(core.find_item(&id)).unwrap().unwrap();
+    let image = core.image_origin_path(&row.content).unwrap();
+    let bytes = u64::from(MIN_STORAGE_LIMIT_MB + 1) * 1024 * 1024;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_len(bytes)
+        .unwrap();
+
+    let saved = core.settings().clipboard.history;
+    let mut policy = saved.clone();
+    policy.storage_limit_mb = MIN_STORAGE_LIMIT_MB;
+    assert_eq!(
+        block_on(core.preview_cleanup(policy.clone()))
+            .unwrap()
+            .removed,
+        0
+    );
+    policy.storage_limit_action = StorageLimitAction::Cleanup;
+    let preview = block_on(core.preview_cleanup(policy.clone())).unwrap();
+    assert_eq!((preview.removed, preview.over_storage), (1, 1));
+    assert!(preview.freed_bytes >= bytes);
+    assert_eq!(image.metadata().unwrap().len(), bytes);
+    assert!(block_on(core.find_item(&id)).unwrap().is_some());
+    policy.storage_limit_mb = saved.storage_limit_mb;
+    assert_eq!(
+        block_on(core.preview_cleanup(policy.clone()))
+            .unwrap()
+            .removed,
+        0
+    );
+
+    block_on(core.toggle_favorite(&id)).unwrap();
+    policy.storage_limit_mb = MIN_STORAGE_LIMIT_MB;
+    let blocked = block_on(core.preview_cleanup(policy)).unwrap();
+    assert_eq!((blocked.removed, blocked.protected), (0, 1));
+    assert!(blocked.storage_blocked);
+    assert!(image.exists());
+    assert_eq!(core.settings().clipboard.history, saved);
+    block_on(core.shutdown()).unwrap();
+}
+
+/// 同一批记录按第一条启用且匹配的规则处理，预演后改顺序、缩短时长都必须重新计数。
+#[test]
+fn history_preview_honors_first_matching_rule_and_applies_only_the_reviewed_policy() {
+    use crate::settings::{Retention, RetentionRule, RetentionUnit};
+
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let old = copy_in(&core, text("older")).unwrap();
+    let keep = copy_in(&core, text("protected")).unwrap();
+    block_on(core.update_note(&keep, Some("note".to_owned()))).unwrap();
+    block_on(core.hop({
+        let core = core.clone();
+        async move {
+            sqlx::query("UPDATE clipboard_items SET last_used_at = '2000-01-01T00:00:00Z'")
+                .execute(&core.0.db.pool().await)
+                .await
+                .unwrap();
+            Ok(())
+        }
+    }))
+    .unwrap();
+    let recent = copy_in(&core, text("recent")).unwrap();
+    let saved = core.settings().clipboard.history;
+    let mut policy = saved.clone();
+    policy.rules = vec![
+        RetentionRule {
+            id: "keep".into(),
+            ..Default::default()
+        },
+        RetentionRule {
+            id: "short".into(),
+            keep: Retention {
+                value: 1,
+                unit: RetentionUnit::Days,
+            },
+            ..Default::default()
+        },
+    ];
+    let preview = block_on(core.preview_cleanup(policy.clone())).unwrap();
+    assert_eq!(
+        (
+            preview.removed,
+            preview.rules[0].matched,
+            preview.rules[1].matched
+        ),
+        (0, 2, 0)
+    );
+    policy.rules[0].enabled = false;
+    assert_eq!(
+        block_on(core.preview_cleanup(policy.clone()))
+            .unwrap()
+            .expired,
+        1
+    );
+    policy.rules[0].enabled = true;
+    policy.rules.swap(0, 1);
+    let preview = block_on(core.preview_cleanup(policy.clone())).unwrap();
+    assert_eq!(
+        (preview.expired, preview.rules[0].expired, preview.protected),
+        (1, 1, 1)
+    );
+    policy.rules[0].keep = Retention::default();
+    assert_eq!(
+        block_on(core.preview_cleanup(policy.clone()))
+            .unwrap()
+            .removed,
+        0
+    );
+    policy.rules[0].keep = Retention {
+        value: 1,
+        unit: RetentionUnit::Hours,
+    };
+    assert_eq!(
+        block_on(core.preview_cleanup(policy.clone()))
+            .unwrap()
+            .removed,
+        1
+    );
+    assert!(block_on(core.find_item(&old)).unwrap().is_some());
+    assert_eq!(core.settings().clipboard.history, saved);
+
+    assert!(block_on(core.apply_reviewed_history(saved, policy.clone())).unwrap());
+    // 后台可能已消费保存时的调度请求。同步跑完同一策略后，最终记录集必须与预演相符。
+    assert!(block_on(core.run_reviewed_cleanup(policy))
+        .unwrap()
+        .is_some());
+    assert!(block_on(core.find_item(&old)).unwrap().is_none());
+    assert!(block_on(core.find_item(&recent)).unwrap().is_some());
+    assert!(block_on(core.find_item(&keep)).unwrap().is_some());
+    block_on(core.shutdown()).unwrap();
+}
+
+/// 预演期间载入了其它策略时，确认不能覆盖新规则，也不能误用新规则清理。
+#[test]
+fn reviewed_cleanup_rejects_stale_policies_but_accepts_unrelated_changes() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let base = core.settings().clipboard.history;
+    let mut candidate = base.clone();
+    candidate.max_count = 100;
+    assert_eq!(
+        block_on(core.preview_cleanup(candidate.clone()))
+            .unwrap()
+            .removed,
+        0
+    );
+    block_on(core.update_settings(serde_json::json!({"appearance":{"theme":"dark"}}))).unwrap();
+    assert!(block_on(core.apply_reviewed_history(base.clone(), candidate.clone())).unwrap());
+    assert_eq!(
+        serde_json::to_value(core.settings()).unwrap()["appearance"]["theme"],
+        "dark"
+    );
+    let mut stale = base.clone();
+    stale.max_count = 5;
+    assert!(!block_on(core.apply_reviewed_history(base.clone(), stale)).unwrap());
+    assert!(block_on(core.run_reviewed_cleanup(base)).unwrap().is_none());
+    assert_eq!(core.settings().clipboard.history, candidate);
+    assert_eq!(
+        block_on(core.run_reviewed_cleanup(candidate))
+            .unwrap()
+            .unwrap()
+            .removed,
+        0
+    );
+    block_on(core.shutdown()).unwrap();
+}
+
+/// 调低上限时只计算普通记录，取消预演也不应改变配置或历史。
+#[test]
+fn history_preview_counts_only_excess_ordinary_records_and_rolls_back() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let mut ids = Vec::new();
+    for n in 0..120 {
+        ids.push(copy_in(&core, text(&format!("regular-{n}"))).unwrap());
+    }
+    let favorite = copy_in(&core, text("favorite")).unwrap();
+    block_on(core.toggle_favorite(&favorite)).unwrap();
+    let pinned = copy_in(&core, text("pinned")).unwrap();
+    block_on(core.toggle_pinned(&pinned)).unwrap();
+    let noted = copy_in(&core, text("noted")).unwrap();
+    block_on(core.update_note(&noted, Some("keep".to_owned()))).unwrap();
+    let grouped = copy_in(&core, text("grouped")).unwrap();
+    let group = block_on(core.create_group(ClipboardGroupInput {
+        name: "Keep".to_owned(),
+        icon: String::new(),
+        is_hidden: false,
+    }))
+    .unwrap();
+    block_on(core.set_item_group(&grouped, &group.id)).unwrap();
+
+    let initial = core.settings().clipboard.history;
+    let mut candidate = initial.clone();
+    candidate.max_count = 100;
+    let preview = block_on(core.preview_cleanup(candidate.clone())).unwrap();
+    assert_eq!(preview.removed, 20);
+    assert_eq!(preview.over_count, 20);
+    assert_eq!(preview.protected, 4);
+    assert_eq!(core.settings().clipboard.history, initial);
+    assert_eq!(block_on(core.preview_cleanup(candidate)).unwrap(), preview);
+    ids.extend([favorite, pinned, noted, grouped]);
+    for id in ids {
+        assert!(block_on(core.find_item(&id)).unwrap().is_some());
+    }
+    block_on(core.shutdown()).unwrap();
+}
+
 /// 一次剪贴板通知按监听路径入库；`repeats` 跨调用保留时，同一次复制的重复通知会被合并。
 fn notify_in(core: &Core, state: MemoryState, repeats: &mut RepeatFilter) -> Option<String> {
     let reader = ClipboardReader::with_backend(MemoryClipboard::with_state(state));
@@ -1188,9 +1413,9 @@ fn single_image_file_records_preview_like_image_records() {
     block_on(core.shutdown()).unwrap();
 }
 
-/// 清理缓存连带删除路径已全部不在磁盘上的文件记录；还有文件在的、收藏的保留。
+/// 缓存清理绝不改历史，失效文件独立确认并在提交前重查磁盘与保护状态。
 #[test]
-fn clean_resource_cache_removes_file_records_whose_paths_are_gone() {
+fn cache_and_missing_files_are_separate_and_only_confirmed_items_can_be_removed() {
     let fixture = Fixture::new();
     let core = fixture.start();
     let dir = fixture.root().join("docs");
@@ -1214,12 +1439,46 @@ fn clean_resource_cache_removes_file_records_whose_paths_are_gone() {
     let favorite = copy_files(vec![path("c.txt")]);
     block_on(core.toggle_favorite(&favorite)).unwrap();
 
-    block_on(core.clean_resource_cache()).unwrap();
+    let noted = copy_files(vec![path("noted.txt")]);
+    let pinned = copy_files(vec![path("pinned.txt")]);
+    let grouped = copy_files(vec![path("grouped.txt")]);
+    let restored = copy_files(vec![path("back.txt")]);
+    let changed = copy_files(vec![path("changed.txt")]);
+    block_on(core.update_note(&noted, Some("keep".to_owned()))).unwrap();
+    block_on(core.toggle_pinned(&pinned)).unwrap();
+    let group = block_on(core.create_group(ClipboardGroupInput {
+        name: "Docs".to_owned(),
+        icon: String::new(),
+        is_hidden: false,
+    }))
+    .unwrap();
+    block_on(core.set_item_group(&grouped, &group.id)).unwrap();
 
     let exists = |id: &str| block_on(core.find_item(id)).unwrap().is_some();
+    block_on(core.clean_resource_cache()).unwrap();
+    assert!(exists(&all_gone));
+    let preview = block_on(core.preview_missing_files()).unwrap();
+    assert_eq!(preview.count(), 3);
+    assert!(exists(&changed));
+    std::fs::write(dir.join("back.txt"), b"restored").unwrap();
+    block_on(core.update_note(&changed, Some("new note".to_owned()))).unwrap();
+    let later = copy_files(vec![path("later.txt")]);
+
+    assert_eq!(block_on(core.remove_missing_files(preview)).unwrap(), 1);
     assert!(!exists(&all_gone));
-    assert!(exists(&partly_gone));
-    assert!(exists(&favorite));
+    for id in [
+        &partly_gone,
+        &favorite,
+        &noted,
+        &pinned,
+        &grouped,
+        &restored,
+        &changed,
+        &later,
+    ] {
+        assert!(exists(id));
+    }
+    assert_eq!(block_on(core.preview_missing_files()).unwrap().count(), 1);
     block_on(core.shutdown()).unwrap();
 }
 
