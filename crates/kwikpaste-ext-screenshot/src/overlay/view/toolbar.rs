@@ -6,7 +6,7 @@ use super::*;
 use crate::annotate::tools::Tool;
 use gpui::{Role, Size, Toggled};
 use kwikpaste_ext_protocol::ScreenshotToolbarLayout as Layout;
-use theme::{Appearance, SemanticTokens};
+use theme::SemanticTokens;
 
 #[derive(Clone, Copy)]
 enum Item {
@@ -50,16 +50,11 @@ impl<'a> Toolbar<'a> {
             available,
             english,
         );
-        let tokens = if layout == Layout::Capsule {
-            theme::semantic_for(Appearance::Dark)
-        } else {
-            theme::semantic(cx)
-        };
         Self {
             overlay,
             session,
             cx,
-            tokens,
+            tokens: theme::semantic(cx),
             layout,
             narrow: available < if english { 720. } else { 510. },
             show_main_labels: available >= if english { 500. } else { 440. },

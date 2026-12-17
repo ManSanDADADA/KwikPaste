@@ -216,21 +216,20 @@ fn illustration(kind: TilesKind, value: &str, cx: &App) -> AnyElement {
     }
 }
 
-/// 截图工具栏缩略图：保持与实物相同的深色胶囊、单行分组和双行层级。
+/// 截图工具栏缩略图：三种布局共用当前主题，用圆角、分组和行数区分。
 fn toolbar_scene(value: &str, tokens: &SemanticTokens) -> AnyElement {
     let capsule = value == "capsule";
     let stacked = value == "stacked";
-    let bar = if capsule {
-        theme::semantic_for(Appearance::Dark)
-    } else {
-        tokens
-    };
     let icons = |items: &[IconName]| {
-        div().flex().items_center().gap(space(1.)).children(
-            items
-                .iter()
-                .map(|icon| Icon::new(*icon).size(space(2.5)).color(bar.text.secondary)),
-        )
+        div()
+            .flex()
+            .items_center()
+            .gap(space(1.))
+            .children(items.iter().map(|icon| {
+                Icon::new(*icon)
+                    .size(space(2.5))
+                    .color(tokens.text.secondary)
+            }))
     };
     let tools = icons(&[
         IconName::Pointer,
@@ -243,25 +242,25 @@ fn toolbar_scene(value: &str, tokens: &SemanticTokens) -> AnyElement {
         .items_center()
         .gap(space(1.))
         .child(icons(&[IconName::ScanText, IconName::Languages]))
-        .child(div().w(space(0.25)).h(space(2.5)).bg(bar.border.strong))
+        .child(div().w(space(0.25)).h(space(2.5)).bg(tokens.border.strong))
         .child(
             Icon::new(IconName::Download)
                 .size(space(2.5))
-                .color(bar.text.secondary),
+                .color(tokens.text.secondary),
         )
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(bar.accent.solid)
+                .bg(tokens.accent.solid)
                 .rounded(space(if capsule { 2. } else { 0.75 }))
                 .w(space(5.))
                 .h(space(3.5))
                 .child(
                     Icon::new(IconName::Copy)
                         .size(space(2.5))
-                        .color(bar.text.on_accent),
+                        .color(tokens.text.on_accent),
                 ),
         );
 
@@ -278,15 +277,15 @@ fn toolbar_scene(value: &str, tokens: &SemanticTokens) -> AnyElement {
                 .px(space(1.5))
                 .py(space(1.))
                 .border_1()
-                .border_color(bar.border.default)
+                .border_color(tokens.border.default)
                 .rounded(space(if capsule { 4. } else { 1.5 }))
-                .bg(bar.surface.overlay)
+                .bg(tokens.surface.overlay)
                 .child(if capsule {
                     icons(&[IconName::PenLine, IconName::ChevronDown])
                 } else {
                     tools
                 })
-                .child(div().bg(bar.border.default).map(|line| {
+                .child(div().bg(tokens.border.default).map(|line| {
                     if stacked {
                         line.h(space(0.25)).w_full()
                     } else {
