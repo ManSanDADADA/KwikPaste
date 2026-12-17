@@ -3,7 +3,9 @@
 //! 外壳把安装包解压到临时目录后运行这里的主程序：`setup.json`、外壳本体都在 exe 旁边。
 //! 这里不碰日志、单实例、数据库、托盘和热键，只建平台、主题和语言，画窗口，调用
 //! `kwikpaste_setup` 的引擎安装；结果经退出码交回外壳，快贴由外壳以普通权限启动。
+//! 后台静默更新（`/S /UPDATE`）不开安装窗口，只在右下角接着画更新进度条（见 [`silent`]）。
 
+mod silent;
 mod view;
 
 use std::path::PathBuf;
@@ -167,6 +169,9 @@ pub fn run_if_requested() -> Option<i32> {
     let line = unsafe { windows_sys::Win32::System::Environment::GetCommandLineW() };
     let line = wide_to_string(line);
     let options = cli::parse_command_line(&line);
+    if options.silent && !selftest {
+        return Some(silent::run(options));
+    }
     let setup = match options.selftest_state.clone().filter(|_| selftest) {
         Some(state) => Setup::selftest(options, state),
         None => match Setup::load(options) {
@@ -195,13 +200,21 @@ fn wide_to_string(pointer: *const u16) -> String {
 }
 
 fn run(setup: Setup) -> i32 {
-    let platform = match crate::platform::create() {
-        Ok(platform) => platform,
+    let setup = Rc::new(setup);
+    let code = match run_app(move |cx| view::open(setup, cx)) {
+        Ok(code) => code,
         Err(error) => {
             log::error!("platform init failed: {error:#}");
             return EXIT_FAILED;
         }
     };
+    log::info!("setup window exited with {code}");
+    code
+}
+
+/// 建平台、主题和系统语言，跑 GPUI 循环到 [`finish`]，返回它记下的退出码。
+fn run_app(start: impl FnOnce(&mut gpui::App) + 'static) -> anyhow::Result<i32> {
+    let platform = crate::platform::create()?;
     let language = if kwikpaste_os::locale::system_locale()
         .is_some_and(|tag| tag.to_ascii_lowercase().starts_with("zh"))
     {
@@ -209,15 +222,12 @@ fn run(setup: Setup) -> i32 {
     } else {
         i18n::Language::EnUs
     };
-    let setup = Rc::new(setup);
     gpui::Application::with_platform(platform)
         .with_assets(kwikpaste_ui::Assets)
         .run(move |cx| {
             kwikpaste_ui::init(cx);
             i18n::set_language(language, cx);
-            view::open(setup, cx);
+            start(cx);
         });
-    let code = EXIT_CODE.load(Ordering::Relaxed);
-    log::info!("setup window exited with {code}");
-    code
+    Ok(EXIT_CODE.load(Ordering::Relaxed))
 }

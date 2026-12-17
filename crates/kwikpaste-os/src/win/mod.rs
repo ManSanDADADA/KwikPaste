@@ -25,7 +25,10 @@ use std::{ffi::c_void, io, mem::size_of};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsWindow, SetForegroundWindow,
+    SetWindowLongPtrW, WS_EX_NOACTIVATE,
+};
 
 use crate::geometry::{Point, Rect};
 
@@ -44,6 +47,15 @@ pub fn set_foreground(hwnd: isize) -> bool {
 /// 句柄是否仍是一个存在的窗口。
 pub fn is_window(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { IsWindow(Some(HWND(hwnd as *mut c_void))) }.as_bool()
+}
+
+/// 加上 `WS_EX_NOACTIVATE`：点击不激活窗口、不夺走前台（GPUI 补丁 0002 据此回 `MA_NOACTIVATE`）。
+pub fn set_no_activate(hwnd: isize) {
+    let window = HWND(hwnd as *mut c_void);
+    unsafe {
+        let ex_style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        SetWindowLongPtrW(window, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE.0 as isize);
+    }
 }
 
 /// 用 DWM 隐藏（cloak）或重新显示一个窗口：窗口仍是可见状态、照常绘制，只是不上屏。

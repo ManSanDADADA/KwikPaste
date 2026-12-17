@@ -95,6 +95,12 @@ pub fn recheck_for_input() -> bool {
     update(fullscreen, LISTED.load(Ordering::SeqCst))
 }
 
+/// 前台窗口是不是全屏，不看“全屏时暂停”的设置；快贴自己的窗口在前台时不算。静默更新据此推迟、不弹进度条。
+pub fn foreground_is_fullscreen() -> bool {
+    let window = unsafe { GetForegroundWindow() };
+    !is_own_window(window) && is_fullscreen(window)
+}
+
 fn spawn_watch_thread() -> io::Result<u32> {
     let (ready, started) = mpsc::sync_channel(1);
     std::thread::Builder::new()

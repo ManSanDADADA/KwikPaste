@@ -1,7 +1,7 @@
 //! 自动检查始终开启：启动 8 秒后首次检查，之后每小时醒一次，距上次成功检查满 6 小时（按墙钟）才再查；
 //! 失败的检查不算，下一小时重试。墙钟比较让系统睡眠的时间也计入间隔（单调时钟在 macOS 睡眠时不走）。
-//! 可静默更新时先后台下载，等待期间每分钟检查一次宿主空闲状态，不弹窗、不显示徽标；版本发布满 3 天
-//! 还没静默装上（一直没等到空闲）就改走提示。提示每个版本先弹一次，之后每隔 3 天再弹。
+//! 可静默更新时先后台下载，下载好就装；有快贴窗口可见或前台全屏时推迟，每分钟再看一次，不弹窗、
+//! 不显示徽标。版本发布满 3 天还没静默装上就改走提示。提示每个版本先弹一次，之后每隔 3 天再弹。
 
 use std::time::Duration;
 
@@ -9,8 +9,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 pub(crate) const INITIAL_DELAY: Duration = Duration::from_secs(8);
 pub(crate) const TICK: Duration = Duration::from_secs(60 * 60);
-pub(crate) const IDLE_POLL: Duration = Duration::from_secs(60);
-pub(crate) const INSTALL_IDLE: Duration = Duration::from_secs(10 * 60);
+pub(crate) const INSTALL_POLL: Duration = Duration::from_secs(60);
 const CHECK_INTERVAL: TimeDelta = TimeDelta::hours(6);
 const SILENT_GRACE: TimeDelta = TimeDelta::days(3);
 const REPROMPT_AFTER: TimeDelta = TimeDelta::days(3);

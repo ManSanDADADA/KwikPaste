@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kwikpaste_setup::cli::{self, Options};
-use kwikpaste_setup::detect::{self, Installed};
+use kwikpaste_setup::detect;
 use kwikpaste_setup::install::{self, Source};
 use kwikpaste_setup::manifest::{Identity, Manifest, PLAN_FILE, STUB_FILE};
 use kwikpaste_setup::payload::{self, Corrupt, Embedded};
@@ -154,6 +154,8 @@ fn install_from(temp: &Path, manifest: &Manifest, options: &Options) -> i32 {
         target.scope
     );
 
+    let child = temp.join(identity.exe_name());
+    let parameters = format!("--setup {}", cli::passthrough(options));
     let code = if options.silent {
         if needs_admin {
             let parameters = format!(
@@ -162,19 +164,17 @@ fn install_from(temp: &Path, manifest: &Manifest, options: &Options) -> i32 {
                 cli::quote(&temp.display().to_string())
             );
             run_elevated(&temp.join(STUB_FILE), &parameters)
+        } else if options.update {
+            // 后台静默更新交给新版主程序装：它在右下角接着画进度条（前台全屏时不画）。
+            run_and_wait(&child, &parameters)
         } else {
             install_silently(temp, options)
         }
     } else {
-        let child = temp.join(identity.exe_name());
-        let parameters = format!("--setup {}", cli::passthrough(options));
         let mut code = if needs_admin {
             run_elevated(&child, &parameters)
         } else {
-            process::run_and_wait(&child, &parameters).unwrap_or_else(|error| {
-                log::error!("{error:#}");
-                EXIT_FAILED
-            })
+            run_and_wait(&child, &parameters)
         };
         if code == EXIT_ELEVATION_REQUIRED {
             let parameters = format!(
@@ -192,6 +192,13 @@ fn install_from(temp: &Path, manifest: &Manifest, options: &Options) -> i32 {
     code
 }
 
+fn run_and_wait(program: &Path, parameters: &str) -> i32 {
+    process::run_and_wait(program, parameters).unwrap_or_else(|error| {
+        log::error!("{error:#}");
+        EXIT_FAILED
+    })
+}
+
 fn run_elevated(program: &Path, parameters: &str) -> i32 {
     match process::run_elevated(program, parameters, true) {
         Ok(code) => code.unwrap_or(EXIT_FAILED),
@@ -207,22 +214,7 @@ fn run_elevated(program: &Path, parameters: &str) -> i32 {
 }
 
 fn install_silently(dir: &Path, options: &Options) -> i32 {
-    let source = match Source::load(dir) {
-        Ok(source) => source,
-        Err(error) => {
-            log::error!("{error:#}");
-            return EXIT_FAILED;
-        }
-    };
-    let installed: Option<Installed> = detect::detect(&source.manifest.identity, &SystemRegistry);
-    let plan = Plan::unattended(&source.manifest.identity, options, installed.as_ref());
-    match install::install(
-        &source,
-        &plan,
-        &SystemRegistry,
-        installed.as_ref(),
-        &mut |_| {},
-    ) {
+    match Source::load(dir).and_then(|source| install::unattended(&source, options, &mut |_| {})) {
         Ok(()) => 0,
         Err(error) => {
             log::error!("installing failed: {error:#}");

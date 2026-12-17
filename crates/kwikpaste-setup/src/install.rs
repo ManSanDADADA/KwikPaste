@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
-use crate::detect::Installed;
+use crate::cli::Options;
+use crate::detect::{self, Installed};
 use crate::manifest::{MANIFEST_FILE, Manifest, STUB_FILE, UNINSTALLER, relative_path};
 use crate::plan::{Plan, registry_entries};
-use crate::registry::Registry;
+use crate::registry::{Registry, SystemRegistry};
 use crate::{payload, process, shortcut};
 
 /// 解压好的安装数据（外壳解压到临时目录的内容）。
@@ -26,6 +27,18 @@ impl Source {
             manifest: Manifest::load(&dir.join(MANIFEST_FILE))?,
         })
     }
+}
+
+/// 无人值守安装（`/S`）：按命令行和已装位置定计划，装 `source` 里解压好的文件。
+pub fn unattended(
+    source: &Source,
+    options: &Options,
+    progress: &mut dyn FnMut(f32),
+) -> anyhow::Result<()> {
+    let identity = &source.manifest.identity;
+    let installed = detect::detect(identity, &SystemRegistry);
+    let plan = Plan::unattended(identity, options, installed.as_ref());
+    install(source, &plan, &SystemRegistry, installed.as_ref(), progress)
 }
 
 /// 按计划安装。`progress` 收到 0–1 的进度。

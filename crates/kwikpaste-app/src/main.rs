@@ -14,6 +14,7 @@ mod preferences;
 mod selftest;
 #[cfg(target_os = "windows")]
 mod setup;
+mod update_toast;
 
 use gpui::{App, Application};
 

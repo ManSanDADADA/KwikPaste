@@ -203,6 +203,23 @@ impl Panel {
         Ok(())
     }
 
+    /// 配置更新进度条：状态栏层级、鼠标穿透、应用失活时也不隐藏，不激活地放到最前。返回窗口号，
+    /// 宿主据此在“有没有窗口可见”的判断里排除它。
+    pub fn install_toast(&self) -> io::Result<isize> {
+        let window = self
+            .window()
+            .ok_or_else(|| io::Error::other("the toast view has no window"))?;
+        hide_window_buttons(&window);
+        window.setLevel(25);
+        window.setIgnoresMouseEvents(true);
+        window.setHidesOnDeactivate(false);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::Stationary | NSWindowCollectionBehavior::CanJoinAllSpaces,
+        );
+        window.orderFrontRegardless();
+        Ok(window.windowNumber())
+    }
+
     /// 窗口外框，换成以主屏左上角为原点、向下为正的 point（见 [`cursor_screen`]）。
     pub fn flipped_frame(&self) -> Option<Rect> {
         self.window().map(|window| flip(window.frame()))

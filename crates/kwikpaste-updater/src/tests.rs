@@ -16,15 +16,21 @@ use crate::verify::testing::TestKey;
 struct NullUi {
     available: Mutex<Vec<UpdateStatus>>,
     prompts: Mutex<Vec<UpdateStatus>>,
-    idle: Mutex<Option<Duration>>,
+    /// 没有窗口可见、前台不是全屏：可以静默安装。
+    allowed: Mutex<bool>,
+    progress: Mutex<Vec<Option<f32>>>,
     /// 模拟前台全屏：不许弹更新窗。
     paused: Mutex<bool>,
 }
 
 impl UpdaterUi for NullUi {
-    fn idle_duration(&self) -> HostFuture<'_, Option<Duration>> {
-        let idle = *self.idle.lock().unwrap();
-        Box::pin(async move { idle })
+    fn silent_install_allowed(&self) -> HostFuture<'_, bool> {
+        let allowed = *self.allowed.lock().unwrap();
+        Box::pin(async move { allowed })
+    }
+
+    fn silent_progress(&self, _version: &str, progress: Option<f32>) {
+        self.progress.lock().unwrap().push(progress);
     }
 
     fn prompt_update(&self, status: UpdateStatus) {
@@ -47,6 +53,16 @@ impl UpdaterUi for NullUi {
     }
 
     fn open_url(&self, _url: &str) {}
+}
+
+impl Updater {
+    /// 调度器里的静默安装，去掉另起任务这一层，便于断言结果。
+    async fn install_ready(&self) -> Result<()> {
+        match self.silent_ready_version() {
+            Some(version) => self.install_inner(&version, true).await,
+            None => Ok(()),
+        }
+    }
 }
 
 fn platform_keys() -> serde_json::Value {
@@ -150,7 +166,7 @@ fn remove_package(updater: &Updater) {
 }
 
 #[test]
-fn silent_update_downloads_without_prompt_or_badge_and_waits_for_idle() {
+fn silent_update_downloads_without_prompt_or_badge_and_installs_when_allowed() {
     let key = TestKey::generate();
     let installer = b"MZ silent installer";
     let files = Server::start(vec![Reply::ok(installer.to_vec())]);
@@ -201,15 +217,20 @@ fn silent_update_downloads_without_prompt_or_badge_and_waits_for_idle() {
             .is_none()
     );
 
-    // None 表示仍有窗口（或查询失败）；系统即使已空闲也不能安装。
-    test.block_on(updater.install_when_idle()).unwrap();
+    // 下载把进度条推到 70%；有窗口可见或前台全屏时推迟安装，进度条收起。
+    test.block_on(updater.install_ready()).unwrap();
     assert!(journal.lock().unwrap().is_empty());
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(599));
-    test.block_on(updater.install_when_idle()).unwrap();
-    assert!(journal.lock().unwrap().is_empty());
+    assert_eq!(
+        *ui.progress.lock().unwrap(),
+        [Some(0.), Some(SILENT_DOWNLOAD_SHARE), None]
+    );
 
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(600));
-    test.block_on(updater.install_when_idle()).unwrap();
+    *ui.allowed.lock().unwrap() = true;
+    test.block_on(updater.install_ready()).unwrap();
+    assert_eq!(
+        ui.progress.lock().unwrap().last(),
+        Some(&Some(SILENT_DOWNLOAD_SHARE))
+    );
     let events = journal.lock().unwrap();
     assert_eq!(events[0], "host: stop_input");
     assert!(
@@ -254,8 +275,8 @@ fn non_writable_install_prompts_every_three_days_and_keeps_badge() {
         Some("2.0.1")
     );
     assert!(!updater.status().update.unwrap().downloaded);
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(600));
-    test.block_on(updater.install_when_idle()).unwrap();
+    *ui.allowed.lock().unwrap() = true;
+    test.block_on(updater.install_ready()).unwrap();
     assert!(journal.lock().unwrap().is_empty());
 
     // 三天后再弹；前台全屏时这次不弹也不记，下次检查再弹。
@@ -309,8 +330,8 @@ fn silent_update_not_installed_three_days_after_release_falls_back_to_prompt() {
     assert_eq!(ui.prompts.lock().unwrap().len(), 1);
     assert!(ui.available.lock().unwrap()[0].update.is_some());
     assert!(updater.silent_ready_version().is_none());
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(600));
-    test.block_on(updater.install_when_idle()).unwrap();
+    *ui.allowed.lock().unwrap() = true;
+    test.block_on(updater.install_ready()).unwrap();
     assert!(journal.lock().unwrap().is_empty());
 }
 
@@ -338,8 +359,8 @@ fn failed_handoff_version_falls_back_to_prompt_for_good() {
         true,
     );
     assert!(test.block_on(updater.run_auto_check()));
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(600));
-    assert!(test.block_on(updater.install_when_idle()).is_err());
+    *ui.allowed.lock().unwrap() = true;
+    assert!(test.block_on(updater.install_ready()).is_err());
     assert!(
         journal.lock().unwrap().iter().any(
             |event| event.starts_with("spawn KwikPaste.exe") && event.contains("--auto-launch")
@@ -415,7 +436,6 @@ fn silent_nsis_parameters_and_hidden_restart_arguments_preserve_manual_mode() {
         Vec::<OsString>::new()
     );
     assert_eq!(nsis::parameters(&[], false), "/P /R /UPDATE /ARGS");
-    assert_eq!(scheduler::IDLE_POLL, Duration::from_secs(60));
 }
 
 #[test]
@@ -469,8 +489,8 @@ fn silent_download_still_verifies_the_signature() {
     );
     assert!(test.block_on(updater.run_auto_check()));
     assert!(!updater.status().update.unwrap().downloaded);
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(600));
-    test.block_on(updater.install_when_idle()).unwrap();
+    *ui.allowed.lock().unwrap() = true;
+    test.block_on(updater.install_ready()).unwrap();
     assert!(journal.lock().unwrap().is_empty());
     assert!(ui.prompts.lock().unwrap().is_empty());
     assert!(test.core.settings().update.prompted_version.is_none());
@@ -761,11 +781,11 @@ fn staging_failure_keeps_scheduler_alive_and_exposes_a_manual_retry() {
     );
     std::fs::write(&updater.0.exe, b"MZ old").unwrap();
     assert!(test.block_on(updater.run_auto_check()));
-    *ui.idle.lock().unwrap() = Some(Duration::from_secs(600));
+    *ui.allowed.lock().unwrap() = true;
     *lock(&updater.0.scheduler) = Some(test.core.runtime().spawn(std::future::pending()));
     let staged = updater.0.exe.with_extension("exe.new");
     std::fs::create_dir(&staged).unwrap();
-    assert!(test.block_on(updater.install_when_idle()).is_err());
+    assert!(test.block_on(updater.install_ready()).is_err());
     assert!(
         lock(&updater.0.scheduler)
             .as_ref()

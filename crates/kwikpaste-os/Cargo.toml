@@ -97,7 +97,22 @@ features = [
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
 workspace = true
-features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "libc"]
+features = [
+    "std",
+    "CGDirectDisplay",
+    "CGError",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGGeometry",
+    "CGRemoteOperation",
+    "CGWindow",
+    "libc",
+]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-foundation]
+workspace = true
+features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"]
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 workspace = true

@@ -33,8 +33,8 @@ mod testing;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use chrono::Utc;
@@ -60,12 +60,21 @@ use usage::UsageState;
 /// 发行说明页。
 const RELEASE_NOTES_URL: &str = "https://github.com/ManSanDADADA/KwikPaste/releases/tag/v";
 
-/// 更新器需要宿主做的事：静默更新的空闲查询，以及非静默更新与公告的 UI。
+/// 静默更新的进度条里下载占的份额，其余是安装（Windows 安装版由安装器接着画）。
+pub const SILENT_DOWNLOAD_SHARE: f32 = 0.7;
+/// 装好后进度条在 100% 停一下再随进程消失，不然装得快时只看到它停在 70% 就没了。
+pub const SILENT_DONE_HOLD: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// 更新器需要宿主做的事：静默更新的时机与进度条，以及非静默更新与公告的 UI。
 pub trait UpdaterUi: Send + Sync + 'static {
-    /// 所有应用窗口（含原生对话框）均不可见时返回系统空闲时长；有窗口或查询失败返回 None。
-    fn idle_duration(&self) -> HostFuture<'_, Option<Duration>> {
-        Box::pin(async { None })
+    /// 现在能不能静默安装：应用窗口（含原生对话框，不含更新进度条）都不可见，前台也不是全屏。
+    fn silent_install_allowed(&self) -> HostFuture<'_, bool> {
+        Box::pin(async { false })
     }
+
+    /// 静默更新的进度：`Some(0–1)` 显示或推进右下角的进度条，`None` 收起。前台全屏时由宿主自己
+    /// 不显示。在后台线程回调。
+    fn silent_progress(&self, _version: &str, _progress: Option<f32>) {}
 
     /// 扩展状态变化；在后台线程回调，由宿主送进已有 UI 消息队列。
     fn extensions_changed(&self, _status: Vec<extensions::ExtensionStatus>) {}
@@ -245,7 +254,7 @@ impl Updater {
     }
 
     /// 开始后台调度（重复调用无效）：清理上次更新留下的临时文件，8 秒后检查并发布状态（顺带拉公告），
-    /// 之后每小时维护扩展、统计与检查；已下载的静默更新每分钟等一次空闲（见 [`scheduler`]）。
+    /// 之后每小时维护扩展、统计与检查；静默更新下载好就装，被推迟的每分钟再试一次（见 [`scheduler`]）。
     pub fn start(&self) {
         let mut scheduler = lock(&self.0.scheduler);
         if scheduler.is_some() {
@@ -258,9 +267,9 @@ impl Updater {
             tokio::time::sleep(scheduler::INITIAL_DELAY).await;
             let mut last_success = None;
             let mut checks = tokio::time::interval(scheduler::TICK);
-            let mut idle = tokio::time::interval(scheduler::IDLE_POLL);
+            let mut install = tokio::time::interval(scheduler::INSTALL_POLL);
             checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            install.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     _ = checks.tick() => {
@@ -272,21 +281,13 @@ impl Updater {
                             if updater.run_auto_check().await {
                                 last_success = Some(Utc::now());
                             }
+                            updater.install_silently().await;
                         } else {
                             usage::schedule(&updater.0.core, &updater.0.usage);
                         }
                     }
-                    _ = idle.tick(), if updater.silent_ready_version().is_some() => {
-                        // 交接会 stop() 调度器，另起任务避免把交接自身取消在关库中途。
-                        let installer = updater.clone();
-                        if let Err(err) = hop(updater.0.core.runtime(), async move {
-                            if let Err(err) = installer.install_when_idle().await {
-                                log::warn!("silent update install failed: {err}");
-                            }
-                            Ok(())
-                        }).await {
-                            log::warn!("silent update task failed: {err}");
-                        }
+                    _ = install.tick(), if updater.silent_ready_version().is_some() => {
+                        updater.install_silently().await;
                     }
                 }
             }
@@ -412,6 +413,7 @@ impl Updater {
                 return Ok(());
             }
             if !inner.kind.can_update_silently(&inner.exe) {
+                inner.ui.silent_progress(version, None);
                 if let Some(pending) = lock(&inner.pending).as_mut() {
                     pending.silent = false;
                 }
@@ -419,14 +421,13 @@ impl Updater {
                 self.prompt(inner.status()).await;
                 return Ok(());
             }
-            if inner
-                .ui
-                .idle_duration()
-                .await
-                .is_none_or(|idle| idle < scheduler::INSTALL_IDLE)
-            {
+            if !inner.ui.silent_install_allowed().await {
+                inner.ui.silent_progress(version, None);
                 return Ok(());
             }
+            inner
+                .ui
+                .silent_progress(version, Some(SILENT_DOWNLOAD_SHARE));
         }
         let package = {
             let pending = lock(&inner.pending);
@@ -450,6 +451,11 @@ impl Updater {
             from: inner.core.info().version.to_string(),
             to: version.to_owned(),
             stop_scheduler: &|| self.stop(),
+            progress: &|value| {
+                if silent {
+                    inner.ui.silent_progress(version, Some(value));
+                }
+            },
         };
         log::info!("installing update {version} ({:?})", inner.kind);
 
@@ -463,6 +469,9 @@ impl Updater {
             other_kind => Err(anyhow!("{other_kind:?} cannot install updates here")),
         };
         if installed.is_err() {
+            if silent {
+                inner.ui.silent_progress(version, None);
+            }
             inner.mark_silent_failed(version).await;
             if let Some(pending) = lock(&inner.pending).as_mut()
                 && pending.candidate.version.to_string() == version
@@ -489,10 +498,8 @@ impl Updater {
         if let Some(update) = &status.update
             && silent
         {
-            if !update.downloaded
-                && let Err(err) = self.download_inner(&update.version, &|_| {}).await
-            {
-                log::warn!("silent update download failed: {err}");
+            if !update.downloaded {
+                self.download_silently(&update.version).await;
             }
             return true;
         }
@@ -534,12 +541,43 @@ impl Updater {
             .map(|pending| pending.candidate.version.to_string())
     }
 
-    /// 下载后轮询；只有宿主确认所有窗口不可见且连续十分钟没有输入才交接。
-    async fn install_when_idle(&self) -> Result<()> {
-        if let Some(version) = self.silent_ready_version() {
-            self.install_inner(&version, true).await?;
+    /// 后台下载静默更新，进度条按整数百分比推进（下载占 [`SILENT_DOWNLOAD_SHARE`]）；失败时收起，
+    /// 下次检查再下。成功时进度条留着，紧接着的安装决定接着画还是收起。
+    async fn download_silently(&self, version: &str) {
+        let ui = &self.0.ui;
+        let reported = AtomicU32::new(0);
+        ui.silent_progress(version, Some(0.));
+        let report = |progress: DownloadProgress| {
+            let value =
+                progress.progress.unwrap_or(0.).clamp(0., 1.) as f32 * SILENT_DOWNLOAD_SHARE;
+            let percent = (value * 100.) as u32;
+            if reported.swap(percent, Ordering::Relaxed) != percent {
+                ui.silent_progress(version, Some(value));
+            }
+        };
+        if let Err(err) = self.download_inner(version, &report).await {
+            log::warn!("silent update download failed: {err}");
+            ui.silent_progress(version, None);
         }
-        Ok(())
+    }
+
+    /// 有已下载的静默更新就试着装；宿主不允许（有窗口、前台全屏）时这次不装。交接会 stop() 调度器，
+    /// 另起任务避免把交接自身取消在关库中途。
+    async fn install_silently(&self) {
+        let Some(version) = self.silent_ready_version() else {
+            return;
+        };
+        let installer = self.clone();
+        if let Err(err) = hop(self.0.core.runtime(), async move {
+            if let Err(err) = installer.install_inner(&version, true).await {
+                log::warn!("silent update install failed: {err}");
+            }
+            Ok(())
+        })
+        .await
+        {
+            log::warn!("silent update task failed: {err}");
+        }
     }
 
     /// 上次更新留下的临时目录（一天以前的）和便携版的 `.old` / `.new`。

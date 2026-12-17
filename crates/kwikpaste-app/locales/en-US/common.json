@@ -92,6 +92,7 @@
     "progress": "Download progress: {{progress}}%",
     "releaseNotes": "View Release Notes",
     "retry": "Retry",
+    "silentTitle": "Updating KwikPaste {{version}}",
     "title": "Software Update",
     "unsupported": "No release notes were provided for this version.",
     "updatingTitle": "Updating KwikPaste"

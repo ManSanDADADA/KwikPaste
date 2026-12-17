@@ -516,7 +516,11 @@ struct Ui {
 }
 
 enum UiRequest {
-    IdleDuration(oneshot::Sender<Option<Duration>>),
+    SilentInstallAllowed(oneshot::Sender<bool>),
+    SilentProgress {
+        version: String,
+        progress: Option<f32>,
+    },
     Extensions(Vec<ExtensionStatus>),
     Update(Box<UpdateStatus>),
     Prompt(Box<UpdateStatus>),
@@ -524,19 +528,29 @@ enum UiRequest {
 }
 
 impl UpdaterUi for Ui {
-    fn idle_duration(&self) -> HostFuture<'_, Option<Duration>> {
+    fn silent_install_allowed(&self) -> HostFuture<'_, bool> {
         Box::pin(async move {
             let (reply, result) = oneshot::channel();
             if self
                 .requests
-                .send(UiRequest::IdleDuration(reply))
+                .send(UiRequest::SilentInstallAllowed(reply))
                 .await
                 .is_err()
             {
-                return None;
+                return false;
             }
-            result.await.unwrap_or(None)
+            result.await.unwrap_or(false)
         })
+    }
+
+    fn silent_progress(&self, version: &str, progress: Option<f32>) {
+        let request = UiRequest::SilentProgress {
+            version: version.to_owned(),
+            progress,
+        };
+        if self.requests.try_send(request).is_err() {
+            log::debug!("the update progress window is no longer available");
+        }
     }
 
     fn extensions_changed(&self, status: Vec<ExtensionStatus>) {
@@ -615,19 +629,13 @@ impl Global for UpdateWindowHost {}
 
 fn serve_ui(request: UiRequest, cx: &mut App) {
     match request {
-        UiRequest::IdleDuration(reply) => {
-            let idle = if any_app_window_visible() {
-                None
-            } else {
-                match kwikpaste_os::idle::duration() {
-                    Ok(duration) => Some(duration),
-                    Err(err) => {
-                        log::warn!("system idle time is unavailable: {err}");
-                        None
-                    }
-                }
-            };
-            let _ = reply.send(idle);
+        UiRequest::SilentInstallAllowed(reply) => {
+            let toast = crate::update_toast::native_id(cx);
+            let _ =
+                reply.send(!any_app_window_visible_except(toast) && !foreground_is_fullscreen());
+        }
+        UiRequest::SilentProgress { version, progress } => {
+            crate::update_toast::set(&version, progress, cx);
         }
         UiRequest::Extensions(status) => {
             if let Some(state) = cx
@@ -670,41 +678,63 @@ fn serve_ui(request: UiRequest, cx: &mut App) {
     }
 }
 
-/// 枚举本进程的原生顶层窗口，覆盖 GPUI 窗口以及后台线程打开的系统对话框。
+#[cfg(target_os = "macos")]
+use kwikpaste_os::mac::trigger_pause::foreground_is_fullscreen;
+#[cfg(target_os = "windows")]
+use kwikpaste_os::win::trigger_pause::foreground_is_fullscreen;
+
 #[cfg(target_os = "windows")]
 pub(super) fn any_app_window_visible() -> bool {
+    any_app_window_visible_except(None)
+}
+
+/// 枚举本进程的原生顶层窗口，覆盖 GPUI 窗口以及后台线程打开的系统对话框；`ignored`（HWND）不算。
+#[cfg(target_os = "windows")]
+fn any_app_window_visible_except(ignored: Option<isize>) -> bool {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
     };
 
+    struct Search {
+        ignored: Option<isize>,
+        visible: bool,
+    }
+
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
+        // SAFETY: data 指向本次同步枚举期间存活的 Search。
+        let search = unsafe { &mut *(data as *mut Search) };
         let mut process = 0;
         // SAFETY: EnumWindows 提供有效窗口，输出指针指向栈上的 u32。
         unsafe { GetWindowThreadProcessId(window, &mut process) };
-        if process == std::process::id() && unsafe { IsWindowVisible(window) } != 0 {
-            // SAFETY: data 指向本次同步枚举期间存活的 bool。
-            unsafe { *(data as *mut bool) = true };
+        if process == std::process::id()
+            && search.ignored != Some(window as isize)
+            && unsafe { IsWindowVisible(window) } != 0
+        {
+            search.visible = true;
         }
         1
     }
 
-    let mut visible = false;
-    // SAFETY: 回调不保留指针，visible 在同步枚举完成前一直有效。
-    if unsafe { EnumWindows(Some(visit), (&mut visible as *mut bool) as LPARAM) } == 0 {
+    let mut search = Search {
+        ignored,
+        visible: false,
+    };
+    // SAFETY: 回调不保留指针，search 在同步枚举完成前一直有效。
+    if unsafe { EnumWindows(Some(visit), (&mut search as *mut Search) as LPARAM) } == 0 {
         log::warn!(
             "could not enumerate application windows: {}",
             std::io::Error::last_os_error()
         );
         return true;
     }
-    visible
+    search.visible
 }
 
 /// 在主线程查询 NSApplication 的全部窗口，包含 NSAlert、面板及编辑器；状态栏图标自己的
-/// `NSStatusBarWindow` 一直可见，不算。
+/// `NSStatusBarWindow` 一直可见，不算，`ignored`（窗口号）也不算。
 #[cfg(target_os = "macos")]
-fn any_app_window_visible() -> bool {
+fn any_app_window_visible_except(ignored: Option<isize>) -> bool {
     use objc2::runtime::{AnyClass, NSObjectProtocol};
 
     let Some(main_thread) = objc2::MainThreadMarker::new() else {
@@ -716,7 +746,9 @@ fn any_app_window_visible() -> bool {
         .windows()
         .iter()
         .any(|window| {
-            window.isVisible() && status_bar.is_none_or(|class| !window.isKindOfClass(class))
+            window.isVisible()
+                && ignored != Some(window.windowNumber())
+                && status_bar.is_none_or(|class| !window.isKindOfClass(class))
         })
 }
 

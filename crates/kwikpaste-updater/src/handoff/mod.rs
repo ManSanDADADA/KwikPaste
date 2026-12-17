@@ -158,6 +158,8 @@ pub(crate) struct Handoff<'a> {
     pub to: String,
     /// 仅在准备和交接记录都成功后停止调度，失败时保留后台检查。
     pub stop_scheduler: &'a (dyn Fn() + Sync),
+    /// 本进程自己换包时（便携版、macOS）推进静默更新的进度条；安装版由安装器接着画。
+    pub progress: &'a (dyn Fn(f32) + Sync),
 }
 
 impl Handoff<'_> {
@@ -224,11 +226,14 @@ impl Handoff<'_> {
             .with_context(|| format!("failed to read {:?}", package.file))?;
         crate::verify::verify(&bytes, &package.signature, &package.public_key)?;
         let binary = portable::extract_binary(&bytes)?;
+        (self.progress)(0.8);
         portable::replace_binary(&self.exe, &binary)?;
         log::info!("replaced {:?} with {}", self.exe, self.to);
+        (self.progress)(0.9);
 
         self.write_record("portable")?;
         self.shutdown().await;
+        self.progress_done().await;
         self.host.remove_tray().await;
         self.host.release_single_instance().await;
         if let Err(err) = self.launcher.spawn(&self.exe, &self.args) {
@@ -263,11 +268,14 @@ impl Handoff<'_> {
             fs::remove_dir_all(&extracted).ok();
         }
         macos::extract_app(&bytes, &extracted)?;
+        (self.progress)(0.85);
         macos::swap_bundle(bundle, &extracted, self.launcher, !self.silent)?;
         log::info!("replaced {bundle:?} with {}", self.to);
+        (self.progress)(0.95);
 
         self.write_record("app")?;
         self.shutdown().await;
+        self.progress_done().await;
         self.host.remove_tray().await;
         self.host.release_single_instance().await;
         let (program, args) =
@@ -289,6 +297,14 @@ impl Handoff<'_> {
             Ok(Ok(())) => {}
             Ok(Err(err)) => log::warn!("core shutdown before update failed: {err}"),
             Err(_) => log::warn!("core shutdown before update timed out"),
+        }
+    }
+
+    /// 静默更新的进度条走到 100% 并停一下（见 [`crate::SILENT_DONE_HOLD`]）。
+    async fn progress_done(&self) {
+        (self.progress)(1.);
+        if self.silent {
+            tokio::time::sleep(crate::SILENT_DONE_HOLD).await;
         }
     }
 
