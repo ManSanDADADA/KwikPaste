@@ -77,10 +77,9 @@ mod translate;
 mod wetype;
 
 const WINDOW_MIN_SIZE: gpui::Size<gpui::Pixels> = size(px(640.), px(480.));
-/// 侧栏展开、收起时的宽度（rem）和过渡时长。
+/// 侧栏展开、收起时的宽度（rem）。
 const SIDEBAR_WIDTH: f32 = 11.875;
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 4.;
-const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
 /// 侧栏二级项比一级项多缩进的量（间距单位）。
 const NESTED_NAV_INDENT: f32 = 3.5;
 
@@ -302,8 +301,7 @@ struct Preferences {
     sidebar_collapsed: bool,
     /// 窄窗里临时展开的导航不写回偏好，选中页面或拉宽窗口时收起。
     narrow_sidebar_open: bool,
-    /// 侧栏宽度过渡的开始时间；过渡结束后清掉。
-    sidebar_transition: Option<Instant>,
+    sidebar_transition: Option<navigation::SidebarTransition>,
     settings: Settings,
     window_handle: AnyWindowHandle,
     changes: cleanup::Changes,

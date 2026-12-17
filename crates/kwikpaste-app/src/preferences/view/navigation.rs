@@ -1,41 +1,79 @@
 //! 偏好窗口的导航、搜索框及页面间跳转。侧栏展开状态持久化，搜索临时展开不改用户偏好。
 use super::*;
 
+/// 从点击时的实际宽度和滚动位置继续，途中反向不跳到端点。
+#[derive(Clone, Copy)]
+pub(super) struct SidebarTransition {
+    start: Instant,
+    openness: f32,
+    scroll_y: gpui::Pixels,
+}
+
+/// 优先保证父项可见，下面只计入同一屏放得下的子项。
+fn last_visible_child(handle: &ScrollHandle, index: usize, children: usize) -> usize {
+    let Some(parent) = handle.bounds_for_item(index) else {
+        return index;
+    };
+    let bottom = parent.top() + handle.bounds().size.height;
+    (index + 1..=index + children)
+        .take_while(|&child| {
+            handle
+                .bounds_for_item(child)
+                .is_some_and(|row| row.bottom() <= bottom)
+        })
+        .last()
+        .unwrap_or(index)
+}
+
 impl Preferences {
-    /// 先保证当前项可见。点开扩展目录时顺带露出放得下的子项，避免短窗口把父项顶出视口。
+    /// 等菜单布局完成后再定位，避免使用上一次展开状态的行号。
     fn reveal_nav_item(&self, index: usize, children: usize, window: &mut Window) {
         let handle = self.sidebar_scroll.clone();
         window.on_next_frame(move |window, _| {
-            let mut target = index;
-            if let Some(parent) = handle.bounds_for_item(index) {
-                let bottom = parent.top() + handle.bounds().size.height;
-                for child in index + 1..=index + children {
-                    if handle
-                        .bounds_for_item(child)
-                        .is_none_or(|row| row.bottom() > bottom)
-                    {
-                        break;
-                    }
-                    target = child;
-                }
-            }
-            handle.scroll_to_item(target);
+            handle.scroll_to_item(last_visible_child(&handle, index, children));
             window.refresh();
         });
     }
 
-    /// 侧栏宽度过渡的进度（0–1，已缓动）；没有过渡时为 `None`。
-    fn sidebar_progress(&mut self, window: &mut Window) -> Option<f32> {
-        let start = self.sidebar_transition?;
-        let linear = start.elapsed().as_secs_f32() / SIDEBAR_TRANSITION.as_secs_f32();
-        if linear >= 1. {
+    /// 宽度、文字、收起按钮和溢出滚动共用同一条缓动曲线。
+    fn sidebar_progress(&mut self, window: &mut Window) -> f32 {
+        let Some(transition) = self.sidebar_transition else {
+            return 1.;
+        };
+        let t = transition.start.elapsed().as_secs_f32() / theme::motion::MID.as_secs_f32();
+        if t >= 1. {
             self.sidebar_transition = None;
-            return None;
+            return 1.;
         }
 
         window.request_animation_frame();
-        // 缓出（三次）：开头快、收尾慢。
-        Some(1. - (1. - linear).powi(3))
+        t * t * (3. - 2. * t)
+    }
+
+    /// 扩展是列表末组。过渡期间保留子项的占位，只平滑补偿收起后超出的滚动量。
+    fn slide_extension_scroll(
+        &self,
+        index: usize,
+        children: usize,
+        collapsed: bool,
+        progress: f32,
+    ) {
+        let Some(transition) = self.sidebar_transition else {
+            return;
+        };
+        let handle = &self.sidebar_scroll;
+        let last = last_visible_child(handle, index, children);
+        let Some(row) = handle.bounds_for_item(last) else {
+            return;
+        };
+        let from = transition.scroll_y;
+        let limit = (handle.bounds().bottom() - row.bottom()).min(px(0.));
+        let to = if collapsed {
+            from.max(limit)
+        } else {
+            from.min(limit)
+        };
+        handle.set_offset(gpui::point(px(0.), from + (to - from) * progress));
     }
 
     /// 列表分栏和搜索至少保留约 20 rem，极窄时只临时收起侧栏。
@@ -77,29 +115,21 @@ impl Preferences {
         let collapsed = self.using_icon_sidebar(window);
         let searching = !self.search_query.trim().is_empty();
         let progress = self.sidebar_progress(window);
-        let (from, to) = if collapsed {
-            (SIDEBAR_WIDTH, SIDEBAR_COLLAPSED_WIDTH)
-        } else {
-            (SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH)
-        };
-        let width = progress.map_or(to, |progress| from + (to - from) * progress);
-        // 过渡中文字仍在：收起时前半程淡出，展开时后半程淡入；侧栏裁掉放不下的部分。
-        let show_labels = !collapsed || progress.is_some();
-        let label_opacity = progress.map_or(1., |progress| {
-            if collapsed {
-                (1. - progress * 2.).max(0.)
-            } else {
-                (progress * 2. - 1.).max(0.)
-            }
+        let target = if collapsed { 0. } else { 1. };
+        let openness = self.sidebar_transition.map_or(target, |start| {
+            start.openness + (target - start.openness) * progress
         });
-        // 二级项的缩进跟着侧栏宽度一起过渡，收起后和一级图标对齐。
-        let nested_indent = NESTED_NAV_INDENT
-            * match (collapsed, progress) {
-                (true, Some(progress)) => 1. - progress,
-                (true, None) => 0.,
-                (false, Some(progress)) => progress,
-                (false, None) => 1.,
-            };
+        let width = SIDEBAR_COLLAPSED_WIDTH + (SIDEBAR_WIDTH - SIDEBAR_COLLAPSED_WIDTH) * openness;
+        let label_opacity = (openness * 2. - 1.).max(0.);
+        let show_labels = label_opacity > 0.;
+        // 以收起后的可用宽度固定图标列，不随标签、语言和侧栏宽度重新居中。
+        let rem_size = window.rem_size();
+        let padding = space(3.);
+        let rail = rems(SIDEBAR_COLLAPSED_WIDTH).to_pixels(rem_size)
+            - padding.to_pixels(rem_size) * 2.
+            - px(1.);
+        let icon_inset = (rail - rems(1.).to_pixels(rem_size)) * 0.5;
+        let button_inset = (rail - theme::control_height::SM.to_pixels(rem_size)) * 0.5;
         let nav_item = |key: gpui::ElementId,
                         title: gpui::SharedString,
                         icon: PrefIcon,
@@ -114,15 +144,18 @@ impl Preferences {
                 .flex()
                 .flex_none()
                 .items_center()
-                .when(!show_labels, |item| item.justify_center())
-                .gap(space(2.5))
+                .gap(space(2.))
                 .w_full()
                 .h(rems(2.25))
-                .px(space(2.5))
+                .pl(icon_inset)
+                .pr(space(2.5))
                 .when(i18n::language() == i18n::Language::EnUs, |row| {
-                    row.gap(space(2.)).pr(space(1.))
+                    row.gap(space(1.5)).pr(space(1.))
                 })
-                .when(nested, |item| item.pl(space(2.5 + nested_indent)))
+                .when(nested, |item| {
+                    item.pl(icon_inset + space(NESTED_NAV_INDENT).to_pixels(rem_size))
+                        .opacity(label_opacity)
+                })
                 .rounded(theme::radius::LG)
                 .kp_text(TextSize::Sm)
                 // 选中项是中性灰底（同剪贴板面板的当前项），悬停浅一档。
@@ -158,7 +191,7 @@ impl Preferences {
                         div()
                             .min_w_0()
                             .truncate()
-                            .opacity(label_opacity)
+                            .when(!nested, |label| label.opacity(label_opacity))
                             .child(title),
                     )
                 })
@@ -173,38 +206,34 @@ impl Preferences {
             .gap(space(0.5))
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll);
-        let reveal = std::mem::take(&mut self.reveal_sidebar_tab);
+        let reveal =
+            self.sidebar_transition.is_none() && std::mem::take(&mut self.reveal_sidebar_tab);
         let mut index = 0;
         let mut group = None;
         for tab in tabs.iter().filter(|tab| tab.id != TabId::About) {
             if group != Some(tab.group) && group.is_some() {
                 index += 1;
-                nav = if show_labels {
-                    nav.child(
-                        div()
-                            .flex_none()
-                            .mt(space(3.))
-                            .mb(space(0.5))
-                            .px(space(2.5))
-                            .kp_text(TextSize::Xs)
-                            .text_color(tokens.text.muted)
-                            .truncate()
-                            .opacity(label_opacity)
-                            .child(i18n::t(match tab.group {
-                                schema::Group::Clipboard => "preferences:sidebar.clipboard",
-                                _ => "preferences:sidebar.services",
-                            })),
-                    )
+                // 标题与分隔线共用同一高度，避免收尾时下面整组图标上跳。
+                let slot = div().flex_none().h(space(7.5));
+                nav = nav.child(if show_labels {
+                    slot.pt(space(3.))
+                        .px(space(2.5))
+                        .kp_text(TextSize::Xs)
+                        .text_color(tokens.text.muted)
+                        .truncate()
+                        .opacity(label_opacity)
+                        .child(i18n::t(match tab.group {
+                            schema::Group::Clipboard => "preferences:sidebar.clipboard",
+                            _ => "preferences:sidebar.services",
+                        }))
                 } else {
-                    nav.child(
-                        div()
-                            .flex_none()
-                            .h(px(1.))
-                            .mx(space(2.))
-                            .my(space(2.))
-                            .bg(tokens.border.divider),
-                    )
-                };
+                    slot.flex()
+                        .items_center()
+                        .w(rail)
+                        .px(space(2.))
+                        .opacity(1. - openness * 2.)
+                        .child(div().w_full().h(px(1.)).bg(tokens.border.divider))
+                });
             }
             group = Some(tab.group);
             let id = tab.id;
@@ -214,7 +243,19 @@ impl Preferences {
             } else {
                 Vec::new()
             };
-            let submenu_open = !collapsed && self.extension_nav_open && !pages.is_empty();
+            let has_submenu = self.extension_nav_open && !pages.is_empty();
+            let submenu_open = has_submenu && show_labels;
+            if has_submenu && (collapsed || self.tab == TabId::Extensions) {
+                let children = if collapsed {
+                    0
+                } else {
+                    pages
+                        .iter()
+                        .position(|id| Some(id) == open_extension.as_ref())
+                        .map_or(pages.len(), |position| position + 1)
+                };
+                self.slide_extension_scroll(index, children, collapsed, progress);
+            }
             // 二级菜单收起时，打开的扩展页由「扩展」本身显示选中。
             let selected =
                 !searching && id == self.tab && !(open_extension.is_some() && submenu_open);
@@ -279,7 +320,7 @@ impl Preferences {
             }
             nav = nav.child(item);
             index += 1;
-            if !submenu_open {
+            if !has_submenu || (collapsed && self.sidebar_transition.is_none()) {
                 continue;
             }
             // 已安装的扩展各占一个二级项，点开是它自己的设置页。
@@ -297,6 +338,7 @@ impl Preferences {
                         selected,
                         true,
                     )
+                    .when(!show_labels, |item| item.invisible())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_extension_page(extension.clone(), window, cx);
                     })),
@@ -322,7 +364,12 @@ impl Preferences {
             None,
             kwikpaste_ui::IconButtonLook::Text,
         )
-        .on_click(cx.listener(|this, _, window, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.sidebar_transition = (!cx.reduce_motion()).then(|| SidebarTransition {
+                start: Instant::now(),
+                openness,
+                scroll_y: this.sidebar_scroll.offset().y,
+            });
             if this.search_expanded {
                 this.search_expanded = false;
                 this.clear_settings_search(window, cx);
@@ -346,7 +393,6 @@ impl Preferences {
                 }),
                 cx,
             );
-            this.sidebar_transition = (!cx.reduce_motion()).then(Instant::now);
             cx.notify();
         }));
 
@@ -378,15 +424,16 @@ impl Preferences {
                         ),
                 )
             })
-            .when(!show_labels, |line| line.justify_center())
-            .child(toggle);
-        let search = if collapsed || narrow {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(space(8.))
-                .child(
+            .justify_end()
+            .child(toggle.mr(button_inset * (1. - openness)));
+        // 搜索按钮留在输入框前缀的位置，输入框和快捷键提示随标签淡出。
+        let input_opacity = if narrow { 0. } else { label_opacity };
+        let search = div()
+            .relative()
+            .flex_none()
+            .h(space(8.))
+            .when(input_opacity < 1., |row| {
+                row.child(
                     kwikpaste_ui::icon_button(
                         cx,
                         "preferences-sidebar-search",
@@ -395,13 +442,17 @@ impl Preferences {
                         None,
                         kwikpaste_ui::IconButtonLook::Text,
                     )
+                    .absolute()
+                    .left(button_inset)
+                    .top(space(1.))
+                    .opacity(1. - input_opacity)
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
                 )
-                .into_any_element()
-        } else {
-            Input::sidebar_search(&self.search)
-                .when(
-                    self.search.value(cx).is_empty()
+            })
+            .when(input_opacity > 0., |row| {
+                let input = Input::sidebar_search(&self.search).when(
+                    input_opacity > 0.5
+                        && self.search.value(cx).is_empty()
                         && !self.search.is_focused(window, cx)
                         && i18n::language() == i18n::Language::ZhCn,
                     |input| {
@@ -409,6 +460,7 @@ impl Preferences {
                             div()
                                 .kp_text(TextSize::Xs)
                                 .text_color(tokens.text.muted)
+                                .opacity(input_opacity * 2. - 1.)
                                 .child(if cfg!(target_os = "macos") {
                                     "⌘ K"
                                 } else {
@@ -416,9 +468,9 @@ impl Preferences {
                                 }),
                         )
                     },
-                )
-                .into_any_element()
-        };
+                );
+                row.child(div().opacity(input_opacity).child(input))
+            });
         let about = nav_item(
             "about".into(),
             text::tab_title(TabId::About),
@@ -450,7 +502,7 @@ impl Preferences {
             .h_full()
             .w(rems(width))
             .overflow_hidden()
-            .px(space(3.))
+            .px(padding)
             .pb(space(3.))
             .pt(space(if narrow { 2. } else { 4.5 }))
             .gap(space(if narrow { 1.5 } else { 3.5 }))
@@ -462,7 +514,7 @@ impl Preferences {
                 crate::platform::material::chrome_surface(cx)
             })
             .child(brand)
-            .child(div().flex_none().h(space(8.)).child(search))
+            .child(search)
             .child(nav)
             .child(about)
     }
