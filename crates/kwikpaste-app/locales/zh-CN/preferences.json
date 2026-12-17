@@ -154,7 +154,7 @@
       "privacy": "识别全部在本机完成，图片和识别出的文字都不会上传。",
       "uninstallContent": "卸载后不再识别新图片，已识别的文字会保留。"
     },
-    "ocrModelUninstallContent": "要卸载「{{name}}」吗？截图或历史识别如果正在使用它，将需要重新选择。已识别的文字会保留。",
+    "ocrModelUninstallContent": "要卸载「{{name}}」吗？已识别的文字会保留。",
     "ocrModelUninstallTitle": "卸载识别模型",
     "retry": "重试",
     "screenshot": {
@@ -171,6 +171,11 @@
       "recognitionGroup": "文字识别与翻译",
       "storeHistory": "截图存入剪贴板历史",
       "storeHistoryDescription": "每次截图都存成一条图片记录，识别出的文字跟着它，之后能用文字搜到。关闭时只有复制出去的内容进历史。",
+      "toolbarCapsule": "常用操作放在一行。点「标注」选工具，点「更多」撤销、重做或截长图。",
+      "toolbarGrouped": "标注、撤销和截图操作在同一行，所有工具都能直接点选。",
+      "toolbarStacked": "上排标注和撤销，下排截图操作，适合频繁标注或选区较窄时使用。",
+      "toolbarTitle": "截图工具栏",
+      "toolbarUpdate": "选择会保留。请先在扩展管理中更新截图扩展，才能使用新工具栏。",
       "translate": "翻译语言和服务",
       "translateDisabled": "翻译扩展已停用，启用后即可翻译截图。",
       "translateMissing": "翻译截图需要安装并启用翻译扩展。",
@@ -494,21 +499,28 @@
   "ocrEngine": {
     "columns": {
       "errors": "错字率",
-      "memory": "内存",
-      "speed": "每张"
+      "memory": "峰值内存",
+      "speed": "单张耗时"
     },
-    "description": "用于剪贴板历史。切换只影响之后复制的图片，不会更改截图模型。已下载的模型可离线切换。",
-    "download": "下载 {{size}}",
-    "footnote": "数据为实测参考：41 张测试图，Ryzen 7 9850X3D。识别时内存为峰值。",
+    "compare": "性能对比",
+    "current": "使用中",
+    "description": "切换只影响新复制的图片。模型可离线使用，截图可单独选择。",
+    "download": "下载并使用",
+    "footnote": "基于 41 张测试图和 Ryzen 7 9850X3D 的实测结果，仅供参考。",
+    "forHistory": "历史已选",
+    "forScreenshot": "截图已选",
     "medium": {
       "errors": "0.3%",
       "memory": "710 MB",
       "name": "PP-OCRv6 Medium · 高精度",
       "speed": "1.3 秒",
-      "summary": "适合模糊文字和复杂文档，耗时和内存占用较高"
+      "summary": "适合模糊文字和复杂文档，较慢"
     },
+    "notDownloaded": "未下载",
+    "notSelected": "未选择",
     "recommended": "推荐",
-    "screenshotDescription": "截图识字和截图翻译只使用所选的 PP-OCRv6 模型。首次选择会下载模型，切换时保留其他档位。普通截图无需模型。",
+    "retryDownload": "重试下载",
+    "screenshotDescription": "仅截图识字和翻译需要模型，可与历史识别共用或另选。",
     "screenshotTitle": "截图识别模型",
     "small": {
       "errors": "0.5%",
@@ -533,7 +545,9 @@
     },
     "title": "识别引擎",
     "unavailable": "暂不可用",
-    "useModel": "使用此模型"
+    "uninstallHistory": "剪贴板历史将改用系统识别。",
+    "uninstallScreenshot": "截图识字和翻译需重新选择模型。",
+    "useModel": "使用"
   },
   "overview": {
     "categories": {
@@ -1292,6 +1306,15 @@
       "extensions": {
         "manager": {
           "title": "扩展"
+        },
+        "screenshot": {
+          "toolbarLayout": {
+            "options": {
+              "capsule": "轻量胶囊",
+              "grouped": "分组直达",
+              "stacked": "双层标注"
+            }
+          }
         }
       },
       "history": {

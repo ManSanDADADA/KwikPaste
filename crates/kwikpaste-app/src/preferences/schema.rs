@@ -71,6 +71,7 @@ pub enum TilesKind {
     ListStyle,
     PanelLayout,
     WindowPosition,
+    ScreenshotToolbar,
 }
 
 impl TilesKind {
@@ -81,6 +82,7 @@ impl TilesKind {
             Self::ListStyle => LIST_STYLES,
             Self::PanelLayout => PANEL_LAYOUTS,
             Self::WindowPosition => WINDOW_POSITIONS,
+            Self::ScreenshotToolbar => &["capsule", "grouped", "stacked"],
         }
     }
 }

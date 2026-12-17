@@ -247,7 +247,7 @@ fn customized_settings_round_trip_exactly() {
     expected["extensions"] = serde_json::json!({
         "wetype":{"sendText":true,"sendImage":true,"writeClipboard":true},
         "translate":{"engine":"free","firstLanguage":"","secondLanguage":"","showOnCards":true,"auto":false},
-        "screenshot":{"storeHistory":false}
+        "screenshot":{"storeHistory":false,"toolbarLayout":"capsule"}
     });
     let shortcuts = kwikpaste_core::settings::Shortcuts::default();
     expected["shortcuts"]["screenshot"] = Value::from(shortcuts.screenshot);

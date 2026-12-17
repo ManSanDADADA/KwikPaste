@@ -1,11 +1,17 @@
-//! 截图那一页的设置：三个快捷键、存入历史开关、翻译设置摘要和需要的扩展。
+//! 截图设置：存入历史、工具栏布局、快捷键、翻译设置摘要和需要的扩展。
 
-use gpui::{AnyElement, Context, IntoElement as _, SharedString};
-use kwikpaste_ui::{Button, theme};
+use gpui::{
+    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
+};
+use kwikpaste_core::settings::ScreenshotToolbarLayout;
+use kwikpaste_ui::{
+    Button, KpStyled as _,
+    theme::{self, TextSize, space},
+};
 
 use super::{
-    Preferences, extensions, extensions::Action, ocr_engine::busy, section_block, setting_row,
-    text, translate,
+    Preferences, choices, extensions, extensions::Action, ocr_engine::busy, section_block,
+    setting_row, text, translate,
 };
 use crate::{i18n, preferences::schema};
 
@@ -32,7 +38,51 @@ impl Preferences {
         )
     }
 
-    /// 先列出启动截图的快捷键，识别模型与翻译依赖单独成组。
+    /// 磁贴与截图扩展共享同一设置值；旧扩展仍可预先选择，升级后自动生效。
+    fn screenshot_toolbar(&self, supported: bool, cx: &Context<Self>) -> AnyElement {
+        const PATH: &str = "extensions.screenshot.toolbarLayout";
+        let tokens = theme::semantic(cx);
+        let layout = self.settings.extensions.screenshot.toolbar_layout;
+        let description = if supported {
+            match layout {
+                ScreenshotToolbarLayout::Capsule => key("toolbarCapsule"),
+                ScreenshotToolbarLayout::Grouped => key("toolbarGrouped"),
+                ScreenshotToolbarLayout::Stacked => key("toolbarStacked"),
+            }
+        } else {
+            key("toolbarUpdate")
+        };
+        let tiles = choices::tiles(
+            schema::TilesKind::ScreenshotToolbar,
+            PATH,
+            key("toolbarTitle"),
+            serde_json::json!(layout).as_str(),
+            self.choice_handler(Some(PATH), false, cx),
+            cx,
+        );
+        let row = div()
+            .flex()
+            .flex_col()
+            .py(space(3.))
+            .gap(space(2.))
+            .child(tiles)
+            .child(
+                div()
+                    .kp_text(TextSize::Sm)
+                    .text_color(tokens.text.secondary)
+                    .child(description),
+            )
+            .into_any_element();
+        let row = self.with_patch_feedback(PATH, PATH, row, cx);
+        section_block(
+            Some(key("toolbarTitle")),
+            None,
+            vec![self.target_row(PATH, row, cx)],
+            tokens,
+        )
+    }
+
+    /// 布局与快捷键放在前面，识别模型和翻译依赖单独成组。
     pub(super) fn render_screenshot(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tokens = theme::semantic(cx);
         let mut rows = Vec::new();
@@ -51,7 +101,13 @@ impl Preferences {
                 rows.push(self.target_row(id, entry, cx));
             }
         }
-        let mut blocks = Vec::new();
+        let statuses = extensions::statuses(cx);
+        let supported = statuses
+            .iter()
+            .find(|status| status.id == "screenshot")
+            .and_then(|status| status.installed.as_ref())
+            .is_some_and(|installed| installed.supports_toolbar_layout());
+        let mut blocks = vec![self.screenshot_toolbar(supported, cx)];
         if !rows.is_empty() {
             blocks.push(section_block(
                 Some(text::tab_title(schema::TabId::Shortcuts)),
@@ -60,12 +116,10 @@ impl Preferences {
                 tokens,
             ));
         }
-        let statuses = extensions::statuses(cx);
         let mut recognition = Vec::new();
         // TODO(macOS/Windows ARM64): 提供对应的 PP-OCR 构建后开放模型下载。
         if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
             recognition.push(self.render_ocr_engines(
-                true,
                 kwikpaste_core::extensions::OcrTarget::Screenshot,
                 &statuses,
                 cx,

@@ -155,7 +155,7 @@
       "privacy": "Recognition happens entirely on this device. Neither images nor recognized text are uploaded.",
       "uninstallContent": "New images will no longer be recognized; recognized text is kept."
     },
-    "ocrModelUninstallContent": "Uninstall {{name}}? Choose another model for any feature using it. Previously recognized text will be kept.",
+    "ocrModelUninstallContent": "Uninstall {{name}}? Previously recognized text will be kept.",
     "ocrModelUninstallTitle": "Uninstall recognition model",
     "retry": "Retry",
     "screenshot": {
@@ -172,6 +172,11 @@
       "recognitionGroup": "Text Recognition & Translation",
       "storeHistory": "Save screenshots to clipboard history",
       "storeHistoryDescription": "Every screenshot is saved as an image item with its recognized text, so you can find it by that text later. When off, only what you copy out goes into history.",
+      "toolbarCapsule": "Keep common actions in one row. Open Annotate for tools or More for undo, redo and scrolling capture.",
+      "toolbarGrouped": "All annotation tools, undo and capture actions are one click away in a single row.",
+      "toolbarStacked": "Annotation tools and undo sit above capture actions. Handy for frequent edits or narrow selections.",
+      "toolbarTitle": "Screenshot toolbar",
+      "toolbarUpdate": "Your choice is saved. Update Screenshot in Extensions to use the new toolbar.",
       "translate": "Translation languages and service",
       "translateDisabled": "Enable the Translate extension to translate screenshots.",
       "translateMissing": "Install and enable the Translate extension to translate screenshots.",
@@ -502,21 +507,28 @@
   "ocrEngine": {
     "columns": {
       "errors": "Errors",
-      "memory": "Memory",
+      "memory": "Peak RAM",
       "speed": "Per image"
     },
-    "description": "For new clipboard images only. Switching keeps your screenshot selection. Downloaded models work offline.",
-    "download": "Download {{size}}",
-    "footnote": "Measured on 41 test images with a Ryzen 7 9850X3D. Memory is the peak while recognizing.",
+    "compare": "Compare performance",
+    "current": "In use",
+    "description": "Switching affects only new clipboard images. Downloaded models work offline. Screenshots can use a different model.",
+    "download": "Download & use",
+    "footnote": "Based on 41 test images on a Ryzen 7 9850X3D. Results may vary.",
+    "forHistory": "Selected for history",
+    "forScreenshot": "Selected for screenshots",
     "medium": {
       "errors": "0.3%",
       "memory": "710 MB",
       "name": "PP-OCRv6 Medium",
       "speed": "1.3 s",
-      "summary": "For complex documents and blurred text. Requires more time and memory."
+      "summary": "Slower, but better for blurry text and complex documents"
     },
+    "notDownloaded": "Not downloaded",
+    "notSelected": "Not selected",
     "recommended": "Recommended",
-    "screenshotDescription": "Screenshot recognition and translation use only the selected PP-OCRv6 model. Choose a model to download it. Other models stay installed. Plain capture needs no model.",
+    "retryDownload": "Retry download",
+    "screenshotDescription": "Only text recognition and translation need a model. Reuse a clipboard model or choose a different one.",
     "screenshotTitle": "Screenshot recognition model",
     "small": {
       "errors": "0.5%",
@@ -541,7 +553,9 @@
     },
     "title": "Recognition engine",
     "unavailable": "Not available yet",
-    "useModel": "Use model"
+    "uninstallHistory": "Clipboard history will switch to system recognition.",
+    "uninstallScreenshot": "Choose another model to recognize or translate screenshots.",
+    "useModel": "Use"
   },
   "overview": {
     "categories": {
@@ -1310,6 +1324,15 @@
       "extensions": {
         "manager": {
           "title": "Extensions"
+        },
+        "screenshot": {
+          "toolbarLayout": {
+            "options": {
+              "capsule": "Compact pill",
+              "grouped": "Grouped",
+              "stacked": "Two rows"
+            }
+          }
         }
       },
       "history": {

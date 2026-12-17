@@ -81,6 +81,20 @@ fn parses_catalog_and_selects_only_known_compatible_protocol() {
 }
 
 #[test]
+fn same_dev_version_upgrades_legacy_screenshot_protocol() {
+    let mut screenshot = entry("0.0.0-dev");
+    screenshot.id = "screenshot".into();
+    screenshot.protocol = SCREENSHOT_PROTOCOL;
+    let installed = InstalledExtension {
+        version: screenshot.version.clone(),
+        protocol: 1,
+        enabled: true,
+        ocr_usage: None,
+    };
+    assert!(needs_update(Some(&screenshot), Some(&installed)));
+}
+
+#[test]
 fn decision_updates_newer_and_withdrawn_older_but_not_same_or_incompatible() {
     let installed = InstalledExtension {
         version: "2.0.0".into(),

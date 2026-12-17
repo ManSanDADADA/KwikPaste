@@ -3,6 +3,40 @@ use crate::ocr::protocol::TextLine;
 use crate::testing::{block_on, sample_png, Fixture};
 
 #[test]
+fn toolbar_changes_reach_the_running_extension_as_context() {
+    use crate::settings::ScreenshotToolbarLayout;
+
+    let fixture = Fixture::new();
+    let dir = fixture.paths.extensions_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let registry = serde_json::json!({"screenshot":{
+        "version":"1.1.0", "protocol":crate::extensions::SCREENSHOT_PROTOCOL, "enabled":true
+    }});
+    std::fs::write(dir.join("installed.json"), registry.to_string()).unwrap();
+    let core = fixture.start();
+    assert_eq!(
+        context(&core.0).toolbar_layout,
+        Some(ScreenshotToolbarLayout::Capsule)
+    );
+    let (tx, rx) = mpsc::sync_channel(2);
+    *lock(&core.0.screenshot.sender) = Some(Arc::new(tx));
+    for layout in [
+        ScreenshotToolbarLayout::Grouped,
+        ScreenshotToolbarLayout::Stacked,
+        ScreenshotToolbarLayout::Capsule,
+    ] {
+        block_on(core.update_settings(serde_json::json!({
+            "extensions":{"screenshot":{"toolbarLayout":layout}}
+        })))
+        .unwrap();
+        let Command::Context(updated) = rx.try_recv().unwrap() else {
+            panic!("expected updated screenshot context");
+        };
+        assert_eq!(updated.toolbar_layout, Some(layout));
+    }
+}
+
+#[test]
 fn only_files_under_the_screenshot_directory_are_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("shots");

@@ -217,6 +217,8 @@ impl Preferences {
         };
 
         row_frame(first, tokens)
+            // 切换模型会短暂回到单行的检查状态，保留两行文案的高度，避免下方按钮跳动。
+            .min_h(space(16.))
             .id("preferences-ocr-anchor")
             .anchor_scroll(self.setting_anchors.get("ocr.status").cloned())
             .child(
@@ -431,7 +433,7 @@ fn language_name(tag: &str) -> String {
 }
 
 /// 细进度条：底色是弱填充，已完成的部分用主色。
-fn progress_bar(ratio: f32, tokens: &SemanticTokens) -> AnyElement {
+pub(super) fn progress_bar(ratio: f32, tokens: &SemanticTokens) -> AnyElement {
     div()
         .mt(space(1.5))
         .h(space(1.))

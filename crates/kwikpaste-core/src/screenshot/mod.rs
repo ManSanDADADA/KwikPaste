@@ -111,6 +111,10 @@ fn context(core: &CoreInner) -> ScreenshotContext {
         first_language,
         second_language,
         store_history: settings.extensions.screenshot.store_history,
+        toolbar_layout: core
+            .extensions
+            .screenshot_toolbar_supported()
+            .then_some(settings.extensions.screenshot.toolbar_layout),
     }
 }
 

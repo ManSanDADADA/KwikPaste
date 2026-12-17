@@ -1,10 +1,12 @@
 //! 官方扩展：列表展示简介和操作，进入详情后启用并设置。
 //! 状态由更新器宿主推送。
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
-    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-    radians, rems,
+    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, radians, rems,
 };
 use kwikpaste_core::extensions::OcrTarget;
 use kwikpaste_ui::{
@@ -140,39 +142,25 @@ impl Preferences {
         let confirm = match action {
             Action::RemoveModel => Some((
                 "ocrModelUninstallTitle".to_owned(),
-                "ocrModelUninstallContent",
+                super::ocr_engine::uninstall_content(&id, &statuses(cx)),
                 "uninstall",
                 true,
             )),
             Action::Uninstall => Some((
                 "uninstallTitle".to_owned(),
-                "uninstallContent",
+                i18n::t(&format!("preferences:extensions.{id}.uninstallContent")),
                 "uninstall",
                 true,
             )),
             Action::Install if matches!(id.as_str(), "wetype" | "translate") => Some((
                 format!("{id}.installTitle"),
-                "installContent",
+                i18n::t(&format!("preferences:extensions.{id}.installContent")),
                 "install",
                 false,
             )),
             _ => None,
         };
         let answer = confirm.map(|(title, content, ok, danger)| {
-            let content = if matches!(action, Action::RemoveModel) {
-                i18n::t_args(
-                    "preferences:extensions.ocrModelUninstallContent",
-                    &[(
-                        "name",
-                        &i18n::t(&format!(
-                            "preferences:ocrEngine.{}.name",
-                            id.trim_start_matches("ocr-")
-                        )),
-                    )],
-                )
-            } else {
-                i18n::t(&format!("preferences:extensions.{id}.{content}"))
-            };
             let spec = DialogSpec::new(i18n::t(&format!("preferences:extensions.{title}")))
                 .ok_text(i18n::t(&format!("preferences:extensions.{ok}")))
                 .cancel_text(i18n::t("common:actions.cancel"));
@@ -288,29 +276,19 @@ impl Preferences {
                 cx,
             ));
         }
+        // 识别进度和停用后保留的文字都属于历史记录，不随下面的模型选择器一起隐藏。
+        if status.id == "ocr" && (enabled || self.image_text_row_visible()) {
+            general.push(self.target_row(
+                "ocr.status",
+                self.render_image_text_status(false, cx),
+                cx,
+            ));
+        }
         let mut blocks = vec![section_block(None, None, general, tokens)];
         match status.id.as_str() {
-            "ocr" => {
-                let mut rows = Vec::new();
-                // 停用后留下的识别文字也在这一行删。
-                if enabled || self.image_text_row_visible() {
-                    rows.push(self.target_row(
-                        "ocr.status",
-                        self.render_image_text_status(true, cx),
-                        cx,
-                    ));
-                }
-                if enabled && cfg!(target_os = "windows") {
-                    rows.push(self.render_ocr_engines(
-                        rows.is_empty(),
-                        OcrTarget::History,
-                        &statuses(cx),
-                        cx,
-                    ));
-                }
-                if !rows.is_empty() {
-                    blocks.push(section_block(None, None, rows, tokens));
-                }
+            "ocr" if enabled && cfg!(target_os = "windows") => {
+                let models = self.render_ocr_engines(OcrTarget::History, &statuses(cx), cx);
+                blocks.push(section_block(None, None, vec![models], tokens));
             }
             "wetype" if enabled => blocks.extend(self.render_wetype(cx)),
             "translate" if enabled => blocks.extend(self.render_translate(cx)),
@@ -458,6 +436,15 @@ impl Preferences {
             .into_any_element()
     }
 
+    /// 扩展说明和模型对比都只在本次打开的偏好窗口内记住展开状态。
+    pub(super) fn toggle_extension_details(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.extensions_expanded.remove(id).is_none() {
+            self.extensions_expanded
+                .insert(id.to_owned(), Rc::new(Cell::new(true)));
+        }
+        cx.notify();
+    }
+
     /// 展开入口与管理按钮并列，进度、异常和介绍都留在同一轮廓内。
     fn extension_card(
         &self,
@@ -536,11 +523,7 @@ impl Preferences {
             .cursor_pointer()
             .focus_visible(|style| style.bg(tokens.accent.subtle))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.extensions_expanded.remove(&id).is_none() {
-                    this.extensions_expanded
-                        .insert(id.clone(), std::rc::Rc::new(std::cell::Cell::new(true)));
-                }
-                cx.notify();
+                this.toggle_extension_details(&id, cx);
             }));
         let label = div()
             .flex()
@@ -663,23 +646,7 @@ impl Preferences {
             );
         }
         if let Some(pending) = pending {
-            let pending = pending.clone();
-            let scroll = self.scroll.clone();
-            card = card
-                .on_children_prepainted(move |bounds, window, _| {
-                    if !pending.replace(false) {
-                        return;
-                    }
-                    if let (Some(first), Some(last)) = (bounds.first(), bounds.last()) {
-                        let mut region = *first;
-                        let padding = space(2.).to_pixels(window.rem_size());
-                        region.origin.y -= padding;
-                        region.size.height = (last.bottom() - region.origin.y + padding)
-                            .min(scroll.bounds().size.height);
-                        super::search::scroll_row_into_view(&scroll, region, None, window);
-                    }
-                })
-                .child(details(&status.id, tokens));
+            card = reveal_expanded(card, pending, &self.scroll).child(details(&status.id, tokens));
             if status.id == "ocr" && status.installed.is_none() && self.image_text_row_visible() {
                 card = card.child(self.render_image_text_status(false, cx));
             }
@@ -689,6 +656,29 @@ impl Preferences {
             .hover(|style| style.bg(tokens.surface.raised.blend(tokens.fill.faint)))
             .into_any_element()
     }
+}
+
+/// 展开后尽量让内容完整可见；超过一屏时从标题开始读，不干预后续手动滚动。
+pub(super) fn reveal_expanded(
+    content: gpui::Div,
+    pending: &Rc<Cell<bool>>,
+    scroll: &ScrollHandle,
+) -> gpui::Div {
+    let pending = pending.clone();
+    let scroll = scroll.clone();
+    content.on_children_prepainted(move |bounds, window, _| {
+        if !pending.replace(false) {
+            return;
+        }
+        if let (Some(first), Some(last)) = (bounds.first(), bounds.last()) {
+            let mut region = *first;
+            let padding = space(2.).to_pixels(window.rem_size());
+            region.origin.y -= padding;
+            region.size.height =
+                (last.bottom() - region.origin.y + padding).min(scroll.bounds().size.height);
+            super::search::scroll_row_into_view(&scroll, region, None, window);
+        }
+    })
 }
 
 /// 目录刷新会同时写入所有扩展。只合并同一次目录错误，单项的操作失败仍显示在本项内。

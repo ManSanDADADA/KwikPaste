@@ -334,7 +334,7 @@ struct Preferences {
     lan_ui: lan_sync::LanUi,
     /// 同一窗口内仅保留一次目录拉取，列表和重试按钮共用加载状态。
     extensions_refreshing: bool,
-    /// 展开的扩展及其待定位标记。只在用户刚展开的一帧把说明滚入视野。
+    /// 展开的扩展说明或模型对比及其待定位标记。只在用户刚展开的一帧滚入视野。
     extensions_expanded: std::collections::HashMap<String, Rc<Cell<bool>>>,
     /// 侧栏二级菜单打开的扩展页（扩展 id）；只在扩展分类下有值。
     extension_page: Option<String>,

@@ -1213,12 +1213,15 @@ pub struct ExtensionSettings {
     pub screenshot: ScreenshotSettings,
 }
 
+pub use kwikpaste_ext_protocol::ScreenshotToolbarLayout;
+
 /// 截图扩展的设置。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScreenshotSettings {
     /// 每次截图都存成一条图片记录（带识别出的文字）。关闭时只有复制出去的内容进历史。
     pub store_history: bool,
+    pub toolbar_layout: ScreenshotToolbarLayout,
 }
 
 /// 翻译扩展的设置。AI 接口的地址、Key、模型、提示词不在这里：`settings.json` 会进备份，

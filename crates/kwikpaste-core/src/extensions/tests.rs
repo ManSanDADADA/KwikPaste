@@ -8,6 +8,24 @@ fn staged(temp: &tempfile::TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 }
 
 #[test]
+fn legacy_screenshot_runs_without_the_new_toolbar_field_until_updated() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ExtensionStore::load(temp.path().join("extensions"));
+    for (version, protocol) in [("1.0.0", 1), ("1.1.0", SCREENSHOT_PROTOCOL)] {
+        let source = staged(&temp, "stage", b"screenshot");
+        store
+            .install("screenshot", version, protocol, &source)
+            .unwrap();
+        assert!(store.enabled("screenshot"));
+        assert!(store.resolve("screenshot").is_some());
+        assert_eq!(
+            store.screenshot_toolbar_supported(),
+            protocol == SCREENSHOT_PROTOCOL || cfg!(kwikpaste_local_extensions)
+        );
+    }
+}
+
+#[test]
 fn installed_json_roundtrip() {
     let temp = tempfile::tempdir().unwrap();
     let store = ExtensionStore::load(temp.path().join("extensions"));

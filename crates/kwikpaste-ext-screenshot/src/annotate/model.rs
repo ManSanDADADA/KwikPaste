@@ -20,20 +20,24 @@ const HIT_SLACK: f32 = 4.0;
 pub enum Color {
     Red,
     Orange,
+    Yellow,
     Green,
     Blue,
+    Purple,
     White,
     Black,
 }
 
 impl Color {
-    pub const ALL: [Color; 6] = [
+    pub const ALL: [Color; 8] = [
         Color::Red,
         Color::Orange,
+        Color::Yellow,
         Color::Green,
         Color::Blue,
-        Color::White,
+        Color::Purple,
         Color::Black,
+        Color::White,
     ];
 
     /// `0xRRGGBB`。
@@ -41,8 +45,10 @@ impl Color {
         match self {
             Color::Red => 0xf2555a,
             Color::Orange => 0xf59e0b,
+            Color::Yellow => 0xffda32,
             Color::Green => 0x22c55e,
             Color::Blue => 0x3b82f6,
+            Color::Purple => 0x875cf5,
             Color::White => 0xffffff,
             Color::Black => 0x111111,
         }

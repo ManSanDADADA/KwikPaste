@@ -39,6 +39,16 @@ pub enum OcrTarget {
 }
 
 impl InstalledExtension {
+    /// 本地整包使用同次构建的截图程序，安装记录则可能仍来自旧版。
+    pub fn supports_toolbar_layout(&self) -> bool {
+        cfg!(kwikpaste_local_extensions) || self.protocol == SCREENSHOT_PROTOCOL
+    }
+
+    /// 截图协议 1 仍可收发原有命令，只是上下文中不能包含工具栏布局。
+    fn compatible(&self, id: &str) -> bool {
+        (id == "screenshot" && self.protocol == 1) || Some(self.protocol) == known(id).ok()
+    }
+
     fn usage(&self) -> OcrUsage {
         self.ocr_usage.unwrap_or(OcrUsage {
             history: true,
@@ -161,7 +171,15 @@ impl ExtensionStore {
         let installed = self.installed.read().unwrap_or_else(|p| p.into_inner());
         installed
             .get(id)
-            .is_some_and(|entry| entry.enabled && Some(entry.protocol) == known(id).ok())
+            .is_some_and(|entry| entry.enabled && entry.compatible(id))
+    }
+
+    pub(crate) fn screenshot_toolbar_supported(&self) -> bool {
+        self.installed
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get("screenshot")
+            .is_some_and(InstalledExtension::supports_toolbar_layout)
     }
 
     pub(crate) fn resolve(&self, id: &str) -> Option<PathBuf> {
@@ -175,7 +193,7 @@ impl ExtensionStore {
 
     /// 兼容性和文件校验与启用状态分开，已禁用的模型也可以直接复用。
     fn installed_file(&self, id: &str, entry: &InstalledExtension) -> Option<PathBuf> {
-        if entry.protocol != known(id).ok()? {
+        if !entry.compatible(id) {
             return None;
         }
         let name = executable_name(id).ok()?;

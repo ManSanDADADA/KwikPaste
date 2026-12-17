@@ -212,7 +212,90 @@ fn illustration(kind: TilesKind, value: &str, cx: &App) -> AnyElement {
         TilesKind::ListStyle => list_style_scene(value, tokens),
         TilesKind::PanelLayout => panel_layout_scene(value, tokens),
         TilesKind::WindowPosition => window_position_scene(value, tokens),
+        TilesKind::ScreenshotToolbar => toolbar_scene(value, tokens),
     }
+}
+
+/// 截图工具栏缩略图：保持与实物相同的深色胶囊、单行分组和双行层级。
+fn toolbar_scene(value: &str, tokens: &SemanticTokens) -> AnyElement {
+    let capsule = value == "capsule";
+    let stacked = value == "stacked";
+    let bar = if capsule {
+        theme::semantic_for(Appearance::Dark)
+    } else {
+        tokens
+    };
+    let icons = |items: &[IconName]| {
+        div().flex().items_center().gap(space(1.)).children(
+            items
+                .iter()
+                .map(|icon| Icon::new(*icon).size(space(2.5)).color(bar.text.secondary)),
+        )
+    };
+    let tools = icons(&[
+        IconName::Pointer,
+        IconName::Square,
+        IconName::ArrowUpRight,
+        IconName::PenLine,
+    ]);
+    let actions = div()
+        .flex()
+        .items_center()
+        .gap(space(1.))
+        .child(icons(&[IconName::ScanText, IconName::Languages]))
+        .child(div().w(space(0.25)).h(space(2.5)).bg(bar.border.strong))
+        .child(
+            Icon::new(IconName::Download)
+                .size(space(2.5))
+                .color(bar.text.secondary),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(bar.accent.solid)
+                .rounded(space(if capsule { 2. } else { 0.75 }))
+                .w(space(5.))
+                .h(space(3.5))
+                .child(
+                    Icon::new(IconName::Copy)
+                        .size(space(2.5))
+                        .color(bar.text.on_accent),
+                ),
+        );
+
+    canvas(tokens.surface.panel)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space(1.))
+                .when(stacked, |row| row.flex_col())
+                .px(space(1.5))
+                .py(space(1.))
+                .border_1()
+                .border_color(bar.border.default)
+                .rounded(space(if capsule { 4. } else { 1.5 }))
+                .bg(bar.surface.overlay)
+                .child(if capsule {
+                    icons(&[IconName::PenLine, IconName::ChevronDown])
+                } else {
+                    tools
+                })
+                .child(div().bg(bar.border.default).map(|line| {
+                    if stacked {
+                        line.h(space(0.25)).w_full()
+                    } else {
+                        line.w(space(0.25)).h(space(2.5))
+                    }
+                }))
+                .child(actions),
+        )
+        .into_any_element()
 }
 
 /// 示意图的底：铺满磁贴，子元素按比例绝对定位。

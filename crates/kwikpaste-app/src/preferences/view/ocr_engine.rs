@@ -1,36 +1,149 @@
 //! 截图只使用 PP-OCRv6。历史识别还可以选系统引擎，已下载的档位在两页共用。
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, div,
-    prelude::FluentBuilder as _, rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
+    radians, rems,
 };
 pub(super) use kwikpaste_core::extensions::OCR_TIERS as TIERS;
 use kwikpaste_core::extensions::OcrTarget;
 use kwikpaste_ui::{
-    Button, KpStyled as _, Tag, TagColor,
+    Button, Icon, IconName, KpStyled as _, Tag, TagColor,
     theme::{self, SemanticTokens, TextSize, space},
 };
 use kwikpaste_updater::extensions::{ExtensionStatus, OperationState};
 
-use super::extensions::{Action, CatalogNotice, shared_catalog_error, status_text};
-use super::{Preferences, row_frame, text};
+use super::extensions::{
+    Action, CatalogNotice, reveal_expanded, shared_catalog_error, status_text,
+};
+use super::{Preferences, image_text, text};
 use crate::i18n;
 
-/// 第一次选 PP-OCRv6 时推荐的档位。
 const RECOMMENDED: &str = "ocr-tiny";
-/// 三项实测数据，定宽排开，各行上下对齐方便比较；窗口窄时自动换行。
-const STATS: [&str; 3] = ["errors", "speed", "memory"];
-const STAT_WIDTH: f32 = 6.;
+const COMPARISON: &str = "ocr.performance";
 
-/// 一个选项此刻的样子；`action` 为空时整行不可点。
-struct Choice {
-    key: &'static str,
-    checked: bool,
-    removable: Option<&'static str>,
-    recommended: bool,
-    trailing: Option<SharedString>,
-    error: Option<SharedString>,
-    action: Option<(String, Action)>,
+/// 安装状态由两页共享，选中状态只看当前用途。系统引擎无需模型文件。
+struct Selector<'a> {
+    target: OcrTarget,
+    tiers: Vec<(&'static str, &'a ExtensionStatus)>,
+    active: Option<&'static str>,
+    other_active: Option<&'static str>,
+    notice: Option<CatalogNotice>,
+    catalog_failed: bool,
+    busy: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Control {
+    Current,
+    Switch,
+    Download { size: u64, retry: bool },
+    RetryCatalog,
+    Busy,
+    NotDownloaded,
+    Unavailable,
+}
+
+impl<'a> Selector<'a> {
+    /// 历史识别允许回退到系统引擎，截图未选或文件不可用时不能默认选中推荐档。
+    fn new(target: OcrTarget, statuses: &'a [ExtensionStatus], offline: bool) -> Self {
+        let tiers: Vec<_> = TIERS
+            .into_iter()
+            .filter_map(|id| statuses.iter().find(|s| s.id == id).map(|s| (id, s)))
+            .collect();
+        let failed = shared_catalog_error(statuses);
+        let active =
+            selected_model(statuses, target).or((target == OcrTarget::History).then_some("ocr"));
+        let other = match target {
+            OcrTarget::History => OcrTarget::Screenshot,
+            OcrTarget::Screenshot => OcrTarget::History,
+        };
+        Self {
+            target,
+            active,
+            other_active: selected_model(statuses, other),
+            notice: model_notice(&tiers, offline, failed),
+            catalog_failed: failed,
+            busy: tiers.iter().any(|(_, status)| busy(status)),
+            tiers,
+        }
+    }
+
+    /// 目录不可用不影响本地切换。下载失败但仍有可用版本时，直接重试下载和选择。
+    fn control(&self, id: &str, model: Option<&ExtensionStatus>) -> Control {
+        if model.is_some_and(busy) {
+            return Control::Busy;
+        }
+        if self.active == Some(id) {
+            return Control::Current;
+        }
+        let Some(model) = model else {
+            return Control::Switch;
+        };
+        if model.ocr_model_ready {
+            return Control::Switch;
+        }
+        if self.notice.is_some() {
+            return if model.installed.is_some() {
+                Control::Unavailable
+            } else {
+                Control::NotDownloaded
+            };
+        }
+        let retry = matches!(model.operation, OperationState::Error { .. });
+        if let Some(catalog) = &model.catalog {
+            return Control::Download {
+                size: catalog.size,
+                retry,
+            };
+        }
+        if retry {
+            return Control::RetryCatalog;
+        }
+        Control::Unavailable
+    }
+}
+
+/// 首次下载时 core 会预选截图模型。未安装相应用途的扩展时，不把预选说成正在使用。
+fn selected_model(statuses: &[ExtensionStatus], target: OcrTarget) -> Option<&'static str> {
+    let extension = match target {
+        OcrTarget::History => "ocr",
+        OcrTarget::Screenshot => "screenshot",
+    };
+    if !statuses
+        .iter()
+        .any(|s| s.id == extension && s.installed.is_some())
+    {
+        return None;
+    }
+    TIERS.into_iter().find(|id| {
+        statuses.iter().any(|s| {
+            s.id == *id
+                && s.ocr_model_ready
+                && s.installed
+                    .as_ref()
+                    .is_some_and(|entry| entry.selected_for(target))
+        })
+    })
+}
+
+fn label(key: &str) -> SharedString {
+    i18n::t(&format!("preferences:ocrEngine.{key}"))
+}
+
+/// 仅提示这次卸载实际影响的用途，历史可回退到系统，截图必须另选模型。
+pub(super) fn uninstall_content(id: &str, statuses: &[ExtensionStatus]) -> SharedString {
+    let name = label(&format!("{}.name", id.trim_start_matches("ocr-")));
+    let mut lines = vec![i18n::t_args(
+        "preferences:extensions.ocrModelUninstallContent",
+        &[("name", &name)],
+    )];
+    if selected_model(statuses, OcrTarget::History) == Some(id) {
+        lines.push(label("uninstallHistory"));
+    }
+    if selected_model(statuses, OcrTarget::Screenshot) == Some(id) {
+        lines.push(label("uninstallScreenshot"));
+    }
+    lines.join("\n").into()
 }
 
 impl Preferences {
@@ -110,302 +223,333 @@ impl Preferences {
         .detach();
     }
 
-    /// 展示该用途可以选择的引擎，未安装的模型按需下载。
+    /// 先说明选择的作用范围，再展示可用档位；两页共用窗口内的性能对比开关。
     pub(super) fn render_ocr_engines(
         &self,
-        first: bool,
         target: OcrTarget,
         statuses: &[ExtensionStatus],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
-        let tiers: Vec<(&'static str, &ExtensionStatus)> = TIERS
-            .iter()
-            .filter_map(|id| {
-                statuses
-                    .iter()
-                    .find(|status| status.id == *id)
-                    .map(|status| (*id, status))
-            })
-            .collect();
-        let active = tiers
-            .iter()
-            .find(|(_, status)| {
-                status.ocr_model_ready
-                    && status
-                        .installed
-                        .as_ref()
-                        .is_some_and(|entry| entry.selected_for(target))
-            })
-            .map(|(id, _)| *id);
-        let any_busy = tiers.iter().any(|(_, status)| busy(status));
-
-        let failed = shared_catalog_error(statuses);
-        let notice = model_notice(&tiers, self.settings.general.offline_mode, failed);
-
-        let mut choices = Vec::new();
-        if target == OcrTarget::History {
-            choices.push(Choice {
-                key: "system",
-                checked: active.is_none(),
-                recommended: false,
-                trailing: None,
-                error: None,
-                removable: None,
-                action: (active.is_some() && !any_busy)
-                    .then(|| ("ocr".into(), Action::SelectOcr(target))),
-            });
-        }
-        for (id, status) in &tiers {
-            let checked = active == Some(*id);
-            let (trailing, action) = if busy(status) {
-                (status_text(status), None)
-            } else if checked {
-                (None, None)
-            } else if status.ocr_model_ready {
-                (
-                    Some(i18n::t("preferences:ocrEngine.useModel")),
-                    Some(Action::SelectOcr(target)),
-                )
-            } else if notice.is_some() {
-                (None, None)
-            } else if matches!(status.operation, OperationState::Error { .. }) {
-                (
-                    Some(i18n::t("preferences:extensions.retry")),
-                    Some(Action::Refresh),
-                )
-            } else if let Some(catalog) = &status.catalog {
-                (
-                    Some(i18n::t_args(
-                        "preferences:ocrEngine.download",
-                        &[("size", &text::format_bytes(catalog.size))],
-                    )),
-                    Some(Action::SelectOcr(target)),
-                )
-            } else {
-                (Some(i18n::t("preferences:ocrEngine.unavailable")), None)
-            };
-            choices.push(Choice {
-                key: id.trim_start_matches("ocr-"),
-                checked,
-                recommended: *id == RECOMMENDED,
-                removable: (status.installed.is_some() && !any_busy).then_some(*id),
-                trailing,
-                error: match &status.operation {
-                    OperationState::Error { message } if !failed => Some(message.clone().into()),
-                    _ => None,
-                },
-                action: action
-                    .filter(|_| !any_busy)
-                    .map(|action| ((*id).to_owned(), action)),
-            });
-        }
-        let options = choices
-            .into_iter()
-            .map(|choice| {
-                let removable = choice.removable;
-                let key = choice.key;
-                let option = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(space(2.))
-                    .child(self.render_choice(choice, cx))
-                    .when_some(removable, |row, id| {
-                        row.child(
-                            div().ml_auto().child(
-                                Button::new(
-                                    format!("ocr-remove-{id}"),
-                                    i18n::t("preferences:extensions.uninstall"),
-                                )
-                                .small()
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.run_extension_action(
-                                            id.to_owned(),
-                                            Action::RemoveModel,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            ),
-                        )
-                    })
-                    .into_any_element();
-                self.target_row(key, option, cx)
-            })
-            .collect::<Vec<_>>();
-        row_frame(first, tokens)
+        let selector = Selector::new(target, statuses, self.settings.general.offline_mode);
+        let compare = self.extensions_expanded.get(COMPARISON);
+        let (title, description) = match target {
+            OcrTarget::History => ("title", "description"),
+            OcrTarget::Screenshot => ("screenshotTitle", "screenshotDescription"),
+        };
+        let heading = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space(2.))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space(3.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space(0.5))
-                            .child(div().kp_text(TextSize::Sm).child(i18n::t(
-                                if target == OcrTarget::Screenshot {
-                                    "preferences:ocrEngine.screenshotTitle"
-                                } else {
-                                    "preferences:ocrEngine.title"
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .kp_text(TextSize::Xs)
-                                    .text_color(tokens.text.muted)
-                                    .child(i18n::t(if target == OcrTarget::Screenshot {
-                                        "preferences:ocrEngine.screenshotDescription"
-                                    } else {
-                                        "preferences:ocrEngine.description"
-                                    })),
-                            ),
-                    )
-                    .when_some(notice, |column, notice| {
-                        let banner = self.catalog_banner(notice, cx);
-                        column.child(self.target_row("ocr.modelNotice", banner, cx))
-                    })
-                    .child(div().flex().flex_col().gap(space(1.5)).children(options))
-                    .child(
-                        div()
-                            .kp_text(TextSize::Xs)
-                            .text_color(tokens.text.muted)
-                            .child(i18n::t("preferences:ocrEngine.footnote")),
-                    ),
+                    .kp_text(TextSize::Sm)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(label(title)),
             )
-            .into_any_element()
-    }
+            .when(selector.active.is_none(), |row| {
+                row.child(Tag::new(label("notSelected")))
+            })
+            .child(self.comparison_toggle(compare.is_some(), cx));
 
-    /// 单选行：圆点；名称（可带推荐标签）与下载提示或进度，一句定位，一行实测数据。
-    fn render_choice(&self, choice: Choice, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = theme::semantic(cx);
-        let name = i18n::t(&format!("preferences:ocrEngine.{}.name", choice.key));
-        let clickable = choice.action.is_some();
-        let entity = cx.entity().downgrade();
+        let mut options = Vec::new();
+        if target == OcrTarget::History {
+            options.push(self.render_model("ocr", None, &selector, cx));
+        }
+        for &(id, model) in &selector.tiers {
+            options.push(self.render_model(id, Some(model), &selector, cx));
+        }
 
         div()
-            .id(SharedString::from(format!("ocr-engine-{}", choice.key)))
-            .flex_1()
-            .flex_basis(rems(16.))
-            .min_w_0()
-            .role(Role::RadioButton)
-            .aria_label(name.clone())
-            .aria_toggled(if choice.checked {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
             .flex()
-            .items_center()
-            .gap(space(3.))
-            .px(space(3.))
-            .py(space(2.5))
-            .rounded(theme::radius::MD)
-            .border_1()
-            .border_color(if choice.checked {
-                tokens.accent.border
-            } else {
-                tokens.border.subtle
-            })
-            .when(choice.checked, |row| row.bg(tokens.accent.subtle))
-            .when(clickable, |row| {
-                row.cursor_pointer()
-                    .tab_index(0)
-                    .focus_visible(|style| style.border_color(tokens.accent.solid))
-                    .hover(|style| style.bg(tokens.item.hover))
-            })
-            .when_some(choice.action, |row, (id, action)| {
-                row.on_click(move |_, window, cx| {
-                    if let Some(entity) = entity.upgrade() {
-                        entity.update(cx, |this, cx| {
-                            this.run_extension_action(id.clone(), action, window, cx);
-                        });
-                    }
-                })
-            })
-            .child(radio(choice.checked, tokens))
+            .flex_col()
+            .min_w_0()
+            .py(space(3.))
+            .gap(space(2.5))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space(1.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x(space(2.))
-                            .gap_y(space(1.))
-                            .child(div().min_w_0().kp_text(TextSize::Sm).child(name))
-                            .when(choice.recommended, |line| {
-                                line.child(
-                                    Tag::new(i18n::t("preferences:ocrEngine.recommended"))
-                                        .color(TagColor::Primary),
-                                )
-                            })
-                            .when_some(choice.trailing, |line, trailing| {
-                                line.child(
-                                    div()
-                                        .ml_auto()
-                                        .min_w_0()
-                                        .kp_text(TextSize::Xs)
-                                        .text_color(if clickable {
-                                            tokens.accent.text
-                                        } else {
-                                            tokens.text.muted
-                                        })
-                                        .child(trailing),
-                                )
-                            }),
-                    )
+                    .gap(space(0.5))
+                    .child(self.target_row(COMPARISON, heading.into_any_element(), cx))
                     .child(
                         div()
                             .kp_text(TextSize::Xs)
                             .text_color(tokens.text.secondary)
-                            .child(i18n::t(&format!(
-                                "preferences:ocrEngine.{}.summary",
-                                choice.key
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_y(space(0.5))
-                            .children(STATS.map(|stat| {
-                                div()
-                                    .flex_none()
-                                    .w(rems(STAT_WIDTH))
-                                    .flex()
-                                    .gap(space(1.))
-                                    .kp_text(TextSize::Xs)
-                                    .child(div().text_color(tokens.text.muted).child(i18n::t(
-                                        &format!("preferences:ocrEngine.columns.{stat}"),
-                                    )))
-                                    .child(div().text_color(tokens.text.primary).child(i18n::t(
-                                        &format!("preferences:ocrEngine.{}.{stat}", choice.key),
-                                    )))
-                            })),
-                    )
-                    .when_some(choice.error, |column, error| {
-                        column.child(
-                            div()
-                                .kp_text(TextSize::Xs)
-                                .text_color(tokens.status.danger.text)
-                                .child(error),
+                            .child(label(description)),
+                    ),
+            )
+            .when_some(selector.notice, |column, notice| {
+                let banner = self.catalog_banner(notice, cx);
+                column.child(self.target_row("ocr.modelNotice", banner, cx))
+            })
+            .child(div().flex().flex_col().gap(space(1.5)).children(options))
+            .when_some(compare, |column, pending| {
+                reveal_expanded(column, pending, &self.detail_scroll).child(
+                    div()
+                        .kp_text(TextSize::Xs)
+                        .text_color(tokens.text.muted)
+                        .child(label("footnote")),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// 比较时保留模型的顺序和操作入口，不打开另一个选择窗口。
+    fn comparison_toggle(&self, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let title = label("compare");
+        div()
+            .id("ocr-compare")
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .aria_expanded(expanded)
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .gap(space(1.))
+            .ml_auto()
+            .px(space(1.5))
+            .h(space(6.))
+            .rounded(theme::radius::SM)
+            .cursor_pointer()
+            .kp_text(TextSize::Xs)
+            .text_color(tokens.accent.text)
+            .hover(|style| style.bg(tokens.item.hover))
+            .focus_visible(|style| style.bg(tokens.accent.subtle))
+            .child(title)
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(space(3.5))
+                    .when(expanded, |icon| icon.rotate(radians(std::f32::consts::PI))),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_extension_details(COMPARISON, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// 说明区只读，下载、切换与卸载都在同一行内使用独立按钮，避免点到参数就开始下载。
+    fn render_model(
+        &self,
+        id: &'static str,
+        model: Option<&ExtensionStatus>,
+        selector: &Selector<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let key = id.strip_prefix("ocr-").unwrap_or("system");
+        let name = label(&format!("{key}.name"));
+        let current = selector.active == Some(id);
+        let usage = match selector.target {
+            OcrTarget::History => "forScreenshot",
+            OcrTarget::Screenshot => "forHistory",
+        };
+        let title = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(space(2.))
+            .gap_y(space(1.))
+            .child(
+                div()
+                    .min_w_0()
+                    .kp_text(TextSize::Sm)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(name.clone()),
+            )
+            .when(id == RECOMMENDED, |line| {
+                line.child(Tag::new(label("recommended")).color(TagColor::Primary))
+            })
+            .when(selector.other_active == Some(id), |line| {
+                line.child(Tag::new(label(usage)))
+            });
+        let description = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .flex_basis(rems(11.5))
+            .gap(space(0.5))
+            .child(title)
+            .child(
+                div()
+                    .kp_text(TextSize::Xs)
+                    .text_color(tokens.text.secondary)
+                    .child(label(&format!("{key}.summary"))),
+            );
+        let mut row = div()
+            .id(SharedString::from(format!("ocr-model-{key}")))
+            .role(Role::Group)
+            .aria_label(name.clone())
+            .when(current, |group| group.aria_description(label("current")))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .px(space(3.))
+            .py(space(2.5))
+            .rounded(theme::radius::MD)
+            .border_1()
+            .border_color(if current {
+                tokens.accent.border
+            } else {
+                tokens.border.subtle
+            })
+            .when(current, |row| row.bg(tokens.accent.subtle))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space(2.))
+                    .child(description)
+                    .child(self.model_actions(id, model, selector, &name, cx)),
+            )
+            .when(self.extensions_expanded.contains_key(COMPARISON), |row| {
+                row.child(performance(key, tokens))
+            });
+        match model.map(|status| &status.operation) {
+            Some(OperationState::Downloading { progress }) => {
+                if let Some(ratio) = progress.progress {
+                    row = row.child(image_text::progress_bar(ratio as f32, tokens));
+                }
+            }
+            Some(OperationState::Error { message }) if !selector.catalog_failed => {
+                row = row.child(
+                    div()
+                        .mt(space(1.))
+                        .kp_text(TextSize::Xs)
+                        .text_color(tokens.status.danger.text)
+                        .child(message.clone()),
+                );
+            }
+            _ => {}
+        }
+        self.target_row(key, row.into_any_element(), cx)
+    }
+
+    /// 操作区不嵌入选择热区，卸载有独立的读屏名称和确认步骤。
+    fn model_actions(
+        &self,
+        id: &'static str,
+        model: Option<&ExtensionStatus>,
+        selector: &Selector<'_>,
+        name: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tokens = theme::semantic(cx);
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .max_w_full()
+            .ml_auto()
+            .items_center()
+            .justify_end()
+            .gap(space(2.))
+            .kp_text(TextSize::Xs)
+            .text_color(tokens.text.muted);
+        let button = |caption: SharedString, action: Action| {
+            Button::new(format!("ocr-engine-{id}"), caption.clone())
+                .small()
+                .accessibility_label(format!("{name} · {caption}"))
+                .disabled(
+                    selector.busy
+                        || (matches!(action, Action::RetryCatalog) && self.extensions_refreshing),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_extension_action(id.to_owned(), action, window, cx);
+                }))
+        };
+        let select = Action::SelectOcr(selector.target);
+        let primary = selector.active.is_none() && id == RECOMMENDED;
+        let actions = match selector.control(id, model) {
+            Control::Current => actions.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space(1.))
+                    .text_color(tokens.accent.text)
+                    .child(Icon::new(IconName::Check).size(space(4.)))
+                    .child(label("current")),
+            ),
+            Control::Switch => {
+                actions.child(button(label("useModel"), select).when(primary, Button::primary))
+            }
+            Control::Download { size, retry } => {
+                let size = text::format_bytes(size);
+                let caption = label(if retry { "retryDownload" } else { "download" });
+                let download = button(caption.clone(), select)
+                    .with_icon(IconName::Download)
+                    .accessibility_label(format!("{name} · {caption} · {size}"))
+                    .when(primary, Button::primary);
+                actions.child(size).child(download)
+            }
+            Control::RetryCatalog => actions.child(button(
+                i18n::t("preferences:extensions.retry"),
+                Action::RetryCatalog,
+            )),
+            Control::Busy => actions.children(model.and_then(status_text)),
+            Control::NotDownloaded => actions.child(label("notDownloaded")),
+            Control::Unavailable => actions.child(label("unavailable")),
+        };
+        actions
+            .when(
+                model.is_some_and(|status| status.installed.is_some()),
+                |actions| {
+                    let uninstall = i18n::t("preferences:extensions.uninstall");
+                    actions.child(
+                        Button::icon(
+                            format!("ocr-remove-{id}"),
+                            IconName::Trash2,
+                            format!("{uninstall} · {name}"),
                         )
-                    }),
+                        .small()
+                        .disabled(selector.busy)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.run_extension_action(
+                                    id.to_owned(),
+                                    Action::RemoveModel,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    )
+                },
             )
             .into_any_element()
     }
+}
+
+/// 指标按列对齐，空间不足时以完整的「标签 + 数值」为单位换行。
+fn performance(key: &str, tokens: &SemanticTokens) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .mt(space(1.5))
+        .gap_y(space(1.))
+        .children(["errors", "speed", "memory"].map(|stat| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space(1.5))
+                .flex_1()
+                .flex_basis(rems(7.))
+                .kp_text(TextSize::Xs)
+                .child(
+                    div()
+                        .text_color(tokens.text.muted)
+                        .child(label(&format!("columns.{stat}"))),
+                )
+                .child(
+                    div()
+                        .text_color(tokens.text.primary)
+                        .child(label(&format!("{key}.{stat}"))),
+                )
+        }))
+        .into_any_element()
 }
 
 /// 已下载的档位可继续切换。只有需要下载的模型才受离线和目录不可用影响。
@@ -438,41 +582,111 @@ pub(super) fn busy(status: &ExtensionStatus) -> bool {
     )
 }
 
-/// 单选圆点：选中时是主色描边加实心圆心。
-fn radio(checked: bool, tokens: &SemanticTokens) -> AnyElement {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(space(4.))
-        .rounded_full()
-        .border_1()
-        .border_color(if checked {
-            tokens.accent.solid
-        } else {
-            tokens.border.strong
-        })
-        .when(checked, |circle| {
-            circle.child(div().size(space(2.)).rounded_full().bg(tokens.accent.solid))
-        })
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kwikpaste_core::extensions::{InstalledExtension, OCR_PROTOCOL, SCREENSHOT_PROTOCOL};
 
-    #[test]
-    fn model_notices_distinguish_downloads_from_local_choices_and_individual_errors() {
-        let mut model = ExtensionStatus {
-            id: "ocr-tiny".into(),
+    fn missing(id: &str) -> ExtensionStatus {
+        ExtensionStatus {
+            id: id.into(),
             catalog: None,
             installed: None,
             operation: OperationState::Idle,
             update_available: false,
             ocr_model_ready: false,
+        }
+    }
+
+    #[test]
+    fn offline_switches_are_local_and_selection_is_per_target() {
+        let mut tiny = missing(RECOMMENDED);
+        tiny.installed = Some(
+            serde_json::from_value(serde_json::json!({
+                "version": "1.0.0", "protocol": OCR_PROTOCOL, "enabled": true,
+                "ocr_usage": { "history": false, "screenshot": true }
+            }))
+            .expect("有效的本地模型"),
+        );
+        tiny.ocr_model_ready = true;
+        let mut capture = missing("screenshot");
+        capture.installed = Some(InstalledExtension {
+            version: "1.0.0".into(),
+            protocol: SCREENSHOT_PROTOCOL,
+            enabled: true,
+            ocr_usage: None,
+        });
+        let mut statuses = [tiny, missing("ocr-small"), capture];
+        let [tiny, small, _] = &statuses;
+        let history = Selector::new(OcrTarget::History, &statuses, true);
+        let screenshot = Selector::new(OcrTarget::Screenshot, &statuses, true);
+
+        assert_eq!(history.control("ocr", None), Control::Current);
+        assert_eq!(history.other_active, Some(RECOMMENDED));
+        assert_eq!(history.control(RECOMMENDED, Some(tiny)), Control::Switch);
+        assert_eq!(
+            screenshot.control(RECOMMENDED, Some(tiny)),
+            Control::Current
+        );
+        assert_eq!(
+            screenshot.control("ocr-small", Some(small)),
+            Control::NotDownloaded
+        );
+        let confirmation = uninstall_content(RECOMMENDED, &statuses);
+        assert!(confirmation.contains(label("uninstallScreenshot").as_ref()));
+        assert!(!confirmation.contains(label("uninstallHistory").as_ref()));
+        assert_eq!(
+            Selector::new(OcrTarget::History, &statuses[..2], true).other_active,
+            None
+        );
+
+        statuses[0].ocr_model_ready = false;
+        let screenshot = Selector::new(OcrTarget::Screenshot, &statuses, true);
+        assert_eq!(screenshot.active, None);
+        assert_eq!(
+            screenshot.control(RECOMMENDED, Some(&statuses[0])),
+            Control::Unavailable
+        );
+    }
+
+    #[test]
+    fn retry_uses_an_available_download_and_busy_models_lock_the_list() {
+        let mut model = missing(RECOMMENDED);
+        fn selector(model: &ExtensionStatus) -> Selector<'_> {
+            Selector::new(OcrTarget::Screenshot, std::slice::from_ref(model), false)
+        }
+        model.operation = OperationState::Error {
+            message: "test".into(),
         };
+        assert_eq!(
+            selector(&model).control(RECOMMENDED, Some(&model)),
+            Control::RetryCatalog
+        );
+        model.catalog = Some(
+            serde_json::from_value(serde_json::json!({
+                "id": RECOMMENDED, "version": "1.0.0", "protocol": OCR_PROTOCOL, "size": 1024,
+                "signature": "", "url": "https://example.invalid/ocr-tiny",
+                "notesZh": "", "notesEn": ""
+            }))
+            .expect("有效的模型目录"),
+        );
+        assert_eq!(
+            selector(&model).control(RECOMMENDED, Some(&model)),
+            Control::Download {
+                size: 1024,
+                retry: true
+            }
+        );
+        model.operation = OperationState::Installing;
+        let selector = selector(&model);
+        assert!(selector.busy);
+        assert_eq!(selector.control(RECOMMENDED, Some(&model)), Control::Busy);
+        assert_eq!(selector.active, None);
+    }
+
+    #[test]
+    fn model_notices_distinguish_downloads_from_local_choices_and_individual_errors() {
+        let mut model = missing(RECOMMENDED);
         let entries = [("ocr-tiny", &model)];
         assert_eq!(
             model_notice(&entries, false, false),

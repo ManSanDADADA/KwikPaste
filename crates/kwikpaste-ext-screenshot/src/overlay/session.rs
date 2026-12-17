@@ -47,6 +47,12 @@ pub enum View {
     Translate,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolbarMenu {
+    Tools,
+    More,
+}
+
 impl From<ScreenshotMode> for View {
     fn from(mode: ScreenshotMode) -> Self {
         match mode {
@@ -62,13 +68,8 @@ impl View {
     pub fn actions(self) -> &'static [&'static [Action]] {
         match self {
             View::Shot => &[
-                &[
-                    Action::LongShot,
-                    Action::Pin,
-                    Action::Recognize,
-                    Action::Translate,
-                    Action::Save,
-                ],
+                &[Action::LongShot, Action::Recognize, Action::Translate],
+                &[Action::Pin, Action::Save],
                 &[Action::Close, Action::Copy],
             ],
             View::Text => &[
@@ -290,6 +291,8 @@ pub struct Session {
     /// 识别快照的打码区域，屏幕物理像素。移动、撤销或删除时连同旧识别结果一起失效。
     pub masks: Vec<Rect>,
     pub tool: Tool,
+    pub toolbar_menu: Option<ToolbarMenu>,
+    pub style_collapsed: bool,
     /// 打开时从 [`RememberedTools`] 拷进来，改样式时写回去。
     tools: Remembered,
     pub editing: Option<TextEdit>,
@@ -337,6 +340,8 @@ impl Session {
             annotations: Annotations::default(),
             masks: Vec::new(),
             tool: Tool::Select,
+            toolbar_menu: None,
+            style_collapsed: false,
             tools: cx
                 .try_global::<RememberedTools>()
                 .map(|tools| tools.0.clone())
@@ -485,6 +490,9 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         if self.exporting {
+            return;
+        }
+        if self.dismiss_menu(cx) {
             return;
         }
         self.cursor = Some(Cursor { monitor, at });
@@ -647,7 +655,23 @@ impl Session {
     /// 丢掉选区回到框选；这时已没有标注，剩下的撤销记录跟着选区一起清掉。
     fn drop_selection(&mut self) {
         self.annotations = Annotations::default();
+        self.style_collapsed = false;
         self.select(None);
+    }
+
+    /// 菜单外的首次点击只收起菜单，避免误画标注或丢掉选区。
+    fn dismiss_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.toolbar_menu.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn toggle_menu(&mut self, menu: ToolbarMenu, cx: &mut Context<Self>) {
+        self.end_typing(cx);
+        self.toolbar_menu = (self.toolbar_menu != Some(menu)).then_some(menu);
+        cx.notify();
     }
 
     /// 换工具（工具条、数字键、右键），同时结束输入、取消选中标注。拖动中不换。
@@ -657,6 +681,8 @@ impl Session {
         }
         self.end_typing(cx);
         self.tool = tool;
+        self.toolbar_menu = None;
+        self.style_collapsed = false;
         self.annotations.selected = None;
         cx.notify();
     }
@@ -702,6 +728,7 @@ impl Session {
 
     /// 撤销、重做（先结束输入）；拖动中不做。
     pub fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        self.dismiss_menu(cx);
         if self.drag.is_some() {
             return;
         }
@@ -855,7 +882,7 @@ impl Session {
     /// 右键：正在输入时只结束输入；截图视图里拿着标注工具时先放下工具；否则有选区时取消选区回到
     /// 框选，没有时退出。
     pub fn right_click(&mut self, cx: &mut Context<Self>) {
-        if self.exporting {
+        if self.exporting || self.dismiss_menu(cx) {
             return;
         }
         if self.editing.is_some() {
@@ -879,6 +906,9 @@ impl Session {
     }
 
     pub fn key(&mut self, key: Key, cx: &mut Context<Self>) {
+        if !matches!(key, Key::Shift(_)) && self.dismiss_menu(cx) && key == Key::Escape {
+            return;
+        }
         if self.exporting && !matches!(key, Key::Escape) {
             return;
         }
@@ -1378,6 +1408,7 @@ impl Session {
 
     /// 执行工具条操作，先结束输入（写好的字要进导出的图）。
     pub fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.dismiss_menu(cx);
         if self.exporting || self.closed {
             return;
         }
@@ -2030,9 +2061,9 @@ mod tests {
             flat(View::Shot),
             [
                 Action::LongShot,
-                Action::Pin,
                 Action::Recognize,
                 Action::Translate,
+                Action::Pin,
                 Action::Save,
                 Action::Close,
                 Action::Copy,

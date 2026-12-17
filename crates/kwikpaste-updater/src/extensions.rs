@@ -393,12 +393,12 @@ enum Change {
     Enabled(bool),
 }
 
-/// 不比较版本大小：撤回后的旧版本也必须替换；未知 ID 或不同协议永远不更新。
+/// 只接受宿主支持的目录项。撤回版本也要替换，开发版的版本号固定，协议升级时仍须换掉旧程序。
 fn needs_update(entry: Option<&CatalogEntry>, installed: Option<&InstalledExtension>) -> bool {
     match (entry, installed) {
         (Some(entry), Some(installed)) => {
             KNOWN.contains(&(entry.id.as_str(), entry.protocol))
-                && entry.version != installed.version
+                && (entry.version != installed.version || entry.protocol != installed.protocol)
         }
         _ => false,
     }

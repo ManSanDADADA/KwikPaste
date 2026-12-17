@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub const OCR_PROTOCOL: u32 = 2;
 pub const WETYPE_PROTOCOL: u32 = 1;
 pub const TRANSLATE_PROTOCOL: u32 = 1;
-pub const SCREENSHOT_PROTOCOL: u32 = 1;
+pub const SCREENSHOT_PROTOCOL: u32 = 2;
 /// 截图调用 OCR 和翻译扩展时使用的固定标识；普通历史任务使用记录 ID。
 pub const SCREENSHOT_JOB: &str = "screenshot";
 /// 仅新宿主用这个标识请求中间帧。旧扩展仍然只回一帧 Translate。
@@ -270,6 +270,19 @@ pub struct ScreenshotContext {
     pub second_language: String,
     /// 截图存入剪贴板历史。
     pub store_history: bool,
+    /// 协议 1 严格拒绝未知字段，宿主给旧扩展发上下文时须省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolbar_layout: Option<ScreenshotToolbarLayout>,
+}
+
+/// 同时用于宿主的持久化设置与截图扩展的上下文。
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScreenshotToolbarLayout {
+    #[default]
+    Capsule,
+    Grouped,
+    Stacked,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -584,6 +597,18 @@ mod tests {
     }
 
     #[test]
+    fn legacy_screenshot_context_keeps_its_wire_shape() -> serde_json::Result<()> {
+        let frame = serde_json::json!({
+            "tag": "Context", "theme": "dark", "text_scale": 1.0, "locale": "zh-CN",
+            "ocr": false, "translate": "Offline", "first_language": "zh-Hans",
+            "second_language": "en", "store_history": true
+        });
+        let command: ScreenshotCommand = serde_json::from_value(frame.clone())?;
+        assert_eq!(serde_json::to_value(command)?, frame);
+        Ok(())
+    }
+
+    #[test]
     fn screenshot_frames_roundtrip() -> io::Result<()> {
         let line = TextLine {
             text: "Hello".into(),
@@ -605,6 +630,7 @@ mod tests {
                 first_language: "zh-Hans".into(),
                 second_language: "en".into(),
                 store_history: false,
+                toolbar_layout: Some(ScreenshotToolbarLayout::Stacked),
             }),
             ScreenshotCommand::Reply {
                 job_id: "1".into(),

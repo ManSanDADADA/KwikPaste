@@ -746,6 +746,27 @@ mod tests {
     }
 
     #[test]
+    fn released_screenshot_settings_gain_capsule_without_changing_history() {
+        use crate::settings::ScreenshotToolbarLayout::*;
+
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"extensions":{"screenshot":{"storeHistory":true}}}"#).unwrap();
+        assert_eq!(settings.extensions.screenshot.toolbar_layout, Capsule);
+        for (layout, key) in [
+            (Capsule, "capsule"),
+            (Grouped, "grouped"),
+            (Stacked, "stacked"),
+        ] {
+            settings.extensions.screenshot.toolbar_layout = layout;
+            let value = serde_json::to_value(&settings).unwrap();
+            assert_eq!(value["extensions"]["screenshot"]["toolbarLayout"], key);
+            let restored: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(restored.extensions.screenshot.toolbar_layout, layout);
+            assert!(restored.extensions.screenshot.store_history);
+        }
+    }
+
+    #[test]
     fn released_window_settings_keep_saved_open_selection() {
         let released = r#"{
             "clipboard": {

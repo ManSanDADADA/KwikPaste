@@ -1,6 +1,7 @@
 //! 自测，都要同时有环境变量 `KWIKPASTE_SELFTEST=1`：
 //!
-//! - `--selftest-screenshot <png>`：图片当作一块屏，放进普通窗口（不置顶、不全屏、不装键盘钩子），
+//! - `--selftest-screenshot <png> [interactive]`：图片当作一块屏，放进普通窗口（不置顶、不全屏、不装键盘钩子），
+//!   带 interactive 时框选后交给手动测试工具栏，关闭选区窗口即退出。否则
 //!   自动框选一块，先画每种标注各一个、带标注复制，再开一次进译文视图、导出译图，
 //!   各阶段耗时写到 stderr。主程序接着 stdin / stdout 时
 //!   （它一启动就发 `Context`）识别和翻译都交给它；没有主程序时用伪造的识别行和译文，只走段落合并、
@@ -36,7 +37,7 @@ const SHOW_FOR: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
 
 pub enum Request {
-    Screenshot(PathBuf),
+    Screenshot(PathBuf, bool),
     Translation(PathBuf, PathBuf, bool),
     /// 选区（屏幕坐标），是否一开始就自动滚动。
     Scroll(Rect, bool),
@@ -47,7 +48,10 @@ pub fn requested() -> Option<Request> {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next()?;
     let request = match flag.to_str()? {
-        FLAG => Request::Screenshot(args.next()?.into()),
+        FLAG => Request::Screenshot(
+            args.next()?.into(),
+            args.next().is_some_and(|arg| arg == "interactive"),
+        ),
         TRANSLATION_FLAG => Request::Translation(
             args.next()?.into(),
             args.next()?.into(),
@@ -85,7 +89,7 @@ pub fn requested() -> Option<Request> {
 
 pub fn run(request: Request, cx: &mut App) {
     match request {
-        Request::Screenshot(path) => screenshot(&path, cx),
+        Request::Screenshot(path, interactive) => screenshot(&path, interactive, cx),
         Request::Translation(path, output, shift) => translation(path, output, shift, cx),
         Request::Scroll(selection, auto) => scroll(selection, auto, cx),
     }
@@ -127,11 +131,18 @@ fn scroll(selection: Rect, auto: bool, cx: &mut App) {
 
 /// 两轮：先在截图视图里画标注再复制（带标注导出），再开一次走译文流程。复制会关掉覆盖层，
 /// 所以各开一次。
-fn screenshot(path: &Path, cx: &mut App) {
+fn screenshot(path: &Path, interactive: bool, cx: &mut App) {
     let started = Instant::now();
     let path = path.to_owned();
     cx.spawn(async move |cx| {
         if let Some(session) = cx.update(|cx| open(&path, started, cx)) {
+            if interactive {
+                while cx.update(|cx| overlay::is_open(cx)) {
+                    cx.background_executor().timer(POLL).await;
+                }
+                cx.update(|cx| cx.quit());
+                return;
+            }
             annotate(&session, cx).await;
             closed(cx).await;
         }

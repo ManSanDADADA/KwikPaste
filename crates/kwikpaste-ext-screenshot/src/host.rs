@@ -55,6 +55,7 @@ static DEFAULT_CONTEXT: LazyLock<ScreenshotContext> = LazyLock::new(|| Screensho
     first_language: "zh-Hans".into(),
     second_language: "en".into(),
     store_history: false,
+    toolbar_layout: None,
 });
 
 /// 自测没有主程序：不往 stdout 写帧。
