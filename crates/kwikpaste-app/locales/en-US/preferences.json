@@ -505,6 +505,8 @@
     "rules": "{{count}} rules"
   },
   "ocrEngine": {
+    "chooseModel": "Choose model",
+    "collapse": "Collapse",
     "columns": {
       "errors": "Errors",
       "memory": "Peak RAM",
@@ -537,6 +539,7 @@
       "speed": "0.4 s",
       "summary": "More accurate on small text, code and URLs"
     },
+    "switchModel": "Switch model",
     "system": {
       "errors": "22%",
       "memory": "~20 MB",

@@ -19,6 +19,7 @@ use super::{Preferences, image_text, text};
 use crate::i18n;
 
 const RECOMMENDED: &str = "ocr-tiny";
+pub(super) const MODELS: &str = "ocr.models";
 const COMPARISON: &str = "ocr.performance";
 
 /// 安装状态由两页共享，选中状态只看当前用途。系统引擎无需模型文件。
@@ -130,9 +131,17 @@ fn label(key: &str) -> SharedString {
     i18n::t(&format!("preferences:ocrEngine.{key}"))
 }
 
+fn model_key(id: &str) -> &str {
+    id.strip_prefix("ocr-").unwrap_or("system")
+}
+
+fn model_name(id: &str) -> SharedString {
+    label(&format!("{}.name", model_key(id)))
+}
+
 /// 仅提示这次卸载实际影响的用途，历史可回退到系统，截图必须另选模型。
 pub(super) fn uninstall_content(id: &str, statuses: &[ExtensionStatus]) -> SharedString {
-    let name = label(&format!("{}.name", id.trim_start_matches("ocr-")));
+    let name = model_name(id);
     let mut lines = vec![i18n::t_args(
         "preferences:extensions.ocrModelUninstallContent",
         &[("name", &name)],
@@ -223,7 +232,13 @@ impl Preferences {
         .detach();
     }
 
-    /// 先说明选择的作用范围，再展示可用档位；两页共用窗口内的性能对比开关。
+    /// 两个用途共用选择器；重新进入页面或切换成功后都从当前模型摘要开始。
+    pub(super) fn collapse_ocr_models(&mut self) {
+        self.extensions_expanded.remove(MODELS);
+        self.extensions_expanded.remove(COMPARISON);
+    }
+
+    /// 收起时只展示当前用途的实际选择，展开后才显示模型操作和性能对比。
     pub(super) fn render_ocr_engines(
         &self,
         target: OcrTarget,
@@ -232,10 +247,16 @@ impl Preferences {
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
         let selector = Selector::new(target, statuses, self.settings.general.offline_mode);
+        let picker = self.extensions_expanded.get(MODELS);
         let compare = self.extensions_expanded.get(COMPARISON);
         let (title, description) = match target {
             OcrTarget::History => ("title", "description"),
             OcrTarget::Screenshot => ("screenshotTitle", "screenshotDescription"),
+        };
+        let (summary, toggle) = match (picker, selector.active) {
+            (Some(_), _) => (label(description), "collapse"),
+            (None, Some(id)) => (model_name(id), "switchModel"),
+            (None, None) => (label("notSelected"), "chooseModel"),
         };
         let heading = div()
             .flex()
@@ -248,20 +269,22 @@ impl Preferences {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(label(title)),
             )
-            .when(selector.active.is_none(), |row| {
+            .when(picker.is_some() && selector.active.is_none(), |row| {
                 row.child(Tag::new(label("notSelected")))
             })
-            .child(self.comparison_toggle(compare.is_some(), cx));
-
-        let mut options = Vec::new();
-        if target == OcrTarget::History {
-            options.push(self.render_model("ocr", None, &selector, cx));
-        }
-        for &(id, model) in &selector.tiers {
-            options.push(self.render_model(id, Some(model), &selector, cx));
-        }
-
-        div()
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space(2.))
+                    .when(picker.is_some(), |row| {
+                        row.child(self.model_toggle(COMPARISON, label("compare"), cx))
+                    })
+                    .child(self.model_toggle(MODELS, label(toggle), cx)),
+            );
+        let column = div()
             .flex()
             .flex_col()
             .min_w_0()
@@ -272,21 +295,34 @@ impl Preferences {
                     .flex()
                     .flex_col()
                     .gap(space(0.5))
-                    .child(self.target_row(COMPARISON, heading.into_any_element(), cx))
+                    .child(self.target_row(MODELS, heading.into_any_element(), cx))
                     .child(
                         div()
                             .kp_text(TextSize::Xs)
                             .text_color(tokens.text.secondary)
-                            .child(label(description)),
+                            .child(summary),
                     ),
-            )
+            );
+        let Some(pending) = picker else {
+            return column.into_any_element();
+        };
+
+        let mut options = Vec::new();
+        if target == OcrTarget::History {
+            options.push(self.render_model("ocr", None, &selector, cx));
+        }
+        for &(id, model) in &selector.tiers {
+            options.push(self.render_model(id, Some(model), &selector, cx));
+        }
+
+        reveal_expanded(column, compare.unwrap_or(pending), &self.detail_scroll)
             .when_some(selector.notice, |column, notice| {
                 let banner = self.catalog_banner(notice, cx);
                 column.child(self.target_row("ocr.modelNotice", banner, cx))
             })
             .child(div().flex().flex_col().gap(space(1.5)).children(options))
-            .when_some(compare, |column, pending| {
-                reveal_expanded(column, pending, &self.detail_scroll).child(
+            .when(compare.is_some(), |column| {
+                column.child(
                     div()
                         .kp_text(TextSize::Xs)
                         .text_color(tokens.text.muted)
@@ -296,12 +332,17 @@ impl Preferences {
             .into_any_element()
     }
 
-    /// 比较时保留模型的顺序和操作入口，不打开另一个选择窗口。
-    fn comparison_toggle(&self, expanded: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// 模型列表和性能对比使用相同的展开按钮，收起列表时同时关闭对比。
+    fn model_toggle(
+        &self,
+        id: &'static str,
+        title: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let tokens = theme::semantic(cx);
-        let title = label("compare");
+        let expanded = self.extensions_expanded.contains_key(id);
         div()
-            .id("ocr-compare")
+            .id(id)
             .role(Role::Button)
             .aria_label(title.clone())
             .aria_expanded(expanded)
@@ -309,7 +350,6 @@ impl Preferences {
             .flex()
             .items_center()
             .gap(space(1.))
-            .ml_auto()
             .px(space(1.5))
             .h(space(6.))
             .rounded(theme::radius::SM)
@@ -324,8 +364,13 @@ impl Preferences {
                     .size(space(3.5))
                     .when(expanded, |icon| icon.rotate(radians(std::f32::consts::PI))),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_extension_details(COMPARISON, cx);
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if id == MODELS && expanded {
+                    this.collapse_ocr_models();
+                    cx.notify();
+                } else {
+                    this.toggle_extension_details(id, cx);
+                }
             }))
             .into_any_element()
     }
@@ -339,8 +384,8 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
-        let key = id.strip_prefix("ocr-").unwrap_or("system");
-        let name = label(&format!("{key}.name"));
+        let key = model_key(id);
+        let name = model_name(id);
         let current = selector.active == Some(id);
         let usage = match selector.target {
             OcrTarget::History => "forScreenshot",

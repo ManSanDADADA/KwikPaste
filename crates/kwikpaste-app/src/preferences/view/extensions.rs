@@ -16,7 +16,7 @@ use kwikpaste_ui::{
 };
 use kwikpaste_updater::extensions::{ExtensionStatus, OperationState};
 
-use super::ocr_engine::{TIERS, busy};
+use super::ocr_engine::{MODELS, TIERS, busy};
 use super::{
     PrefIcon, Preferences, SECTION_INSET, section_block, section_body, section_header, setting_row,
     text,
@@ -177,6 +177,7 @@ impl Preferences {
             )
         });
         let entity = cx.entity().downgrade();
+        let picker = self.extensions_expanded.get(MODELS).cloned();
         window
             .spawn(cx, async move |cx| {
                 if let Some(answer) = answer
@@ -212,6 +213,18 @@ impl Preferences {
                             }
                         }
                         Err(error) => toast::show(Toast::error(error.to_string()), window, cx),
+                        Ok(()) if matches!(action, Action::SelectOcr(_)) => {
+                            // 下载期间可能已切页或重新展开，只收起发起操作的那次选择器。
+                            if let Some(picker) = picker
+                                && this
+                                    .extensions_expanded
+                                    .get(MODELS)
+                                    .is_some_and(|current| Rc::ptr_eq(current, &picker))
+                            {
+                                this.collapse_ocr_models();
+                                cx.notify();
+                            }
+                        }
                         Ok(()) if matches!(action, Action::RetryCatalog) && on_extensions => {
                             toast::show(
                                 Toast::info(i18n::t("preferences:extensions.catalog.checked")),
@@ -436,7 +449,7 @@ impl Preferences {
             .into_any_element()
     }
 
-    /// 扩展说明和模型对比都只在本次打开的偏好窗口内记住展开状态。
+    /// 展开时标记下一帧需要滚入视野，收起时移除标记。
     pub(super) fn toggle_extension_details(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.extensions_expanded.remove(id).is_none() {
             self.extensions_expanded

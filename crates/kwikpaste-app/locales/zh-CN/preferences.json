@@ -497,6 +497,8 @@
     "rules": "{{count}} 条规则"
   },
   "ocrEngine": {
+    "chooseModel": "选择模型",
+    "collapse": "收起",
     "columns": {
       "errors": "错字率",
       "memory": "峰值内存",
@@ -529,6 +531,7 @@
       "speed": "0.4 秒",
       "summary": "小字、代码和网址更准"
     },
+    "switchModel": "切换模型",
     "system": {
       "errors": "22%",
       "memory": "约 20 MB",
