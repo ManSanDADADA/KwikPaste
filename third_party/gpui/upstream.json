@@ -48,7 +48,10 @@
     },
     {
       "name": "gpui-component",
-      "patches": ["0001-popover-elevation-from-app.diff"],
+      "patches": [
+        "0001-popover-elevation-from-app.diff",
+        "0002-popup-menu-scrollbar-style.diff"
+      ],
       "sha256": "ac246c9f3d9771e56fbf90bd7d8656d0992d83940b580debf2efab4c44fe91df",
       "version": "0.7.0"
     }

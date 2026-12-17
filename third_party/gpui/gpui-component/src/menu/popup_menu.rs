@@ -2,7 +2,7 @@ use crate::ThemeStyled as _;
 use crate::actions::{Cancel, Confirm, SelectDown, SelectUp};
 use crate::actions::{SelectLeft, SelectRight};
 use crate::menu::menu_item::MenuItemElement;
-use crate::scroll::ScrollableElement;
+use crate::scroll::{ScrollableElement, Scrollbar}; // [kwikpaste patch 0002]
 use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
@@ -304,6 +304,8 @@ pub struct PopupMenu {
     /// The parent menu of this menu, if this is a submenu
     parent_menu: Option<WeakEntity<Self>>,
     scrollable: bool,
+    // [kwikpaste patch 0002] Per-menu overrides leave other scrollable surfaces alone.
+    scrollbar_style: Option<fn(Scrollbar) -> Scrollbar>,
     external_link_icon: bool,
     scroll_handle: ScrollHandle,
     // This will update on render
@@ -346,6 +348,7 @@ impl PopupMenu {
             check_side: Side::Left,
             bounds: Bounds::default(),
             scrollable: false,
+            scrollbar_style: None, // [kwikpaste patch 0002]
             scroll_handle: ScrollHandle::default(),
             external_link_icon: true,
             size: Size::default(),
@@ -446,6 +449,12 @@ impl PopupMenu {
     /// Set the menu to be scrollable to show vertical scrollbar.
     pub fn scrollable(mut self, scrollable: bool) -> Self {
         self.scrollable = scrollable;
+        self
+    }
+
+    /// [kwikpaste patch 0002] Customize the scrollbar of this menu and its submenus.
+    pub fn scrollbar_style(mut self, style: fn(Scrollbar) -> Scrollbar) -> Self {
+        self.scrollbar_style = Some(style);
         self
     }
 
@@ -710,7 +719,11 @@ impl PopupMenu {
         cx: &mut Context<Self>,
         f: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
     ) -> Self {
-        let submenu = PopupMenu::build(window, cx, f);
+        // [kwikpaste patch 0002] Inherit before building any nested submenus.
+        let submenu = PopupMenu::build(window, cx, |mut menu, window, cx| {
+            menu.scrollbar_style = self.scrollbar_style;
+            f(menu, window, cx)
+        });
         let parent_menu = cx.entity().downgrade();
         let parent_priority = self.priority;
         submenu.update(cx, |view, _| {
@@ -1497,10 +1510,17 @@ impl Render for PopupMenu {
                             // Ignore last separator
                             .filter(|(ix, item)| !(*ix + 1 == items_count && item.is_separator()))
                             .map(|(ix, item)| self.render_item(ix, item, options, window, cx)),
-                    )
-                    .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
+                    ),
             )
+            // [kwikpaste patch 0002] The full-size measurement canvas inside the padded
+            // scroller counted as content, making even a short menu overflow by its padding.
+            .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds))
             .when(self.scrollable, |this| {
+                if let Some(style) = self.scrollbar_style {
+                    return this.when(!window.is_inspector_picking(cx), |this| {
+                        this.child(style(Scrollbar::vertical(&self.scroll_handle)))
+                    });
+                }
                 this.vertical_scrollbar(&self.scroll_handle)
             })
     }

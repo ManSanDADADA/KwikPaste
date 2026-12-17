@@ -7,12 +7,13 @@ use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, Div, ElementId, Entity, Focusable as _,
     ImageSource, InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement,
     Pixels, Rems, RenderImage, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, div, img, prelude::FluentBuilder as _,
+    Styled, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_base::Selectable;
 use gpui_component::{
     menu::{ContextMenuExt as _, DropdownMenu, PopupMenu, PopupMenuItem},
     popover::Popover,
+    scroll::{Scrollbar, ScrollbarMode},
 };
 
 use crate::{
@@ -25,6 +26,8 @@ type ClickHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// gpui-component 菜单的 key context。
 const POPUP_MENU_CONTEXT: &str = "PopupMenu";
+/// 与 gpui-component 的 ContextMenu 贴窗边距保持一致。
+const CONTEXT_MENU_MARGIN: Pixels = px(8.);
 
 /// 菜单项前面的图标。
 #[derive(Clone, Debug)]
@@ -297,6 +300,12 @@ fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> Popup
     })
 }
 
+/// 右键菜单溢出时始终提示还有内容；只收窄滑块，不缩小轨道的拖动热区。
+fn context_menu_scrollbar(bar: Scrollbar) -> Scrollbar {
+    bar.mode(ScrollbarMode::Always)
+        .styles(|styles| styles.thumb(|thumb| thumb.width(px(3.))))
+}
+
 /// 给元素挂右键菜单。`build` 在每次打开时调用；返回空列表时不弹出。
 ///
 /// 菜单在帧外构建时就拿走焦点：gpui-component 要到画菜单那一帧的 prepaint 里才聚焦菜单，
@@ -311,6 +320,12 @@ where
     element
         .context_menu(move |menu, window, cx| {
             let entries = build(window, cx);
+            // 靠近底部时 ContextMenu 会把整个菜单上移，无需沿用 PopupMenu 的半窗限高。
+            let margin = CONTEXT_MENU_MARGIN + window.client_inset().unwrap_or_default();
+            let max_height = (window.viewport_size().height - margin * 2.).max(Pixels::ZERO);
+            let menu = menu
+                .max_h(max_height)
+                .scrollbar_style(context_menu_scrollbar);
             let menu = build_menu(menu, entries, None, window, cx);
             if !menu.is_empty() {
                 window.focus(&menu.focus_handle(cx), cx);
@@ -392,6 +407,7 @@ impl MenuTrigger {
 
                 let entries = build(window, cx);
                 let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                    let menu = menu.scrollbar_style(context_menu_scrollbar);
                     build_menu(menu, entries, None, window, cx)
                 });
                 window.focus(&menu.focus_handle(cx), cx);
