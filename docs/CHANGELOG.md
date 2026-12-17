@@ -2,6 +2,15 @@
 
 All notable changes to KwikPaste are documented here.
 
+## 2.1.1 - 2026-12-17
+
+- On Windows, KwikPaste has its own installer: one click on Install Now sets it up, with the install location, Only me or Everyone on this PC, and the desktop shortcut tucked under Customize. Uninstalling asks in a system dialog where you can also delete history and settings. Manual updates show only a small progress window and relaunch KwikPaste when done.
+- Background updates install as soon as they are downloaded instead of waiting for the computer to be idle, with a progress bar in the bottom-right corner of the screen that disappears when done. While a KwikPaste window is open or a full-screen app is in front, the update waits and no progress bar is shown.
+- The screenshot toolbar comes in three layouts (Preferences → Extensions → Screenshot): Compact pill, Grouped and Two rows, all following the light or dark theme. The Screenshot extension updates itself to 1.1.0.
+- Image Text Recognition shows just the model in use; click Switch model to open the model list and the performance comparison.
+- Context menus stay inside the clipboard window, and their shortcut hints are no longer covered by the scrollbar.
+- The Preferences sidebar collapses and expands more smoothly: reversing midway no longer jumps, and the icons stay in place.
+
 ## 2.1.0 - 2026-12-17
 
 - New Screenshot extension (install it under Preferences → Extensions): press Alt+A (Control+Alt+A on macOS) to freeze the screen and select an area, mark it up with rectangles, ellipses, arrows, pen, highlighter, text, numbered steps, mosaic and blur, then copy, save or pin it to the screen. Long screenshots scroll manually or automatically. After capturing you can also recognize the text or translate the whole image; the translation is laid out where the original text was, and you can copy it or export the translated image.
