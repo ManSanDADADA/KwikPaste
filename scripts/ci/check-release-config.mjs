@@ -1,7 +1,7 @@
 // Checks that the native app's bundle configuration keeps the install identity of 1.x, without building
 // anything: crates/kwikpaste-app/tauri.conf.json against src-tauri/tauri*.conf.json, the updater key, the
-// macOS Info.plist additions, and the exact Tauri CLI pin (2.12 changed how the NSIS installer closes a
-// running app).
+// macOS Info.plist additions, and the exact Tauri CLI pin. Windows setups come from crates/kwikpaste-setup,
+// which carries the same identity in code (manifest.rs).
 //
 // Usage: node scripts/ci/check-release-config.mjs
 import { readFileSync } from "node:fs";
@@ -33,7 +33,6 @@ const expect = (label, actual, expected) => {
 
 const native = readJson("crates", "kwikpaste-app", "tauri.conf.json");
 const legacy = readJson("src-tauri", "tauri.conf.json");
-const legacyWindows = readJson("src-tauri", "tauri.windows.conf.json");
 
 for (const key of ["identifier", "productName", "mainBinaryName"]) {
   expect(key, native[key], legacy[key]);
@@ -56,18 +55,6 @@ expect(
   "bundle.licenseFile",
   resolve(ROOT, "crates", "kwikpaste-app", native.bundle.licenseFile),
   resolve(ROOT, "src-tauri", legacy.bundle.licenseFile),
-);
-for (const key of ["installMode", "languages", "displayLanguageSelector"]) {
-  expect(
-    `bundle.windows.nsis.${key}`,
-    native.bundle.windows.nsis[key],
-    legacyWindows.bundle.windows.nsis[key],
-  );
-}
-expect(
-  "bundle.windows.webviewInstallMode",
-  native.bundle.windows.webviewInstallMode,
-  { type: "skip" },
 );
 expect(
   "bundle.macOS.minimumSystemVersion",

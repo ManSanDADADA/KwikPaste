@@ -4305,6 +4305,7 @@ dependencies = [
  "image",
  "kwikpaste-core",
  "kwikpaste-os",
+ "kwikpaste-setup",
  "kwikpaste-ui",
  "kwikpaste-updater",
  "libc",
@@ -4459,6 +4460,22 @@ dependencies = [
  "tempfile",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-registry 0.6.1",
+]
+
+[[package]]
+name = "kwikpaste-setup"
+version = "2.1.0"
+dependencies = [
+ "anyhow",
+ "embed-resource",
+ "log",
+ "lzma-rust2",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows 0.62.2",
  "windows-registry 0.6.1",
 ]
 
@@ -4746,6 +4763,15 @@ dependencies = [
  "float_next_after",
  "lyon_path",
  "num-traits",
+]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2 0.11.0",
 ]
 
 [[package]]

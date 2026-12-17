@@ -11,11 +11,11 @@
 
     The app self-test performs check -> signed download -> platform handoff.  A second and a wrong-key
     manifest are tried first; their processes must report signature refusal and leave the old install in
-    place.  The final valid run must replace the portable executable or install the NSIS setup and
+    place.  The final valid run must replace the portable executable or install the setup and
     restart the new version.
 #>
 param(
-    [ValidateSet('Portable', 'Nsis', 'Both')]
+    [ValidateSet('Portable', 'Setup', 'Both')]
     [string] $Mode = 'Both',
     [string] $Target = 'x86_64-pc-windows-msvc',
     [switch] $SkipBuild
@@ -220,7 +220,7 @@ function Run-Portable {
     Write-Host "ok   portable valid update replaced the executable ($oldHash -> $newHash)"
 }
 
-function Run-Nsis {
+function Run-Setup {
     $setup = Join-Path $oldOut "KwikPasteBundleTest_${oldVersion}_x64-setup.exe"
     $newSetup = Join-Path $newOut "KwikPasteBundleTest_${newVersion}_x64-setup.exe"
     $install = Join-Path $env:LOCALAPPDATA 'Programs\KwikPasteBundleTest'
@@ -231,13 +231,13 @@ function Run-Nsis {
     & $setup /S /CURRENTUSER | Out-Null
     try {
         $exe = Join-Path $install 'KwikPasteBundleTest.exe'
-        if (-not (Test-Path $exe)) { throw 'test-identity NSIS setup did not install its executable' }
+        if (-not (Test-Path $exe)) { throw 'test-identity setup did not install its executable' }
         $oldHash = (Get-FileHash $exe -Algorithm SHA256).Hash
-        $text = Invoke-App $exe 'nsis-valid-update'
+        $text = Invoke-App $exe 'setup-valid-update'
         $newHash = Wait-HashChange $exe $oldHash
-        if ($oldHash -eq $newHash -or $text -notmatch 'installing|downloaded') { throw 'NSIS valid update did not replace the executable' }
+        if ($oldHash -eq $newHash -or $text -notmatch 'installing|downloaded') { throw 'setup valid update did not replace the executable' }
         Assert-SeededStorage
-        Write-Host "ok   NSIS valid update replaced the executable ($oldHash -> $newHash)"
+        Write-Host "ok   setup valid update replaced the executable ($oldHash -> $newHash)"
     } finally {
         $uninstaller = Join-Path $install 'uninstall.exe'
         if (Test-Path $uninstaller) { & $uninstaller /S "_?=$install" | Out-Null }
@@ -289,7 +289,7 @@ try {
     }
     Start-LocalServer
     if ($Mode -in @('Portable', 'Both')) { Run-Portable }
-    if ($Mode -in @('Nsis', 'Both')) { Run-Nsis }
+    if ($Mode -in @('Setup', 'Both')) { Run-Setup }
     Write-Host 'All native self-update e2e checks passed.'
 } finally {
     if ($server -and -not $server.HasExited) { $server.Kill() }

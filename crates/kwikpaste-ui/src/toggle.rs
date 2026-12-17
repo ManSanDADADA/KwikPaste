@@ -1,4 +1,4 @@
-//! 复选框与开关。都是受控组件：回调收到想要的新值，由调用方保存后重新渲染。
+//! 复选框、单选项与开关。都是受控组件：回调收到想要的新值，由调用方保存后重新渲染。
 //!
 //! 开关与复选框共用正文大小和禁用文字色，交互与动效由 gpui-component 负责。
 
@@ -11,7 +11,8 @@ use gpui::{
 };
 use gpui_base::h_flex;
 use gpui_component::{
-    Disableable as _, Sizable as _, checkbox::Checkbox as KitCheckbox, switch::Switch as KitSwitch,
+    Disableable as _, Sizable as _, checkbox::Checkbox as KitCheckbox, radio::Radio as KitRadio,
+    switch::Switch as KitSwitch,
 };
 
 use crate::{
@@ -198,5 +199,69 @@ impl RenderOnce for Switch {
                     .child(label),
             )
             .into_any_element()
+    }
+}
+
+type SelectHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// 单选项：一组里由调用方决定哪个选中，点没选中的那个时回调。文字 14 px，同复选框。
+#[derive(IntoElement)]
+pub struct Radio {
+    id: ElementId,
+    label: SharedString,
+    checked: bool,
+    disabled: bool,
+    on_select: Option<SelectHandler>,
+}
+
+impl Radio {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            checked: false,
+            disabled: false,
+            on_select: None,
+        }
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Radio {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let checked = self.checked;
+        KitRadio::new(self.id)
+            .checked(checked)
+            .disabled(self.disabled)
+            .kp_text(TextSize::Sm)
+            .map(|radio| {
+                if self.disabled {
+                    radio.text_color(theme::semantic(cx).text.disabled)
+                } else {
+                    radio.cursor_pointer()
+                }
+            })
+            .label(self.label)
+            .when_some(self.on_select, |radio, on_select| {
+                radio.on_click(move |_, window, cx| {
+                    if !checked {
+                        on_select(window, cx);
+                    }
+                })
+            })
     }
 }

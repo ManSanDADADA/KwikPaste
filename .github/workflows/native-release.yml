@@ -2,8 +2,9 @@ name: Native Release
 
 # 2.x（GPUI 原生版）的发布流水线。1.x 的 Tauri 版仍由 release.yml 发布，它对 v2 及以上的标签不跑。
 #
-#   push 标签 v2.*     正式发布：4 个目标 release 构建（正式身份、静态 CRT、macOS 10.15）→ tauri bundle 打包
-#                      （CLI 精确 2.11.4）→ 用 secrets 里的 TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) 签名 → 断言 →
+#   push 标签 v2.*     正式发布：4 个目标 release 构建（正式身份、静态 CRT、macOS 10.15）→ 打包（Windows 是
+#                      crates/kwikpaste-setup 自己的安装器，macOS 是 tauri bundle；CLI 精确 2.11.4）→ 用 secrets 里的
+#                      TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) 签名 → 断言 →
 #                      上传到草稿 release → 在 runner 上实装、检查、卸载 → 生成 latest-v2.json 上传到草稿。
 #                      负责人检查草稿后手动发布；发布后由 channel-pointer-v2.yml 镜像到七牛
 #                      kwikpaste/v2/stable/latest.json（2.x 唯一的更新渠道），GitHub 兜底是 channel-v2-stable 里的 latest-v2.json。
@@ -11,7 +12,7 @@ name: Native Release
 #                      不建 release、不读任何 secrets，产物留在 artifact 里（保留 7 天）。
 #
 # 2.x 的 GitHub release 里永远没有名为 latest.json 的资产：老客户端的备用地址是 releases/latest/download/latest.json。
-# 断言见 scripts/ci/check-native-artifacts.mjs、check-nsis-render.mjs、check-pe.mjs 与 scripts/release/v2-manifest.mjs；
+# 断言见 scripts/ci/check-native-artifacts.mjs、check-pe.mjs 与 scripts/release/v2-manifest.mjs；
 # scripts/ci/check-release-guards.mjs 核对本文件的标签过滤和 no-latest-json 那一段。
 
 "on":
@@ -382,16 +383,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node scripts/release/package-native.mjs --target ${{ matrix.target }} --out dist --features production-identity
 
-      - name: Check the rendered installer script
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          arch=x64
-          if [[ "${{ matrix.target }}" == aarch64-* ]]; then
-            arch=arm64
-          fi
-          node scripts/ci/check-nsis-render.mjs "dist/nsis/${arch}" --version "${VERSION}" --arch "${arch}"
-
       # 资产名、.sig 验签、便携包结构、.app.tar.gz 结构与 Info.plist、e2e-overrides 哨兵、安装包体积预算。
       - name: Check the packages
         shell: bash
@@ -481,21 +472,21 @@ jobs:
       - name: Install for the current user
         shell: pwsh
         run: >-
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-nsis-install.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-setup-install.ps1
           -Setup "dist/KwikPaste_${env:VERSION}_x64-setup.exe" -Product KwikPaste -Binary KwikPaste
           -Publisher fastthree -Extension kwikpastebak -Version $env:VERSION -Launch -AllowProductionIdentity
 
       - name: Install for all users
         shell: pwsh
         run: >-
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-nsis-install.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-setup-install.ps1
           -Setup "dist/KwikPaste_${env:VERSION}_x64-setup.exe" -Product KwikPaste -Binary KwikPaste
           -Publisher fastthree -Extension kwikpastebak -Version $env:VERSION -AllUsers -Launch -AllowProductionIdentity
 
       - name: OS gate exits with 1150
         shell: pwsh
         run: >-
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-nsis-install.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release/test-setup-install.ps1
           -Setup "dist-test/KwikPasteBundleTest_${env:VERSION}_x64-setup.exe" -Product KwikPasteBundleTest
           -Binary KwikPasteBundleTest -Publisher fastthree-bundletest -Extension kwikpastebundletest -Version $env:VERSION
           -GateSetup "dist-test/tests/KwikPasteBundleTest_${env:VERSION}_x64-os-gate-test-setup.exe"

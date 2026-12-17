@@ -1,23 +1,22 @@
 <#
 .SYNOPSIS
-    Installs an NSIS setup silently for the current user, checks what it wrote, uninstalls it and checks
-    that everything is back as it was.
+    Installs a KwikPaste setup (crates/kwikpaste-setup) silently, checks what it wrote, uninstalls it and
+    checks that everything is back as it was.
 
 .DESCRIPTION
     Checks, in order:
-      - the setup's own VERSIONINFO names the expected product, so a real KwikPaste setup can never be run
-        by mistake: the real identity is only accepted on a GitHub runner with -AllowProductionIdentity;
+      - the setup's file name starts with the expected product (package-native.mjs names it after the
+        identity it packed), so a real KwikPaste setup can never be run by mistake: the real identity is
+        only accepted on a GitHub runner with -AllowProductionIdentity;
       - nothing of this identity exists yet (uninstall key, publisher key, install folder, shortcuts,
         file association);
-      - a running process with the app's exe name is closed by the installer;
-      - install: exe and uninstaller in %LOCALAPPDATA%\Programs\<product>, the uninstall key values, the
-        publisher key, start menu and desktop shortcuts, the file association;
+      - install: exe and uninstaller in %LOCALAPPDATA%\Programs\<product> (or %ProgramFiles%\<product>),
+        the uninstall key values, the publisher key, start menu and desktop shortcuts, the file association;
       - optional: the installed exe passes `--selftest-smoke`;
-      - installing again over itself keeps the install location and removes the 1.2.0/1.3.0
-        assets\tray.ico;
-      - uninstall removes the exe, the uninstall key, the shortcuts and the file class; the template keeps
-        the publisher key with the install location and an empty .<ext> key (1.x behaves the same), which
-        this script then removes;
+      - installing again over itself closes the app running from the install location, keeps the install
+        location and removes the 1.2.0/1.3.0 assets\tray.ico;
+      - uninstall removes the exe, the uninstall key, the shortcuts, the file association and the
+        publisher key, and leaves only the in-place uninstall.exe in the install folder;
       - HKCU and HKLM ...\Run are unchanged;
       - optional: a setup whose OS gate requires build 99999 exits with 1150 and writes nothing.
 
@@ -25,7 +24,7 @@
     Windows PowerShell 5.1 reads it without a BOM.
 
 .EXAMPLE
-    ./scripts/release/test-nsis-install.ps1 -Setup dist\KwikPasteBundleTest_2.0.0_x64-setup.exe `
+    ./scripts/release/test-setup-install.ps1 -Setup dist\KwikPasteBundleTest_2.0.0_x64-setup.exe `
         -Product KwikPasteBundleTest -Binary KwikPasteBundleTest -Publisher fastthree-bundletest `
         -Extension kwikpastebundletest -Version 2.0.0 -GateSetup dist\tests\KwikPasteBundleTest_2.0.0_x64-os-gate-test-setup.exe
 #>
@@ -55,9 +54,9 @@ function Pass([string] $message) {
 }
 
 function Assert-Identity([string] $path) {
-    $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $path).Path)
-    if ($info.ProductName -ne $Product) {
-        throw "$path is a setup for '$($info.ProductName)', not '$Product'. Refusing to run it."
+    $name = [System.IO.Path]::GetFileName((Resolve-Path -LiteralPath $path).Path)
+    if (-not $name.StartsWith("${Product}_")) {
+        throw "$path is not a setup for '$Product'. Refusing to run it."
     }
     $real = ($Product -eq 'KwikPaste') -or ($Binary -eq 'KwikPaste') -or ($Publisher -eq 'fastthree') -or ($Extension -eq 'kwikpastebak')
     if ($real -and -not ($AllowProductionIdentity -and $env:GITHUB_ACTIONS -eq 'true')) {
@@ -151,20 +150,12 @@ foreach ($path in $identityPaths) {
 }
 
 $runBefore = Get-RunValues
-$work = Join-Path ([System.IO.Path]::GetTempPath()) ("kwikpaste-nsis-test-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
-
-# A stand-in for a running app: any process with the app's exe name must be closed by the installer.
-New-Item -ItemType Directory -Force -Path $work | Out-Null
-$fakeExe = Join-Path $work "$Binary.exe"
-Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $fakeExe
-$fake = Start-Process -FilePath $fakeExe -ArgumentList @('-n', '600', '127.0.0.1') -WindowStyle Hidden -PassThru
+$fake = $null
+$classKey = $null
 
 try {
     $code = Invoke-Setup $Setup @('/S', $mode)
     if ($code -ne 0) { Fail "install exited with $code" } else { Pass "silent $mode install exited with 0" }
-
-    Start-Sleep -Milliseconds 500
-    if ($fake.HasExited) { Pass "the running $Binary.exe was closed" } else { Fail "the running $Binary.exe was not closed" }
 
     $location = Get-InstallLocation
     if ($location -ne $installDir) { Fail "install location is '$location', expected '$installDir'" }
@@ -214,11 +205,17 @@ try {
         else { Pass 'the installed app started and exited cleanly' }
     }
 
-    # What an upgrade over 1.2.0/1.3.0 finds next to the exe.
+    # A stand-in for the app running from the install location (PING ignores --quit), and what an upgrade
+    # over 1.2.0/1.3.0 finds next to the exe.
+    $exe = Join-Path $installDir "$Binary.exe"
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\PING.EXE') -Destination $exe -Force
+    $fake = Start-Process -FilePath $exe -ArgumentList @('-n', '600', '127.0.0.1') -WindowStyle Hidden -PassThru
     New-Item -ItemType Directory -Force -Path (Join-Path $installDir 'assets') | Out-Null
     Set-Content -LiteralPath (Join-Path $installDir 'assets\tray.ico') -Value 'legacy'
     $code = Invoke-Setup $Setup @('/S', $mode)
     if ($code -eq 0 -and (Get-InstallLocation) -eq $installDir) { Pass 'installing again keeps the install location' } else { Fail "reinstall exited with $code into '$(Get-InstallLocation)'" }
+    if ($fake.HasExited) { Pass "the running $Binary.exe was closed" } else { Fail "the running $Binary.exe was not closed" }
+    if ([System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -eq $Version) { Pass "$Binary.exe was replaced" } else { Fail "$Binary.exe was not replaced" }
     if (Test-Path (Join-Path $installDir 'assets')) { Fail 'assets\tray.ico from 1.2.0/1.3.0 was not removed' } else { Pass 'legacy assets\tray.ico removed' }
 
     $code = Invoke-Setup (Join-Path $installDir 'uninstall.exe') @('/S', "_?=$installDir")
@@ -227,18 +224,14 @@ try {
     foreach ($path in @($uninstallKey, $startMenu, $desktop, (Join-Path $installDir "$Binary.exe"))) {
         if (Test-Path $path) { Fail "$path is still there after uninstall" }
     }
-    if ($classKey -and (Test-Path $classKey)) { Fail "$classKey is still there after uninstall" }
-    # The template backs up the previous handler on every install and restores it on uninstall; after a
-    # reinstall that "previous handler" is our own, now deleted, class. Anything else is a leftover.
-    $handler = Get-DefaultValue $extensionKey
-    if ($handler -and $handler -ne $class) { Fail ".$Extension opens with '$handler' after uninstall" }
-    if (-not ($failures | Where-Object { $_ -like '*after uninstall*' })) { Pass 'uninstall removed the exe, the uninstall key, the shortcuts and the file class' }
-
-    # The template keeps these on uninstall unless "delete app data" is ticked; clean up our own.
-    Remove-Path $productKey
-    Remove-KeyIfEmpty $publisherKey
-    Remove-Path $extensionKey
+    foreach ($path in @($classKey, $extensionKey, $publisherKey)) {
+        if ($path -and (Test-Path $path)) { Fail "$path is still there after uninstall" }
+    }
+    # `_?=` runs the uninstaller in place, so it cannot delete itself (NSIS behaves the same).
+    $left = @(Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+    if ($left.Count -gt 0 -and ($left -join ',') -ne 'uninstall.exe') { Fail "$installDir still holds $($left -join ', ') after uninstall" }
     Remove-Path $installDir
+    if (-not ($failures | Where-Object { $_ -like '*after uninstall*' })) { Pass 'uninstall removed the exe, the uninstall key, the shortcuts, the file association and the publisher key' }
 
     if ($GateSetup) {
         $code = Invoke-Setup $GateSetup @('/S', $mode)
@@ -253,8 +246,7 @@ try {
     if ($changed.Count -eq 0) { Pass 'HKCU and HKLM Run are unchanged' } else { Fail "Run changed: $($changed -join ', ')" }
 }
 finally {
-    if (-not $fake.HasExited) { $fake.Kill() }
-    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    if ($fake -and -not $fake.HasExited) { $fake.Kill() }
     # Pass or fail, leave nothing of this identity behind (the identity check above keeps this away from a
     # real install outside a GitHub runner).
     $uninstaller = Join-Path $installDir 'uninstall.exe'

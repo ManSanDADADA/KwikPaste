@@ -9,7 +9,7 @@ on:
         description: Windows forms to exercise
         type: choice
         default: both
-        options: [portable, nsis, both]
+        options: [portable, setup, both]
 
 permissions:
   contents: read

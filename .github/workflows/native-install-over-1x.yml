@@ -31,7 +31,7 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --locked --release -p kwikpaste-app --features production-identity --target x86_64-pc-windows-msvc
       # Nothing here reads the updater signatures; unsigned packages leave no officially signed artifacts behind.
-      - name: Package NSIS and portable artifacts
+      - name: Package the setup and portable artifacts
         shell: pwsh
         run: node scripts/release/package-native.mjs --target x86_64-pc-windows-msvc --out dist --features production-identity --no-sign
       - name: Read the packaged version
@@ -49,7 +49,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  nsis:
+  setup:
     name: ${{ matrix.version }} ${{ matrix.scope }} over 1.x
     needs: native-package
     runs-on: windows-latest

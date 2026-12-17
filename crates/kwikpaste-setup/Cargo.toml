@@ -1,0 +1,63 @@
+[package]
+name = "kwikpaste-setup"
+description = "KwikPaste Windows installer: setup stub, uninstaller, install engine and packer (no GPUI)."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+# 外壳兼卸载程序。安装包 = 外壳 + xz 安装数据；uninstall.exe = 外壳 + 只有清单的数据。
+[[bin]]
+name = "kwikpaste-setup"
+path = "src/main.rs"
+
+# 打包工具，在构建机上运行：外壳 + 清单 + 文件 → *-setup.exe。
+[[bin]]
+name = "pack"
+path = "src/bin/pack.rs"
+
+[dependencies]
+anyhow.workspace = true
+log = { workspace = true, features = ["std"] }
+# 纯 Rust 的 xz（带 BCJ x86/ARM64 过滤器），外壳不用编 C。
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder", "optimization"] }
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

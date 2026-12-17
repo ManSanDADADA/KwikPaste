@@ -25,19 +25,7 @@
       "minimumSystemVersion": "10.15"
     },
     "shortDescription": "快贴 - 本地优先剪贴板管理器",
-    "targets": ["nsis", "app", "dmg"],
-    "windows": {
-      "digestAlgorithm": "sha256",
-      "nsis": {
-        "displayLanguageSelector": true,
-        "installerHooks": "../../packaging/windows/installer-hooks.nsh",
-        "installMode": "both",
-        "languages": ["English", "SimpChinese"]
-      },
-      "webviewInstallMode": {
-        "type": "skip"
-      }
-    }
+    "targets": ["app", "dmg"]
   },
   "identifier": "com.fastthree.kwikpaste",
   "mainBinaryName": "KwikPaste",

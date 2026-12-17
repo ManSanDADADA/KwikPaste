@@ -12,10 +12,17 @@ mod ocr_memory;
 mod platform;
 mod preferences;
 mod selftest;
+#[cfg(target_os = "windows")]
+mod setup;
 
 use gpui::{App, Application};
 
 fn main() -> anyhow::Result<()> {
+    // 安装器界面：在任何日志、单实例、数据库之前分流。
+    #[cfg(target_os = "windows")]
+    if let Some(code) = setup::run_if_requested() {
+        std::process::exit(code);
+    }
     platform::feedback::mark_started();
     #[cfg(target_os = "windows")]
     if ocr_memory::run_if_requested()? {
