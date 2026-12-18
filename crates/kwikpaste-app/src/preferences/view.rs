@@ -21,7 +21,7 @@ use kwikpaste_core::{
 use kwikpaste_ui::{
     Button, Checkbox, ConfirmSpec, DialogSpec, Icon, IconName, Input, KpStyled as _, NumberInput,
     NumberInputState, ScrollArea, Select, SelectOption, SelectState, Slider, SliderState, Switch,
-    TextInput, TooltipExt as _, form_dialog,
+    TextInput, TooltipExt as _, form_dialog, motion,
     theme::{self, SemanticTokens, TextSize, px_rems, space},
     toast::{self, Toast},
 };
@@ -291,6 +291,7 @@ struct Preferences {
     settings_detail: Option<&'static str>,
     detail_scroll: ScrollHandle,
     highlighted: Option<(&'static str, Instant)>,
+    highlight_opacity: f32,
     search_query: SharedString,
     search_scroll: ScrollHandle,
     search_selected: usize,
@@ -815,6 +816,7 @@ impl Preferences {
             settings_detail: None,
             detail_scroll: ScrollHandle::new(),
             highlighted: None,
+            highlight_opacity: 1.,
             search_query: SharedString::default(),
             search_scroll: ScrollHandle::new(),
             search_selected: 0,
@@ -3866,12 +3868,28 @@ fn segment(
     selected: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
+    segment_label(id, label, selected, cx).when(selected, |item| {
+        item.bg(segment_fill(cx))
+            .shadow(theme::semantic(cx).shadow.card.to_vec())
+    })
+}
+
+fn segment_fill(cx: &App) -> Hsla {
     let tokens = theme::semantic(cx);
-    let thumb = match theme::appearance(cx) {
+    match theme::appearance(cx) {
         theme::Appearance::Light => tokens.surface.panel,
         theme::Appearance::Dark => tokens.fill.default,
-    };
+    }
+}
 
+/// 文字和键盘焦点始终落在实际选项上，选中底色可由整组共用的指示器绘制。
+fn segment_label(
+    id: impl Into<gpui::ElementId>,
+    label: gpui::SharedString,
+    selected: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let tokens = theme::semantic(cx);
     div()
         .id(id)
         .role(Role::Tab)
@@ -3894,10 +3912,7 @@ fn segment(
         })
         .map(|segment| {
             if selected {
-                segment
-                    .bg(thumb)
-                    .shadow(tokens.shadow.card.to_vec())
-                    .text_color(tokens.text.primary)
+                segment.text_color(tokens.text.primary)
             } else {
                 segment
                     .text_color(tokens.text.secondary)
@@ -5059,6 +5074,7 @@ fn platform_label(platform: kwikpaste_core::db::models::Platform) -> &'static st
 
 impl Render for Preferences {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sample_highlight(window, cx);
         self.relabel_options(window, cx);
         div()
             .size_full()

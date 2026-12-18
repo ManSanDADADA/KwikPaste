@@ -98,6 +98,7 @@ pub mod motion {
     use std::time::Duration;
 
     pub const FAST: Duration = Duration::from_millis(100);
+    pub const STEP: Duration = Duration::from_millis(22);
     pub const MID: Duration = Duration::from_millis(200);
     pub const SLOW: Duration = Duration::from_millis(300);
     pub const COLORS: Duration = Duration::from_millis(150);

@@ -170,7 +170,7 @@ pub fn card(
     } else if state.checked {
         Some(env.components.card_row.checked)
     } else if state.active {
-        Some(env.components.card_row.active)
+        (!effects.moving).then_some(env.components.card_row.active)
     } else if state.hovered {
         // 比当前项浅一档，指针扫过时不会和当前项混淆。
         Some(env.components.card_row.hover)

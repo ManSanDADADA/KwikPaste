@@ -123,6 +123,7 @@ pub enum WordArea {
 
 /// 预览窗的内容视图。
 pub struct PreviewPanel {
+    entrance: kwikpaste_ui::motion::Entrance,
     preview: Option<Preview>,
     /// 记录已经不在了：只显示空状态。
     missing: bool,
@@ -160,6 +161,7 @@ impl PreviewPanel {
         cx.observe(&icons, |_, _, cx| cx.notify()).detach();
 
         Self {
+            entrance: Default::default(),
             preview: None,
             missing: false,
             text_view: PreviewTextView::default(),
@@ -192,6 +194,10 @@ impl PreviewPanel {
         translation: Option<TranslationZone>,
         cx: &mut Context<Self>,
     ) {
+        // 只在首次打开时入场，按住空格连续切换记录时直接替换内容。
+        if self.preview.is_none() && preview.is_some() {
+            self.entrance = kwikpaste_ui::motion::Entrance::start(cx);
+        }
         let same_item = self.image_text == image_text
             && matches!(
                 (&self.preview, &preview),
@@ -1612,6 +1618,7 @@ impl Render for PreviewPanel {
         let translation = self.translation_zone(cx);
         let panel = cx.entity().downgrade();
 
+        let [_, progress] = self.entrance.sample(window, cx);
         div()
             .id("preview-panel")
             .size_full()
@@ -1630,7 +1637,16 @@ impl Render for PreviewPanel {
                 cx.listener(|panel, _, _, _| panel.selection.release()),
             )
             .child(self.header(cx))
-            .child(div().flex_1().min_h_0().relative().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .when(progress < 1., |body| {
+                        body.opacity(theme::components(cx).entrance.preview.at(progress))
+                    })
+                    .child(content),
+            )
             .children(translation)
             .child(pointer_tracker(panel))
     }

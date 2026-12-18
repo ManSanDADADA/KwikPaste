@@ -136,7 +136,7 @@ impl ClipboardList {
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
         let disabled_opacity = theme::components(cx).quick_action.disabled_opacity;
-        let buttons = actions.into_iter().map(|action| {
+        let buttons = actions.into_iter().enumerate().map(|(index, action)| {
             // 受删除保护：删除按钮留在原位置灰，提示里说明原因。
             let protected = action == QuickAction::Delete && !can_delete;
             let copied = is_copy(action)
@@ -155,6 +155,12 @@ impl ClipboardList {
             } else {
                 tokens.fill.default
             };
+            let scale = effects.action_scale(index)
+                * if action == QuickAction::Star {
+                    effects.star_scale
+                } else {
+                    1.
+                };
             let button = div()
                 .flex()
                 .flex_none()
@@ -166,10 +172,7 @@ impl ClipboardList {
                 .child(
                     Icon::new(icon)
                         .size(TextSize::Sm.font_size())
-                        .when(
-                            action == QuickAction::Star && effects.star_scale != 1.,
-                            |icon| icon.scale(effects.star_scale),
-                        )
+                        .when(scale != 1., |icon| icon.scale(scale))
                         .when(action == QuickAction::PinItem, |icon| {
                             icon.rotate(radians(-std::f32::consts::FRAC_PI_4))
                         }),
@@ -320,7 +323,7 @@ impl ClipboardList {
 
     /// 页脚：左侧当前项序号与总条数，右侧多选入口、快捷键列表和偏好设置（1.x `Footer.tsx`）；
     /// 多选时换成多选栏。
-    pub(super) fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_footer(&self, progress: f32, cx: &mut Context<Self>) -> AnyElement {
         if self.selection.active() {
             return self.render_selection_bar(cx);
         }
@@ -348,6 +351,9 @@ impl ClipboardList {
         };
 
         footer()
+            .when(progress < 1., |row| {
+                row.opacity(theme::components(cx).entrance.footer.at(progress))
+            })
             .child(
                 div()
                     .flex()

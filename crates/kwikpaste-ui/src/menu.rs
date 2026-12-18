@@ -1,7 +1,7 @@
 //! 下拉菜单与右键菜单（antd `Dropdown`）。弹层画在窗口内（gpui-component 的 PopupMenu），
 //! 不开原生菜单，不抢前台。打开时菜单拿焦点，钩子转来的 ↑/↓/←/→/Enter/Esc 由它处理。
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, Div, ElementId, Entity, Focusable as _,
@@ -182,6 +182,9 @@ fn build_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let menu = menu.scrollable(true);
+    // 菜单项按顺序渲染。第一条普通项驱动刷新，所有行共用该帧的进度。
+    let mut entrance = (!cx.reduce_motion()).then(|| crate::motion::Entrance::start(cx));
+    let progress = entrance.map(|_| Rc::new(Cell::new([1.; 2])));
     entries.into_iter().fold(menu, |menu, entry| match entry {
         MenuEntry::Separator => menu.separator(),
         MenuEntry::Submenu(submenu) => {
@@ -211,14 +214,27 @@ fn build_menu(
                 },
             )
         }
-        MenuEntry::Item(item) => menu.item(menu_item(item, label_max_width, cx)),
+        MenuEntry::Item(item) => menu.item(menu_item(
+            item,
+            label_max_width,
+            progress.clone().map(|phase| (entrance.take(), phase)),
+            cx,
+        )),
     })
 }
 
+type MenuEntrance = (Option<crate::motion::Entrance>, Rc<Cell<[f32; 2]>>);
+
 /// 选中、危险和禁用状态同时作用于文字和图标。自绘内容需显式跟随父菜单的禁用状态。
-fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> PopupMenuItem {
+fn menu_item(
+    item: MenuItem,
+    label_max_width: Option<Pixels>,
+    entrance: Option<MenuEntrance>,
+    cx: &App,
+) -> PopupMenuItem {
     let tokens = theme::semantic(cx);
     let menu = theme::components(cx).menu_item;
+    let fade = theme::components(cx).entrance;
     let label = item.label;
     let image = item.image;
     let image_placeholder = item.image_placeholder;
@@ -240,8 +256,14 @@ fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> Popup
     };
     let handler = item.on_click;
 
-    PopupMenuItem::element(move |_, cx| {
+    PopupMenuItem::element(move |window, cx| {
         let tokens = theme::semantic(cx);
+        let [name, keys] = entrance.as_ref().map_or([1.; 2], |(clock, phase)| {
+            if let Some(clock) = clock {
+                phase.set(clock.sample(window, cx));
+            }
+            phase.get()
+        });
 
         div()
             .flex()
@@ -254,6 +276,7 @@ fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> Popup
                 div()
                     .flex()
                     .min_w_0()
+                    .when(name < 1., |row| row.opacity(fade.menu_label.at(name)))
                     .items_center()
                     .gap(space(2.))
                     .map(|row| match (image.clone(), image_placeholder) {
@@ -282,6 +305,7 @@ fn menu_item(item: MenuItem, label_max_width: Option<Pixels>, cx: &App) -> Popup
                     div()
                         .flex_none()
                         .whitespace_nowrap()
+                        .when(keys < 1., |row| row.opacity(fade.menu_shortcut.at(keys)))
                         .kp_text(TextSize::Xs)
                         .text_color(if item.disabled {
                             menu.disabled

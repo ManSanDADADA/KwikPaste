@@ -5,7 +5,7 @@
 use futures::channel::oneshot;
 use gpui::{
     App, Div, IntoElement, ParentElement as _, Rems, RenderOnce, SharedString, Styled as _, Window,
-    div, rems,
+    div, prelude::FluentBuilder as _, rems,
 };
 use gpui_base::{h_flex, v_flex};
 use gpui_component::WindowExt as _;
@@ -73,6 +73,7 @@ impl ConfirmSpec {
 /// ```
 pub fn confirm(spec: ConfirmSpec, window: &mut Window, cx: &mut App) -> oneshot::Receiver<bool> {
     let (answer, receiver) = Answer::channel();
+    let entrance = crate::motion::Entrance::start(cx);
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let strings = ui_strings(cx);
@@ -86,8 +87,13 @@ pub fn confirm(spec: ConfirmSpec, window: &mut Window, cx: &mut App) -> oneshot:
         let on_cancel = answer.clone();
 
         // 保留独立操作区，较长的确认说明不会把按钮挤到可见区域外。
+        let [_, _, buttons] = entrance.sample(window, cx);
+        let fade = theme::components(cx).entrance.confirm_actions;
         dialog_frame(dialog, dialog_width(CONFIRM_WIDTH, window), cx)
-            .footer(body.actions())
+            .footer(
+                body.actions()
+                    .when(buttons < 1., |row| row.opacity(fade.at(buttons))),
+            )
             .content(move |content, window, cx| content.child(body.message(window, cx)))
             .on_ok(move |_, _, _| {
                 on_ok.send(true);

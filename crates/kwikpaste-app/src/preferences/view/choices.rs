@@ -16,7 +16,7 @@ use kwikpaste_ui::{
 };
 
 use super::super::{icons::PrefIcon, schema::TilesKind};
-use super::segment;
+use super::{motion, segment_fill, segment_label};
 use crate::i18n;
 
 /// 选中后的回调，参数是选项的存储值。
@@ -37,57 +37,68 @@ pub(in crate::preferences) fn segmented(
 ) -> AnyElement {
     let tokens = theme::semantic(cx);
     let count = options.len();
-
-    div()
-        .id(SharedString::from(format!("{id}-choices")))
-        .role(Role::RadioGroup)
-        .aria_label(label)
-        .flex()
-        .flex_wrap()
-        .max_w_full()
-        .gap(space(0.5))
-        .p(space(0.75))
-        .rounded(theme::radius::MD)
-        .bg(tokens.fill.default)
-        .when(disabled, |track| {
-            track.opacity(theme::components(cx).preferences.choice_disabled_opacity)
-        })
-        .children(
-            options
-                .into_iter()
-                .enumerate()
-                .map(|(index, (value, text))| {
-                    let checked = selected == Some(value.as_ref());
-                    let on_select = on_select.clone();
-                    let icon = match (id, value.as_ref()) {
-                        ("appearance.theme", "auto") => Some(IconName::Monitor),
-                        ("appearance.theme", "light") => Some(IconName::Sun),
-                        ("appearance.theme", "dark") => Some(IconName::Moon),
-                        _ => None,
-                    };
-                    segment(
-                        SharedString::from(format!("{id}-{value}")),
-                        text.clone(),
-                        checked,
-                        cx,
-                    )
-                    .when_some(icon, |segment, icon| {
-                        segment.child(Icon::new(icon).size(rems(0.875)))
-                    })
-                    .child(text)
-                    .role(Role::RadioButton)
-                    .aria_toggled(toggled(checked))
-                    .aria_position_in_set(index + 1)
-                    .aria_size_of_set(count)
-                    .when(disabled, |segment| segment.cursor_not_allowed())
-                    .when(!disabled, |segment| {
-                        segment
-                            .tab_index(0)
-                            .on_click(move |_, window, cx| on_select(&value, window, cx))
-                    })
-                }),
-        )
-        .into_any_element()
+    let current = options
+        .iter()
+        .position(|(value, _)| Some(value.as_ref()) == selected);
+    motion::indicator(
+        id,
+        move |_, _, _| current,
+        |bounds, window, cx| {
+            let radius = theme::radius::SM.to_pixels(window.rem_size());
+            let shadow = &theme::semantic(cx).shadow.card;
+            window.paint_drop_shadows(bounds, radius.into(), shadow);
+            window.paint_quad(gpui::fill(bounds, segment_fill(cx)).corner_radii(radius));
+        },
+    )
+    .id(SharedString::from(format!("{id}-choices")))
+    .role(Role::RadioGroup)
+    .aria_label(label)
+    .flex()
+    .flex_wrap()
+    .max_w_full()
+    .gap(space(0.5))
+    .p(space(0.75))
+    .rounded(theme::radius::MD)
+    .bg(tokens.fill.default)
+    .when(disabled, |track| {
+        track.opacity(theme::components(cx).preferences.choice_disabled_opacity)
+    })
+    .children(
+        options
+            .into_iter()
+            .enumerate()
+            .map(|(index, (value, text))| {
+                let checked = selected == Some(value.as_ref());
+                let on_select = on_select.clone();
+                let icon = match (id, value.as_ref()) {
+                    ("appearance.theme", "auto") => Some(IconName::Monitor),
+                    ("appearance.theme", "light") => Some(IconName::Sun),
+                    ("appearance.theme", "dark") => Some(IconName::Moon),
+                    _ => None,
+                };
+                segment_label(
+                    SharedString::from(format!("{id}-{value}")),
+                    text.clone(),
+                    checked,
+                    cx,
+                )
+                .when_some(icon, |segment, icon| {
+                    segment.child(Icon::new(icon).size(rems(0.875)))
+                })
+                .child(text)
+                .role(Role::RadioButton)
+                .aria_toggled(toggled(checked))
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(count)
+                .when(disabled, |segment| segment.cursor_not_allowed())
+                .when(!disabled, |segment| {
+                    segment
+                        .tab_index(0)
+                        .on_click(move |_, window, cx| on_select(&value, window, cx))
+                })
+            }),
+    )
+    .into_any_element()
 }
 
 /// 一排磁贴：等分整行，上面是扁平的示意图，下面是名称；选中的描强调色边并带勾。

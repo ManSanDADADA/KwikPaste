@@ -47,7 +47,7 @@ impl Preferences {
         }
 
         window.request_animation_frame();
-        t * t * (3. - 2. * t)
+        motion::ease_out(t)
     }
 
     /// 扩展是列表末组。过渡期间保留子项的占位，只平滑补偿收起后超出的滚动量。
@@ -114,6 +114,9 @@ impl Preferences {
         }
         let collapsed = self.using_icon_sidebar(window);
         let searching = !self.search_query.trim().is_empty();
+        if cx.reduce_motion() {
+            self.sidebar_transition = None;
+        }
         let progress = self.sidebar_progress(window);
         let target = if collapsed { 0. } else { 1. };
         let openness = self.sidebar_transition.map_or(target, |start| {
@@ -134,7 +137,15 @@ impl Preferences {
                         title: gpui::SharedString,
                         icon: PrefIcon,
                         selected: bool,
-                        nested: bool| {
+                        nested: bool,
+                        window: &mut Window| {
+            let selection = motion::toggle(
+                (key.clone(), "selection"),
+                selected,
+                theme::motion::FAST,
+                window,
+                cx,
+            );
             div()
                 .id(key)
                 .role(Role::Tab)
@@ -159,9 +170,11 @@ impl Preferences {
                 .rounded(theme::radius::LG)
                 .kp_text(TextSize::Sm)
                 // 选中项是中性灰底（同剪贴板面板的当前项），悬停浅一档。
+                .when(selection > 0., |item| {
+                    item.bg(component_tokens.nav_selected.opacity(selection))
+                })
                 .when(selected, |item| {
-                    item.bg(component_tokens.nav_selected)
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                    item.font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(tokens.text.primary)
                 })
                 .when(!selected, |item| {
@@ -175,11 +188,7 @@ impl Preferences {
                 .cursor_pointer()
                 .child(icon.view(
                     rems(1.),
-                    if selected {
-                        tokens.accent.text
-                    } else {
-                        tokens.text.secondary
-                    },
+                    motion::mix(tokens.text.secondary, tokens.accent.text, selection),
                 ))
                 // 收起时只留图标，名称放进提示。
                 .when(
@@ -265,11 +274,19 @@ impl Preferences {
                 tab.icon,
                 selected,
                 false,
+                window,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.navigate_to(id, None, window, cx);
             }));
             if !pages.is_empty() && show_labels {
+                let expansion = motion::toggle(
+                    "extensions-chevron",
+                    submenu_open,
+                    theme::motion::FAST,
+                    window,
+                    cx,
+                );
                 let child_count = pages.len();
                 let label = i18n::t(if submenu_open {
                     "preferences:sidebar.collapseExtensions"
@@ -298,13 +315,9 @@ impl Preferences {
                                 .bg(tokens.fill.default)
                                 .text_color(tokens.text.primary)
                         })
-                        .child(
-                            Icon::new(IconName::ChevronDown)
-                                .size(rems(0.875))
-                                .when(!submenu_open, |icon| {
-                                    icon.rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))
-                                }),
-                        )
+                        .child(Icon::new(IconName::ChevronDown).size(rems(0.875)).rotate(
+                            gpui::radians((expansion - 1.) * std::f32::consts::FRAC_PI_2),
+                        ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.extension_nav_open = !this.extension_nav_open;
@@ -337,6 +350,7 @@ impl Preferences {
                         extensions::icon(&extension),
                         selected,
                         true,
+                        window,
                     )
                     .when(!show_labels, |item| item.invisible())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -477,6 +491,7 @@ impl Preferences {
             PrefIcon::Info,
             !searching && self.tab == TabId::About,
             false,
+            window,
         )
         .when(
             show_labels && i18n::language() == i18n::Language::ZhCn,

@@ -2,6 +2,34 @@
 use super::*;
 use gpui::AnyElement;
 
+/// 仅区分实际切换的页面。输入的搜索词、开关值和异步保存结果不重启动效。
+#[derive(PartialEq)]
+enum Page {
+    Tab(TabId, usize),
+    Search,
+    Detail(&'static str),
+    Extension(String),
+}
+
+impl Page {
+    /// 短时间内连切共用第一次入场的剩余时间，标题、焦点与命中区立即更新。
+    fn progress(self, window: &mut Window, cx: &App) -> f32 {
+        if cx.reduce_motion() {
+            return 1.;
+        }
+        window.with_global_id("preferences-page-motion".into(), |id, window| {
+            window.with_element_state(id, |last: Option<(Page, motion::Entrance)>, window| {
+                let entrance = match last {
+                    Some((previous, clock)) if previous == self || clock.running() => clock,
+                    _ => motion::Entrance::start(cx),
+                };
+                let [progress] = entrance.sample(window, cx);
+                (progress, (self, entrance))
+            })
+        })
+    }
+}
+
 impl Preferences {
     /// 规则编辑、优先级和空间分析都从原位置进入，详情里不再嵌套一层列表。
     pub(super) fn open_settings_detail(
@@ -58,6 +86,25 @@ impl Preferences {
         let mut back = false;
         let mut result_count = None;
         let mut scroll = &self.scroll;
+        let section_index = match self.tab {
+            TabId::Appearance => self.appearance_section,
+            TabId::Shortcuts => self.shortcut_section,
+            TabId::Sync => usize::from(self.remote.view == remote_sync::SyncView::Remote),
+            _ => 0,
+        };
+        let page = if searching {
+            Page::Search
+        } else if let Some(id) = self.shortcut_detail.or(self.settings_detail) {
+            Page::Detail(id)
+        } else if let Some(id) = &self.extension_page {
+            Page::Extension(id.clone())
+        } else {
+            Page::Tab(self.tab, section_index)
+        };
+        let mut opacity = theme::components(cx)
+            .entrance
+            .page
+            .at(page.progress(window, cx));
         if searching {
             scroll = &self.search_scroll;
             title = i18n::t("preferences:search.title");
@@ -127,21 +174,20 @@ impl Preferences {
                 } else if self.tab == TabId::Appearance {
                     blocks.push(self.appearance_preview(window, cx));
                 }
-                let current = if self.tab == TabId::Appearance {
-                    self.appearance_section
-                } else {
-                    self.shortcut_section
-                };
                 let mut group = div()
                     .flex()
                     .flex_col()
                     .gap(space(3.))
                     .when(!pin_tabs, |group| {
-                        group.child(self.section_tabs(tab, current, cx))
+                        group.child(self.section_tabs(tab, section_index, cx))
                     });
-                if let Some(section) = tab.sections.get(current) {
-                    group = group.children(self.render_section(section, false, window, cx));
+                // 页签和实时预览保持原亮度，只让替换的设置块入场。
+                if let Some(section) = tab.sections.get(section_index)
+                    && let Some(body) = self.render_section(section, false, window, cx)
+                {
+                    group = group.child(div().opacity(opacity).child(body));
                 }
+                opacity = 1.;
                 blocks.push(group.into_any_element());
             } else {
                 if self.tab == TabId::Sync {
@@ -269,7 +315,14 @@ impl Preferences {
             .child(kwikpaste_ui::TitleBar::new())
             .child(header)
             .children(pinned_header)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .when(opacity < 1., |body| body.opacity(opacity))
+                    .child(content),
+            )
     }
 
     /// 同步、外观和快捷键的子页面都使用同一种导航。
@@ -290,67 +343,71 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let tokens = theme::semantic(cx);
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(space(6.))
-            .border_b_1()
-            .border_color(tokens.border.divider)
-            .children(tabs.into_iter().enumerate().map(|(index, (id, label))| {
-                let selected = index == current;
-                div()
-                    .id(id)
-                    .role(Role::Tab)
-                    .aria_label(label.clone())
-                    .aria_selected(selected)
-                    .tab_index(0)
-                    .flex()
-                    .items_center()
-                    .h(space(10.))
-                    .kp_text(TextSize::Sm)
-                    .border_b_2()
-                    .border_color(if selected {
-                        tokens.accent.solid
-                    } else {
-                        tokens.accent.solid.opacity(0.)
-                    })
-                    .text_color(tokens.text.secondary)
-                    .cursor_pointer()
-                    .when(selected, |item| {
-                        item.text_color(tokens.text.primary)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .hover(|style| style.text_color(tokens.text.primary))
-                    .focus_visible(|style| style.text_color(tokens.accent.text))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if selected {
-                            return;
+        motion::indicator(
+            self.tab.key(),
+            move |_, _, _| Some(current),
+            |mut bounds, window, cx| {
+                bounds.origin.y = bounds.bottom() - px(2.);
+                bounds.size.height = px(2.);
+                window.paint_quad(gpui::fill(bounds, theme::semantic(cx).accent.solid));
+            },
+        )
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(space(6.))
+        .border_b_1()
+        .border_color(tokens.border.divider)
+        .children(tabs.into_iter().enumerate().map(|(index, (id, label))| {
+            let selected = index == current;
+            div()
+                .id(id)
+                .role(Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(selected)
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .h(space(10.))
+                .kp_text(TextSize::Sm)
+                .border_b_2()
+                .border_color(tokens.accent.solid.opacity(0.))
+                .text_color(tokens.text.secondary)
+                .cursor_pointer()
+                .when(selected, |item| {
+                    item.text_color(tokens.text.primary)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .hover(|style| style.text_color(tokens.text.primary))
+                .focus_visible(|style| style.text_color(tokens.accent.text))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if selected {
+                        return;
+                    }
+                    this.commit_focused_input(window, cx);
+                    this.stop_recording(cx);
+                    match this.tab {
+                        TabId::Appearance => {
+                            this.appearance_section = index;
+                            this.card_sample = Default::default();
                         }
-                        this.commit_focused_input(window, cx);
-                        this.stop_recording(cx);
-                        match this.tab {
-                            TabId::Appearance => {
-                                this.appearance_section = index;
-                                this.card_sample = Default::default();
-                            }
-                            TabId::Shortcuts => this.shortcut_section = index,
-                            TabId::Sync => this.set_sync_view(
-                                if index == 0 {
-                                    remote_sync::SyncView::Lan
-                                } else {
-                                    remote_sync::SyncView::Remote
-                                },
-                                cx,
-                            ),
-                            _ => return,
-                        }
-                        this.highlighted = None;
-                        this.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                        cx.notify();
-                    }))
-            }))
+                        TabId::Shortcuts => this.shortcut_section = index,
+                        TabId::Sync => this.set_sync_view(
+                            if index == 0 {
+                                remote_sync::SyncView::Lan
+                            } else {
+                                remote_sync::SyncView::Remote
+                            },
+                            cx,
+                        ),
+                        _ => return,
+                    }
+                    this.highlighted = None;
+                    this.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    cx.notify();
+                }))
+        }))
     }
 
     /// 高级项就近展开，目标锚点放在实际设置行上，避免从搜索返回时滚到分组顶部。
@@ -366,6 +423,13 @@ impl Preferences {
         }
         let tokens = theme::semantic(cx);
         let expanded = self.advanced_expanded.contains(section.id);
+        let expansion = motion::toggle(
+            (gpui::ElementId::from(section.id), "more"),
+            expanded,
+            theme::motion::FAST,
+            window,
+            cx,
+        );
         let mut visible = Vec::new();
         let mut advanced = false;
         for setting in &section.settings {
@@ -433,7 +497,7 @@ impl Preferences {
             }
             let first = rows.is_empty() || (advanced && setting.advanced);
             if advanced && setting.advanced {
-                rows.push(self.more_options(section, expanded, cx));
+                rows.push(self.more_options(section, expanded, expansion, cx));
                 advanced = false;
             }
             let row = match setting.control {
@@ -453,14 +517,20 @@ impl Preferences {
             let id = setting.id;
             let row = self.with_save_feedback(setting, row, cx);
             let row = self.target_row(id, row, cx);
-            rows.push(if setting.advanced && !Self::narrow_window(window) {
-                div().pl(space(5.)).child(row).into_any_element()
+            rows.push(if setting.advanced {
+                div()
+                    .when(!Self::narrow_window(window), |row| row.pl(space(5.)))
+                    .when(expansion < 1., |row| {
+                        row.opacity(theme::components(cx).entrance.options.at(expansion))
+                    })
+                    .child(row)
+                    .into_any_element()
             } else {
                 row
             });
         }
         if advanced {
-            rows.push(self.more_options(section, expanded, cx));
+            rows.push(self.more_options(section, expanded, expansion, cx));
         }
         let section = section_block(title, None, rows, tokens);
         Some(if let Some(first_group) = first_group {
@@ -564,6 +634,7 @@ impl Preferences {
         &self,
         section: &schema::Section,
         expanded: bool,
+        expansion: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
@@ -602,9 +673,9 @@ impl Preferences {
             .child(
                 Icon::new(IconName::ChevronDown)
                     .size(rems(0.875))
-                    .when(!expanded, |icon| {
-                        icon.rotate(gpui::radians(-std::f32::consts::FRAC_PI_2))
-                    }),
+                    .rotate(gpui::radians(
+                        (expansion - 1.) * std::f32::consts::FRAC_PI_2,
+                    )),
             )
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| {

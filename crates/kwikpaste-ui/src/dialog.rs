@@ -151,6 +151,7 @@ pub fn form_dialog(
 ) -> oneshot::Receiver<bool> {
     let (answer, receiver) = Answer::channel();
     let content = Rc::new(content);
+    let entrance = crate::motion::Entrance::start(cx);
 
     window.open_dialog(cx, move |dialog, window, cx| {
         let strings = ui_strings(cx);
@@ -166,6 +167,8 @@ pub fn form_dialog(
         let show_cancel = spec.show_cancel;
         let danger = spec.danger;
         let width = dialog_width(rems(32.5), window);
+        let [_, detail, actions] = entrance.sample(window, cx);
+        let fade = theme::components(cx).entrance;
 
         dialog_frame(dialog, width, cx)
             .title(
@@ -174,12 +177,20 @@ pub fn form_dialog(
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .content(move |body, window, cx| body.child(content(window, cx)))
+            .content(move |body, window, cx| {
+                body.when(detail < 1., |body| {
+                    body.opacity(fade.dialog_body.at(detail))
+                })
+                .child(content(window, cx))
+            })
             // 窗口太矮时，操作区放在 footer 槽里始终可见。
             .footer({
                 let extra = footer_extra.as_ref().map(|extra| extra(window, cx));
                 // 额外按钮（如“新增”）靠左，与取消、确定分开；没有时取消、确定照常靠右。
                 dialog_actions()
+                    .when(actions < 1., |row| {
+                        row.opacity(fade.dialog_actions.at(actions))
+                    })
                     .child(div().flex().flex_1().children(extra))
                     .when(show_cancel, |footer| {
                         footer.child(

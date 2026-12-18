@@ -4,6 +4,8 @@ use super::*;
 use gpui::AnyElement;
 use kwikpaste_core::settings::ListStyle;
 
+const HIGHLIGHT_DURATION: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, PartialEq, Eq)]
 enum Route {
     Setting,
@@ -596,10 +598,29 @@ impl Preferences {
                 row.mx(space(-2.))
                     .px(space(2.))
                     .rounded(theme::radius::MD)
-                    .bg(theme::semantic(cx).accent.subtle)
+                    .bg(theme::semantic(cx)
+                        .accent
+                        .subtle
+                        .opacity(self.highlight_opacity))
             })
             .child(row)
             .into_any_element()
+    }
+
+    /// 定位时立即标出目标，保留原有总时长，仅在最后一小段刷新底色。
+    pub(super) fn sample_highlight(&mut self, window: &Window, cx: &App) {
+        let Some((_, start)) = self.highlighted else {
+            return;
+        };
+        let remaining = HIGHLIGHT_DURATION.saturating_sub(start.elapsed());
+        self.highlight_opacity = 1.;
+        if remaining.is_zero() || (cx.reduce_motion() && remaining <= theme::motion::FAST) {
+            self.highlighted = None;
+        } else if remaining <= theme::motion::FAST {
+            let phase = 1. - remaining.as_secs_f32() / theme::motion::FAST.as_secs_f32();
+            self.highlight_opacity = 1. - motion::ease_out(phase);
+            window.request_animation_frame();
+        }
     }
 
     pub(super) fn reveal_target(
@@ -666,13 +687,18 @@ impl Preferences {
                 });
             });
         });
+        let hold = if cx.reduce_motion() {
+            HIGHLIGHT_DURATION
+        } else {
+            HIGHLIGHT_DURATION.saturating_sub(theme::motion::FAST)
+        };
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1500))
-                .await;
+            cx.background_executor().timer(hold).await;
             let _ = this.update(cx, |this, cx| {
                 if this.highlighted == Some((id, started)) {
-                    this.highlighted = None;
+                    if cx.reduce_motion() {
+                        this.highlighted = None;
+                    }
                     cx.notify();
                 }
             });

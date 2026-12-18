@@ -81,6 +81,7 @@ pub fn icon_button(
     let hover_color = mix(semantic.text.primary, selected_color, progress);
     let hover = mix(button.hover, hover, progress);
     let pressed = mix(button.pressed, pressed, progress);
+    let shared_hover = matches!(look, Look::Chip(_)) && !cx.reduce_motion();
     let hinted = hint.is_some();
     let keyshortcuts = hint.clone();
 
@@ -99,7 +100,14 @@ pub fn icon_button(
         .text_color(color)
         .cursor_pointer()
         .when(progress > 0., |button| button.bg(fill.opacity(progress)))
-        .hover(move |style| style.bg(hover).text_color(hover_color))
+        .hover(move |style| {
+            let style = style.text_color(hover_color);
+            if shared_hover && progress == 0. {
+                style
+            } else {
+                style.bg(hover)
+            }
+        })
         .active(move |style| style.bg(pressed).text_color(hover_color))
         .child(
             div()

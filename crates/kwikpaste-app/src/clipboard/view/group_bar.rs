@@ -308,7 +308,7 @@ impl GroupBar {
             Glyph::Icon(IconName::Plus),
             t("clipboard:groups.add"),
             hint,
-            Look::Text,
+            Look::Chip(0.),
         )
         .on_click(cx.listener(|_, _, _, cx| cx.emit(GroupBarEvent::NewGroup)));
 
@@ -395,6 +395,41 @@ fn create_entries(entity: gpui::WeakEntity<GroupBar>) -> Vec<MenuEntry> {
     ]
 }
 
+/// 分组栏按本帧的实际按钮位置绘制悬停底色，纵向不扩大命中范围。
+fn hover_bar(cx: &gpui::App) -> gpui::Div {
+    if cx.reduce_motion() {
+        return div();
+    }
+    motion::indicator(
+        "group-hover",
+        |options, window, cx| {
+            if !window.is_window_hovered()
+                || window.last_input_was_keyboard()
+                || kwikpaste_ui::menu_open(window)
+                || kwikpaste_ui::has_dialog(window, cx)
+            {
+                return None;
+            }
+            let button = theme::control_height::SM.to_pixels(window.rem_size());
+            let gap = space(MAX_GAP / 8.).to_pixels(window.rem_size());
+            let pointer = window.mouse_position();
+            options.iter().position(|bounds| {
+                bounds.size.width == button
+                    && bounds.size.height == button
+                    && bounds.top() <= pointer.y
+                    && pointer.y < bounds.bottom()
+                    && bounds.left() - gap <= pointer.x
+                    && pointer.x < bounds.right() + gap
+            })
+        },
+        |bounds, window, cx| {
+            let radius = theme::radius::LG.to_pixels(window.rem_size());
+            let color = theme::components(cx).icon_button.hover;
+            window.paint_quad(gpui::fill(bounds, color).corner_radii(radius));
+        },
+    )
+}
+
 impl Render for GroupBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut width = window.viewport_size().width.as_f32() / window.rem_size().as_f32() * 16.;
@@ -402,7 +437,7 @@ impl Render for GroupBar {
             // 双栏两列等宽，每条分组栏占一半。
             width /= 2.;
         }
-        let bar = div()
+        let bar = hover_bar(cx)
             .id(match self.mode {
                 BarMode::Side => "clipboard-side-group-bar",
                 _ => "clipboard-group-bar",

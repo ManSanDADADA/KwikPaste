@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Instant};
 
 use gpui::{SharedString, Window};
 use kwikpaste_ui::{
-    motion::{Transition, ease_out},
+    motion::{Glide, Transition, ease_out},
     theme::motion,
 };
 
@@ -22,6 +22,7 @@ pub(super) struct Effects {
     pub favorite: f32,
     pub star_scale: f32,
     pub image: f32,
+    pub moving: bool,
 }
 
 impl Effects {
@@ -31,7 +32,18 @@ impl Effects {
             favorite: f32::from(favorite),
             star_scale: 1.,
             image: 1.,
+            moving: false,
         }
+    }
+
+    /// 工具图标从左到右轻微放大。整排共享原有的 100 ms，不推迟命中或等待上一项结束。
+    pub fn action_scale(self, index: usize) -> f32 {
+        if self.actions >= 1. {
+            return 1.;
+        }
+        let delay = index.min(5) as f32 * 0.13;
+        let phase = ((self.actions - delay) / (1. - delay)).clamp(0., 1.);
+        0.78 + 0.22 * phase
     }
 }
 
@@ -53,12 +65,15 @@ fn star_scale(phase: f32) -> f32 {
 pub(super) struct RowAnimations {
     now: Option<Instant>,
     requested: bool,
+    pub(super) highlight: Option<Glide>,
+    pub(super) moving: bool,
 }
 
 impl RowAnimations {
     pub fn begin(&mut self, now: Instant, enabled: bool) {
         self.now = enabled.then_some(now);
         self.requested = false;
+        self.moving = false;
     }
 
     /// 滚动、拖动或减少动画时跳过状态表；首帧命中图片缓存时不播入场。
@@ -101,6 +116,7 @@ impl RowAnimations {
                     window.request_animation_frame();
                 }
                 let effects = Effects {
+                    moving: self.moving,
                     actions: actions.value,
                     favorite: star.value,
                     star_scale: if favorite { star_scale(star.phase) } else { 1. },
@@ -115,6 +131,15 @@ impl RowAnimations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icons_share_the_original_deadline_and_resting_size() {
+        let mut effects = Effects::settled(true, false);
+        effects.actions = 0.5;
+        assert!(effects.action_scale(0) > effects.action_scale(3));
+        effects.actions = 1.;
+        assert_eq!(effects.action_scale(30), 1.);
+    }
 
     #[test]
     fn favorite_peaks_once_and_returns_to_original_size() {
