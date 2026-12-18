@@ -203,6 +203,7 @@ pub struct Input {
     cleanable: bool,
     disabled: bool,
     search: bool,
+    search_focus: Option<f32>,
     sidebar: bool,
     hint_key: Option<SharedString>,
     accessibility_label: Option<SharedString>,
@@ -219,6 +220,7 @@ impl Input {
             cleanable: false,
             disabled: false,
             search: false,
+            search_focus: None,
             sidebar: false,
             hint_key: None,
             accessibility_label: None,
@@ -246,6 +248,12 @@ impl Input {
 
     pub fn small(mut self) -> Self {
         self.size = InputSize::Small;
+        self
+    }
+
+    /// 主面板传入聚焦绘制进度，键盘焦点和输入法仍由原输入框管理。
+    pub fn search_focus(mut self, progress: f32) -> Self {
+        self.search_focus = Some(progress);
         self
     }
 
@@ -306,17 +314,20 @@ impl RenderOnce for Input {
             .cleanable(self.cleanable)
             .disabled(self.disabled)
             .when(self.search, |input| {
-                // 搜索框是填充底的胶囊，不画描边；打开即聚焦时它几乎常驻聚焦态，所以聚焦只把
-                // 搜索图标换成主色，不要描边和光晕。
                 // 角标叠在图标的位置上，图标只是隐去，宽度不变，输入文字不会跳动。
-                let icon_color = if focused {
-                    tokens.accent.text
-                } else {
-                    tokens.text.muted
-                };
+                let icon_color = crate::motion::mix(
+                    tokens.text.muted,
+                    tokens.accent.text,
+                    self.search_focus.unwrap_or(f32::from(focused)),
+                );
+                let input_tokens = &theme::components(cx).input;
                 input
-                    .bg(theme::components(cx).input.background)
-                    .border_color(theme::transparent())
+                    .bg(input_tokens.background)
+                    .border_color(
+                        self.search_focus.map_or_else(theme::transparent, |t| {
+                            input_tokens.border_focus.opacity(t)
+                        }),
+                    )
                     .focus_ring(false)
                     .map(|input| {
                         if self.sidebar {

@@ -6,7 +6,7 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
-use crate::{IconName, KeyHint, TooltipExt as _, theme};
+use crate::{IconName, KeyHint, TooltipExt as _, motion::mix, theme};
 
 /// 按钮里的图标：内置图标（可旋转）或资源路径（自定义分组图标）。
 #[derive(Clone)]
@@ -33,14 +33,14 @@ impl Glyph {
 }
 
 /// 面板图标按钮的外观。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
     /// 无底，悬停出填充色、图标加深。
     Text,
-    /// 选中：淡主色底、主色图标（固定窗口按钮）。
-    Selected,
-    /// 分组栏选中项：中性填充底。
-    Chip,
+    /// 淡主色底、主色图标。参数是从未选中到选中的绘制进度。
+    Selected(f32),
+    /// 分组栏选中项：中性填充底，进度同上。
+    Chip(f32),
 }
 
 /// 图标按钮：`hint` 是按住修饰键时显示的角标（`None` 时不显示）。调用方挂点击。
@@ -54,26 +54,33 @@ pub fn icon_button(
 ) -> Stateful<Div> {
     let semantic = theme::semantic(cx);
     let button = &theme::components(cx).icon_button;
-    let (color, background, hover, pressed) = match look {
-        Look::Text => (button.foreground, None, button.hover, button.pressed),
-        Look::Selected => (
+    let (progress, selected_color, fill, hover, pressed) = match look {
+        Look::Text => (
+            0.,
+            button.foreground,
+            button.hover,
+            button.hover,
+            button.pressed,
+        ),
+        Look::Selected(progress) => (
+            progress,
             semantic.accent.text,
-            Some(button.selected),
+            button.selected,
             button.selected_hover,
             button.selected_hover,
         ),
-        Look::Chip => (
+        Look::Chip(progress) => (
+            progress,
             button.chip_foreground,
-            Some(button.chip_background),
+            button.chip_background,
             button.chip_hover,
             button.pressed,
         ),
     };
-    let hover_color = if look == Look::Text {
-        semantic.text.primary
-    } else {
-        color
-    };
+    let color = mix(button.foreground, selected_color, progress);
+    let hover_color = mix(semantic.text.primary, selected_color, progress);
+    let hover = mix(button.hover, hover, progress);
+    let pressed = mix(button.pressed, pressed, progress);
     let hinted = hint.is_some();
     let keyshortcuts = hint.clone();
 
@@ -91,7 +98,7 @@ pub fn icon_button(
         .rounded(theme::radius::LG)
         .text_color(color)
         .cursor_pointer()
-        .when_some(background, |button, background| button.bg(background))
+        .when(progress > 0., |button| button.bg(fill.opacity(progress)))
         .hover(move |style| style.bg(hover).text_color(hover_color))
         .active(move |style| style.bg(pressed).text_color(hover_color))
         .child(

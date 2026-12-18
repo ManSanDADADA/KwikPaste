@@ -15,7 +15,7 @@ use kwikpaste_ui::{
     theme::{self, TextSize, radius, semantic::SemanticTokens, space},
 };
 
-use super::ClipboardList;
+use super::{ClipboardList, Effects};
 use crate::{
     clipboard::model::{
         actions::{QuickAction, is_copy},
@@ -53,6 +53,7 @@ fn presentation(
     action: QuickAction,
     item: &ListItem,
     copied: bool,
+    favorite: f32,
 ) -> (IconName, SharedString, gpui::Hsla) {
     let color = match action {
         QuickAction::Copy | QuickAction::CopyPlain if copied => {
@@ -62,11 +63,19 @@ fn presentation(
                 tokens.status.success.solid,
             );
         }
-        QuickAction::Star if item.is_favorite => {
+        QuickAction::Star => {
             return (
                 IconName::Star,
-                t("clipboard:quickActions.starActive"),
-                tokens.status.warning.solid,
+                t(if item.is_favorite {
+                    "clipboard:quickActions.starActive"
+                } else {
+                    "clipboard:quickActions.star"
+                }),
+                kwikpaste_ui::motion::mix(
+                    tokens.text.secondary,
+                    tokens.status.warning.solid,
+                    favorite,
+                ),
             );
         }
         QuickAction::PinItem if item.is_pinned => {
@@ -122,6 +131,7 @@ impl ClipboardList {
         item: &Arc<ListItem>,
         actions: Vec<QuickAction>,
         can_delete: bool,
+        effects: Effects,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
@@ -134,7 +144,7 @@ impl ClipboardList {
                     .copied
                     .as_ref()
                     .is_some_and(|(id, copied)| *id == item.id && *copied == action);
-            let (icon, label, color) = presentation(tokens, action, item, copied);
+            let (icon, label, color) = presentation(tokens, action, item, copied, effects.favorite);
             let hover_color = if color == tokens.text.secondary {
                 tokens.text.primary
             } else {
@@ -145,12 +155,7 @@ impl ClipboardList {
             } else {
                 tokens.fill.default
             };
-            let item = item.clone();
-
-            div()
-                .id(ElementId::Name(action_name(action).into()))
-                .role(gpui::Role::Button)
-                .aria_label(label.clone())
+            let button = div()
                 .flex()
                 .flex_none()
                 .size(space((20.) / 4.))
@@ -158,6 +163,28 @@ impl ClipboardList {
                 .justify_center()
                 .rounded(radius::SM)
                 .text_color(color)
+                .child(
+                    Icon::new(icon)
+                        .size(TextSize::Sm.font_size())
+                        .when(
+                            action == QuickAction::Star && effects.star_scale != 1.,
+                            |icon| icon.scale(effects.star_scale),
+                        )
+                        .when(action == QuickAction::PinItem, |icon| {
+                            icon.rotate(radians(-std::f32::consts::FRAC_PI_4))
+                        }),
+                );
+            // 移出即撤销命中、读屏角色和提示，淡出的残影不能拦截下一次点击。
+            if self.hovered.as_ref() != Some(&item.id) {
+                return button
+                    .when(protected, |button| button.opacity(disabled_opacity))
+                    .into_any_element();
+            }
+            let item = item.clone();
+            button
+                .id(ElementId::Name(action_name(action).into()))
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
                 .map(|button| {
                     if protected {
                         button.cursor_default().opacity(disabled_opacity)
@@ -168,13 +195,6 @@ impl ClipboardList {
                             .active(move |style| style.bg(tokens.fill.pressed))
                     }
                 })
-                .child(
-                    Icon::new(icon)
-                        .size(TextSize::Sm.font_size())
-                        .when(action == QuickAction::PinItem, |icon| {
-                            icon.rotate(radians(-std::f32::consts::FRAC_PI_4))
-                        }),
-                )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |list, _, window, cx| {
@@ -188,6 +208,7 @@ impl ClipboardList {
                 } else {
                     label
                 })
+                .into_any_element()
         });
 
         div()

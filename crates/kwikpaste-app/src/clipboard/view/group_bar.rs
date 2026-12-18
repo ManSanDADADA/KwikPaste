@@ -16,7 +16,8 @@ use gpui::{
 use kwikpaste_core::settings::GroupBarEntry;
 use kwikpaste_ui::{
     Glyph, IconButtonLook as Look, IconName, MenuEntry, MenuItem, MenuTrigger, context_menu,
-    group_icon_path, icon_button, separator, theme::space,
+    group_icon_path, icon_button, motion, separator,
+    theme::{self, space},
 };
 
 use crate::{
@@ -153,7 +154,12 @@ impl GroupBar {
         }
     }
 
-    fn range_button(&self, range: Range, cx: &mut Context<Self>) -> AnyElement {
+    fn range_button(
+        &self,
+        range: Range,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (id, (icon, label)) = match range {
             Range::All => (
                 "group-range-all",
@@ -175,14 +181,26 @@ impl GroupBar {
                 || range != Range::All
                 || (self.category.is_none() && self.group_id.is_none()));
 
-        icon_button(cx, id, Glyph::Icon(icon), label, hint, look(highlighted))
-            .role(Role::Tab)
-            .aria_selected(selected)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(GroupBarEvent::SelectRange(range))))
-            .into_any_element()
+        icon_button(
+            cx,
+            id,
+            Glyph::Icon(icon),
+            label,
+            hint,
+            look(id, highlighted, window, cx),
+        )
+        .role(Role::Tab)
+        .aria_selected(selected)
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(GroupBarEvent::SelectRange(range))))
+        .into_any_element()
     }
 
-    fn category_button(&self, kind: Category, cx: &mut Context<Self>) -> AnyElement {
+    fn category_button(
+        &self,
+        kind: Category,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (id, entry) = match kind {
             Category::Text => ("group-text", GroupBarEntry::Text),
             Category::Image => ("group-image", GroupBarEntry::Image),
@@ -197,7 +215,7 @@ impl GroupBar {
             Glyph::Icon(icon),
             label,
             None,
-            look(self.category == Some(kind)),
+            look(id, self.category == Some(kind), window, cx),
         )
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(GroupBarEvent::ToggleCategory(kind))))
         .role(Role::Tab)
@@ -205,19 +223,25 @@ impl GroupBar {
         .into_any_element()
     }
 
-    fn custom_button(&self, group: &Group, cx: &mut Context<Self>) -> AnyElement {
+    fn custom_button(
+        &self,
+        group: &Group,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = self.group_id.as_deref() == Some(&*group.id);
         let id = group.id.clone();
         let entity = cx.entity().downgrade();
         let menu_group = group.clone();
+        let button_id = SharedString::from(format!("group-custom-{}", group.id));
 
         let button = icon_button(
             cx,
-            SharedString::from(format!("group-custom-{}", group.id)),
+            button_id.clone(),
             Glyph::Path(group_icon_path(&group.icon)),
             SharedString::from(group.name.to_string()),
             None,
-            look(selected),
+            look(button_id, selected, window, cx),
         )
         .role(Role::Tab)
         .aria_selected(selected)
@@ -228,7 +252,12 @@ impl GroupBar {
         context_menu(button, move |_, _| group_menu(&menu_group, entity.clone()))
     }
 
-    fn more_button(&self, overflow: Vec<Group>, cx: &mut Context<Self>) -> AnyElement {
+    fn more_button(
+        &self,
+        overflow: Vec<Group>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = overflow
             .iter()
             .any(|group| self.group_id.as_deref() == Some(&*group.id));
@@ -243,7 +272,7 @@ impl GroupBar {
                 Glyph::Icon(IconName::Ellipsis),
                 t("clipboard:groups.more"),
                 hint,
-                look(selected),
+                look("group-more-button", selected, window, cx),
             ))
             .dropdown(move |_, _| {
                 let mut entries: Vec<MenuEntry> = overflow
@@ -297,8 +326,20 @@ impl GroupBar {
     }
 }
 
-fn look(selected: bool) -> Look {
-    if selected { Look::Chip } else { Look::Text }
+/// 范围、分类和自定义分组可以同时选中，按按钮分别过渡。
+fn look(
+    id: impl Into<gpui::ElementId>,
+    selected: bool,
+    window: &mut Window,
+    cx: &gpui::App,
+) -> Look {
+    Look::Chip(motion::toggle(
+        id,
+        selected,
+        theme::motion::COLORS,
+        window,
+        cx,
+    ))
 }
 
 /// 自定义分组的右键菜单：编辑、隐藏、删除（1.x `buildGroupActionMenuItems`）。
@@ -380,14 +421,14 @@ impl Render for GroupBar {
         if self.mode == BarMode::Categories {
             let categories: Vec<AnyElement> = bar_categories(&self.entries)
                 .into_iter()
-                .map(|kind| self.category_button(kind, cx))
+                .map(|kind| self.category_button(kind, window, cx))
                 .collect();
             return bar.children(categories).child(drag_area);
         }
 
         let side = self.mode == BarMode::Side;
         let mut leading =
-            vec![self.range_button(if side { Range::Favorite } else { Range::All }, cx)];
+            vec![self.range_button(if side { Range::Favorite } else { Range::All }, window, cx)];
         let mut separators = 0;
         if !side {
             let mut previous_range = true;
@@ -399,8 +440,8 @@ impl Render for GroupBar {
                 }
                 previous_range = category.is_none();
                 leading.push(match category {
-                    Some(kind) => self.category_button(kind, cx),
-                    None => self.range_button(Range::Favorite, cx),
+                    Some(kind) => self.category_button(kind, window, cx),
+                    None => self.range_button(Range::Favorite, window, cx),
                 });
             }
         }
@@ -422,12 +463,12 @@ impl Render for GroupBar {
         let customs: Vec<AnyElement> = visible
             .iter()
             .take(inline)
-            .map(|group| self.custom_button(group, cx))
+            .map(|group| self.custom_button(group, window, cx))
             .collect();
         let action = if overflow.is_empty() {
             self.create_button(cx)
         } else {
-            self.more_button(overflow, cx)
+            self.more_button(overflow, window, cx)
         };
 
         bar.gap(space(gap / 4.))

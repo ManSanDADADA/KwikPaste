@@ -5,7 +5,8 @@
 //! 图标（预设或用户导入的 SVG）不在这里，见 [`crate::group_icon_path`]。
 
 use gpui::{
-    App, Hsla, IntoElement, Radians, Rems, RenderOnce, Styled, Window, prelude::FluentBuilder as _,
+    App, Hsla, IntoElement, Radians, Rems, RenderOnce, Styled, Transformation, Window,
+    prelude::FluentBuilder as _, size,
 };
 
 use crate::assets::PREFIX;
@@ -283,7 +284,7 @@ pub struct Icon {
     name: IconName,
     size: Option<Rems>,
     color: Option<Hsla>,
-    rotation: Option<Radians>,
+    transform: Option<Transformation>,
 }
 
 impl Icon {
@@ -292,7 +293,7 @@ impl Icon {
             name,
             size: None,
             color: None,
-            rotation: None,
+            transform: None,
         }
     }
 
@@ -308,7 +309,13 @@ impl Icon {
 
     /// 旋转（1.x 置顶按钮的 `-rotate-45`）。
     pub fn rotate(mut self, radians: Radians) -> Self {
-        self.rotation = Some(radians);
+        self.transform = Some(Transformation::rotate(radians));
+        self
+    }
+
+    /// 只缩放绘制，不改变图标的布局尺寸和外层按钮的命中区域。
+    pub fn scale(mut self, factor: f32) -> Self {
+        self.transform = Some(Transformation::scale(size(factor, factor)));
         self
     }
 }
@@ -319,7 +326,7 @@ impl RenderOnce for Icon {
             .kit_icon()
             .when_some(self.size, |icon, size| icon.size(size))
             .when_some(self.color, |icon, color| icon.text_color(color))
-            .when_some(self.rotation, |icon, radians| icon.rotate(radians))
+            .when_some(self.transform, |icon, transform| icon.transform(transform))
     }
 }
 

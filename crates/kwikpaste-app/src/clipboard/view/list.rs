@@ -55,6 +55,7 @@ use super::{
     bench::Bench,
     card::{self, CardEnv, CardState, LinkHandler, SnippetEvent, SnippetHandler, Visual},
     editing::{self, EditTarget},
+    effects::{Effects, RowAnimations},
     frame::{FrameTimer, FrameTiming, ListFrame, PaintedCallback, Snapshot, WidthHint},
     host::ItemHost,
     image_cache::{ImageKey, ImageState, KpImageCache, ResizeMode, path_of},
@@ -188,6 +189,7 @@ struct Hints {
 #[derive(Debug, Default)]
 pub(super) struct Motion {
     last_frame: Option<Instant>,
+    last_top: Option<(usize, Pixels)>,
     /// 本帧用的时间步长（秒）；空闲后的第一帧按一个 60 Hz 帧算，免得一步跳太远（r2-02 §3.5）。
     dt: f32,
     /// 正在平滑露出的列表行。
@@ -258,6 +260,7 @@ pub struct ClipboardList {
     heights: HeightSamples,
     hints: Hints,
     pub(super) motion: Motion,
+    row_animations: RowAnimations,
     /// 跑分时额外留出的右边距（px），用来制造“宽度变化”（不能调 `Window::resize`）。
     pub(super) extra_right: f32,
     pub(super) bench: Option<Rc<RefCell<Bench>>>,
@@ -362,6 +365,7 @@ impl ClipboardList {
             heights: HeightSamples::default(),
             hints: Hints::default(),
             motion: Motion::default(),
+            row_animations: RowAnimations::default(),
             extra_right: 0.,
             bench: None,
             timing: None,
@@ -1616,10 +1620,13 @@ impl ClipboardList {
                 )
                 .into()
             });
-        let actions = (hovered && !selecting)
+        let effects =
+            self.row_animations
+                .sample(&item.id, hovered, item.is_favorite, image.as_ref(), window);
+        let actions = ((hovered || effects.actions > 0.) && !selecting)
             .then(|| visible_actions(&self.settings.clipboard.content.item_actions, &item))
             .filter(|actions| !actions.is_empty())
-            .map(|actions| self.quick_actions(&item, actions, can_delete, cx));
+            .map(|actions| self.quick_actions(&item, actions, can_delete, effects, cx));
         let checkbox = selecting.then(|| self.checkbox(&item, can_delete));
         let on_snippet = (!selecting && !item.quick_snippets.is_empty()).then(|| {
             let entity = cx.entity().downgrade();
@@ -1668,13 +1675,14 @@ impl ClipboardList {
         let state = CardState {
             active,
             hovered,
+            effects,
             image,
             app_icon,
             file_icons,
             show_original: hovered && self.settings.clipboard.content.show_original_preview,
             hint,
             checked: selecting && self.selection.is_checked(&item.id),
-            favorite: item.is_favorite && !self.filter().favorites(),
+            favorite: (item.is_favorite || effects.favorite > 0.) && !self.filter().favorites(),
             after_highlight,
             actions,
             checkbox,
@@ -1864,8 +1872,24 @@ impl Render for ClipboardList {
         }
         self.apply_hints();
         self.run_motion(window, cx);
-        self.controller
-            .set_first_visible(self.state.logical_scroll_top().item_ix);
+        let top = self.state.logical_scroll_top();
+        self.controller.set_first_visible(top.item_ix);
+        // 触控板、滚动条直接修改 ListState，不经过平滑滚轮。
+        let position = (top.item_ix, top.offset_in_item);
+        let stationary = self
+            .motion
+            .last_top
+            .replace(position)
+            .is_none_or(|last| last == position);
+        self.row_animations.begin(
+            render_start,
+            stationary
+                && self.motion_idle()
+                && self.visible
+                && !self.reduce_motion(cx)
+                && !self.selection.active()
+                && !self.reorder.as_ref().is_some_and(|drag| drag.active),
+        );
         self.consume_reload_at_top(cx);
 
         let tokens = theme::semantic(cx);
@@ -2008,6 +2032,7 @@ impl Render for ClipboardList {
                     CardState {
                         active: false,
                         hovered: false,
+                        effects: Effects::settled(false, false),
                         image,
                         app_icon,
                         file_icons,

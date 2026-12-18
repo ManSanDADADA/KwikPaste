@@ -21,6 +21,7 @@ mod icon;
 mod input;
 mod kinsoku;
 mod menu;
+pub mod motion;
 mod number_input;
 mod overlay;
 mod scroll_area;
