@@ -6,46 +6,117 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, Global, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, Styled as _, Task, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Global, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Styled as _, Task, WeakEntity, Window,
+    WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use kwikpaste_core::clipboard::TextTool;
 use kwikpaste_ui::{
-    Button, KpStyled as _, TextArea, TextAreaInput, TitleBar,
+    Button, IconName, KpStyled as _, MenuEntry, MenuItem, MenuTrigger, Submenu, TextArea,
+    TextAreaInput, TitleBar,
     theme::{self, TextSize, space},
 };
 
 use super::list::{ClipboardList, error_toast};
-use crate::{clipboard::source::ClipboardSource, i18n::t};
+use crate::{
+    clipboard::{model::shortcut, source::ClipboardSource},
+    i18n::t,
+};
 
 /// 窗口初始大小与最小尺寸（逻辑像素）。
 const WINDOW: (f32, f32) = (760., 560.);
 const MIN_WINDOW: (f32, f32) = (480., 320.);
 /// 失败提示里的动作名。
 const LABEL: &str = "clipboard:menu.editContent";
-/// 文本框上方的快捷操作：操作、按钮文案、悬停说明。
-const TOOLS: [(TextTool, &str, Option<&str>); 3] = [
-    (TextTool::Trim, "clipboard:content.tools.trim", None),
+/// 合并编辑窗的标题和失败提示里的动作名。
+const MERGE_LABEL: &str = "clipboard:selection.mergeEdit";
+/// 「文本操作」下拉菜单：分组名、组内操作与文案。
+const TOOL_GROUPS: [(&str, &[(TextTool, &str)]); 4] = [
     (
-        TextTool::RemoveBlankLines,
-        "clipboard:content.tools.removeBlankLines",
-        None,
+        "clipboard:content.tools.group.whitespace",
+        &[
+            (TextTool::TrimLeading, "clipboard:content.tools.trimLeading"),
+            (
+                TextTool::TrimTrailing,
+                "clipboard:content.tools.trimTrailing",
+            ),
+            (TextTool::TrimBoth, "clipboard:content.tools.trimBoth"),
+            (TextTool::Trim, "clipboard:content.tools.trim"),
+            (
+                TextTool::TabsToSpaces,
+                "clipboard:content.tools.tabsToSpaces",
+            ),
+        ],
     ),
     (
-        TextTool::MergeLines,
-        "clipboard:content.tools.mergeLines",
-        Some("clipboard:content.tools.mergeLinesTip"),
+        "clipboard:content.tools.group.case",
+        &[
+            (TextTool::Uppercase, "clipboard:content.tools.uppercase"),
+            (TextTool::Lowercase, "clipboard:content.tools.lowercase"),
+            (TextTool::TitleCase, "clipboard:content.tools.titleCase"),
+        ],
+    ),
+    (
+        "clipboard:content.tools.group.lineEnding",
+        &[
+            (TextTool::ToCrlf, "clipboard:content.tools.toCrlf"),
+            (TextTool::ToLf, "clipboard:content.tools.toLf"),
+            (TextTool::ToCr, "clipboard:content.tools.toCr"),
+        ],
+    ),
+    (
+        "clipboard:content.tools.group.lines",
+        &[
+            (
+                TextTool::RemoveEmptyLines,
+                "clipboard:content.tools.removeEmptyLines",
+            ),
+            (
+                TextTool::RemoveBlankLines,
+                "clipboard:content.tools.removeBlankLines",
+            ),
+            (TextTool::MergeLines, "clipboard:content.tools.mergeLines"),
+            (
+                TextTool::ReverseLines,
+                "clipboard:content.tools.reverseLines",
+            ),
+            (
+                TextTool::SortAscending,
+                "clipboard:content.tools.sortAscending",
+            ),
+            (
+                TextTool::SortAscendingIgnoreCase,
+                "clipboard:content.tools.sortAscendingIgnoreCase",
+            ),
+            (
+                TextTool::SortDescending,
+                "clipboard:content.tools.sortDescending",
+            ),
+            (
+                TextTool::SortDescendingIgnoreCase,
+                "clipboard:content.tools.sortDescendingIgnoreCase",
+            ),
+        ],
     ),
 ];
+/// 文本框自带的快捷键提示：Windows 与 macOS 的键位不同（gpui-base 的默认绑定）。
+fn shortcut_text(windows: &str, mac: &str) -> String {
+    shortcut::display(if cfg!(target_os = "macos") {
+        mac
+    } else {
+        windows
+    })
+}
 
 /// 要编辑的记录。
 pub struct EditItem {
+    /// 合并编辑：保存时新增一条记录，而不是改写 id 这条。
     pub id: Arc<str>,
     /// 完整正文。
     pub original: String,
     /// HTML / RTF 记录：保存后只剩纯文本，要提示。
     pub rich: bool,
+    pub create: bool,
 }
 
 /// 开着的编辑窗，按记录区分。
@@ -77,7 +148,11 @@ pub fn open(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(size(px(WINDOW.0), px(WINDOW.1)), cx)),
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
-        titlebar: Some(kwikpaste_ui::titlebar_options(t(LABEL))),
+        titlebar: Some(kwikpaste_ui::titlebar_options(t(if item.create {
+            MERGE_LABEL
+        } else {
+            LABEL
+        }))),
         focus: false,
         ..Default::default()
     };
@@ -105,6 +180,7 @@ pub struct ContentEditor {
     id: Arc<str>,
     original: String,
     rich: bool,
+    create: bool,
     input: TextAreaInput,
     source: Arc<dyn ClipboardSource>,
     list: WeakEntity<ClipboardList>,
@@ -125,6 +201,7 @@ impl ContentEditor {
             id: item.id,
             original: item.original,
             rich: item.rich,
+            create: item.create,
             input,
             source,
             list,
@@ -140,11 +217,15 @@ impl ContentEditor {
         let value = self.input.value(cx).to_string();
         if value.trim().is_empty() {
             error_toast(
-                LABEL,
+                if self.create { MERGE_LABEL } else { LABEL },
                 &anyhow::anyhow!(t("clipboard:content.empty")),
                 window,
                 cx,
             );
+            return;
+        }
+        if self.create {
+            self.create_item(value, window, cx);
             return;
         }
         if value == self.original {
@@ -177,6 +258,30 @@ impl ContentEditor {
         cx.notify();
     }
 
+    /// 合并编辑保存：新增一条记录，成功后退出列表的多选并关窗。
+    fn create_item(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let future = self.source.create_text_item(value);
+        self.saving = Some(cx.spawn_in(window, async move |editor, cx| {
+            let result = future.await;
+            editor
+                .update_in(cx, |editor, window, cx| {
+                    editor.saving = None;
+                    match result {
+                        Ok(_) => {
+                            editor.list.update(cx, |list, cx| list.merge_saved(cx)).ok();
+                            window.remove_window();
+                        }
+                        Err(err) => {
+                            error_toast(MERGE_LABEL, &err, window, cx);
+                            cx.notify();
+                        }
+                    }
+                })
+                .ok();
+        }));
+        cx.notify();
+    }
+
     /// 快捷操作改写整段文本并记入撤销历史，焦点交回文本框。
     fn apply_tool(&mut self, tool: TextTool, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.input.value(cx);
@@ -187,6 +292,55 @@ impl ContentEditor {
         self.input.focus(window, cx);
     }
 
+    /// 工具栏上作用于文本框的图标按钮（撤销、重做、查找、替换），悬停提示带快捷键。
+    fn action_button(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        key: &str,
+        shortcut: String,
+        run: impl Fn(&TextAreaInput, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        let input = self.input.clone();
+        let label = t(&format!("clipboard:content.tools.{key}"));
+        Button::icon(id, icon, label.clone())
+            .small()
+            .tooltip(format!("{label} ({shortcut})"))
+            .on_click(move |_, window, cx| run(&input, window, cx))
+    }
+    /// 「文本操作」下拉菜单：按组列出整段文本的改写操作。
+    fn tools_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = cx.entity().downgrade();
+
+        MenuTrigger::new("editor-tools")
+            .child(
+                Button::new("editor-tools-button", t("clipboard:content.tools.title"))
+                    .small()
+                    .with_icon(IconName::ChevronDown),
+            )
+            .dropdown(move |_, _| {
+                TOOL_GROUPS
+                    .into_iter()
+                    .map(|(group, tools)| {
+                        let entries = tools
+                            .iter()
+                            .map(|&(tool, label)| {
+                                let editor = editor.clone();
+                                MenuItem::new(t(label), move |window, cx| {
+                                    editor
+                                        .update(cx, |editor, cx| {
+                                            editor.apply_tool(tool, window, cx)
+                                        })
+                                        .ok();
+                                })
+                                .into()
+                            })
+                            .collect::<Vec<MenuEntry>>();
+                        Submenu::new(t(group), entries).into()
+                    })
+                    .collect()
+            })
+    }
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
@@ -214,7 +368,7 @@ impl Render for ContentEditor {
                 tokens.surface.panel,
             ))
             .text_color(tokens.text.primary)
-            .child(TitleBar::new().title(t(LABEL)))
+            .child(TitleBar::new().title(t(if self.create { MERGE_LABEL } else { LABEL })))
             .child(
                 div()
                     .flex()
@@ -231,21 +385,35 @@ impl Render for ContentEditor {
                             .flex_wrap()
                             .items_center()
                             .gap(space(2.))
-                            .children(TOOLS.into_iter().enumerate().map(
-                                |(index, (tool, label, tip))| {
-                                    let editor = editor.clone();
-                                    Button::new(("editor-tool", index), t(label))
-                                        .small()
-                                        .when_some(tip, |button, tip| button.tooltip(t(tip)))
-                                        .on_click(move |_, window, cx| {
-                                            editor
-                                                .update(cx, |editor, cx| {
-                                                    editor.apply_tool(tool, window, cx)
-                                                })
-                                                .ok();
-                                        })
-                                },
-                            )),
+                            .child(self.action_button(
+                                "editor-undo",
+                                IconName::Undo,
+                                "undo",
+                                shortcut_text("CmdOrCtrl+Z", "CmdOrCtrl+Z"),
+                                |input, window, cx| input.undo(window, cx),
+                            ))
+                            .child(self.action_button(
+                                "editor-redo",
+                                IconName::Redo,
+                                "redo",
+                                shortcut_text("CmdOrCtrl+Y", "CmdOrCtrl+Shift+Z"),
+                                |input, window, cx| input.redo(window, cx),
+                            ))
+                            .child(self.action_button(
+                                "editor-find",
+                                IconName::Search,
+                                "find",
+                                shortcut_text("CmdOrCtrl+F", "CmdOrCtrl+F"),
+                                |input, window, cx| input.find(window, cx),
+                            ))
+                            .child(self.action_button(
+                                "editor-replace",
+                                IconName::Replace,
+                                "replace",
+                                shortcut_text("CmdOrCtrl+H", "CmdOrCtrl+Shift+F"),
+                                |input, window, cx| input.replace(window, cx),
+                            ))
+                            .child(self.tools_menu(cx)),
                     )
                     .child(
                         div()

@@ -800,7 +800,12 @@ impl ClipboardList {
                         cx,
                         PanelCommand::Hide(Trigger::now(TriggerSource::OutsideClick)),
                     );
-                    let item = EditItem { id, original, rich };
+                    let item = EditItem {
+                        id,
+                        original,
+                        rich,
+                        create: false,
+                    };
                     let list_entity = cx.entity().downgrade();
                     if let Err(err) = editor::open(item, list.source.clone(), list_entity, cx) {
                         log::error!("could not open the content editor: {err:#}");
@@ -811,6 +816,88 @@ impl ClipboardList {
             .ok();
         })
         .detach();
+    }
+
+    /// 勾选里已加载的非文本条数，合并编辑会忽略它们。
+    pub(in crate::clipboard::view) fn merge_edit_ignored(&self) -> usize {
+        self.selection
+            .ids()
+            .iter()
+            .filter(|id| {
+                self.model
+                    .find(id)
+                    .is_some_and(|item| item.kind != ItemKind::Text)
+            })
+            .count()
+    }
+
+    /// 合并编辑能用：忽略非文本后，文本（含还没加载、类型未知的）至少两条。
+    pub(in crate::clipboard::view) fn merge_edit_enabled(&self) -> bool {
+        !self.selection.busy()
+            && self
+                .selection
+                .count()
+                .saturating_sub(self.merge_edit_ignored())
+                >= 2
+    }
+
+    /// 合并编辑：把勾选的文本按列表顺序（`reverse` 时倒序）合成一段，在编辑窗里打开；
+    /// 图片、文件忽略并提示条数。保存时新增一条记录，原记录不动。
+    pub fn merge_edit(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.merge_edit_enabled() {
+            return;
+        }
+        let future = self
+            .source
+            .merge_text(self.selection.ids(), self.view_query(), reverse);
+        self.selection.set_busy(true);
+        cx.notify();
+        cx.spawn_in(window, async move |list, cx| {
+            let result = future.await;
+            list.update_in(cx, |list, window, cx| {
+                list.selection.set_busy(false);
+                cx.notify();
+                match result {
+                    Ok((original, ignored)) => {
+                        if ignored > 0 {
+                            toast::show(
+                                Toast::info(t_args(
+                                    "clipboard:selection.mergeEditIgnored",
+                                    &[("count", &ignored.to_string())],
+                                ))
+                                .key("merge-edit-ignored"),
+                                window,
+                                cx,
+                            );
+                        }
+                        editing::request_panel(
+                            cx,
+                            PanelCommand::Hide(Trigger::now(TriggerSource::OutsideClick)),
+                        );
+                        let item = EditItem {
+                            id: next_merge_id(),
+                            original,
+                            rich: false,
+                            create: true,
+                        };
+                        let list_entity = cx.entity().downgrade();
+                        if let Err(err) = editor::open(item, list.source.clone(), list_entity, cx) {
+                            log::error!("could not open the merge editor: {err:#}");
+                        }
+                    }
+                    Err(err) => {
+                        Self::toast_error("clipboard:selection.mergeEdit", &err, window, cx)
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+    /// 合并编辑保存成功：新记录由 core 事件带进列表，这里退出多选。
+    pub(in crate::clipboard::view) fn merge_saved(&mut self, cx: &mut Context<Self>) {
+        self.exit_selection(cx);
+        cx.emit(ListIntent::Changed);
     }
 
     /// 编辑窗保存成功：就地替换列表载荷。
@@ -1028,4 +1115,13 @@ impl ClipboardList {
             self.open(item.id.clone(), target, window, cx);
         }
     }
+}
+
+/// 合并编辑窗没有对应的记录，用自增的 id 区分各个窗口。
+fn next_merge_id() -> Arc<str> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    Arc::from(format!(
+        "merge-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
 }
