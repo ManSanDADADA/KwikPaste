@@ -1062,12 +1062,27 @@ impl Driver {
         });
         self.list.update(cx, |list, cx| list.close_preview(cx));
 
-        // 打开“按住空格预览”：钩子转来的空格按下打开当前项的预览，松开关上。
+        // 打开“按住空格预览”：钩子转来的空格按下打开当前项的预览，松开关上。先在「文本」分类下
+        // 点分组栏的「全部」：回到完整列表，而且点在列表外面不能把按键从列表拿走。
         self.list.update(cx, |list, cx| {
             let mut settings = list.settings().clone();
             settings.clipboard.preview.space_enabled = true;
             list.apply_settings(settings, cx);
+            let mut filter = list.filter().clone();
+            filter.category = Some(Category::Text);
+            list.set_filter(filter, cx);
         });
+        if let Some(root) = self.read(cx, |list, _| list.selftest_root_bounds()) {
+            let all = point(root.left() + px(24.), root.top() - px(18.));
+            self.mouse_press(cx, all);
+            self.mouse_release(cx, all);
+        }
+        self.filtered(
+            cx,
+            "clicking all clears the category",
+            ListFilter::default(),
+        )
+        .await;
         self.key(cx, "space");
         let held = self
             .settle(cx, |list, _| {
@@ -1088,7 +1103,7 @@ impl Driver {
             .settle(cx, |list, _| list.preview_session().is_none())
             .await;
         self.check(
-            "holding space previews the active row, releasing closes it",
+            "after a group bar click, holding space previews the active row, releasing closes it",
             held && released,
             || format!("held {held}, released {released}"),
         );

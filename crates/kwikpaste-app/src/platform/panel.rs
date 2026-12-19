@@ -170,6 +170,9 @@ impl Render for PanelRoot {
 
         div()
             .track_focus(&self.focus)
+            // 兜底焦点只给显示时用：点在分组栏、头部空白这些不能聚焦的地方，不能把焦点从列表
+            // 抢到这里，否则钩子转来的按键（按住空格预览、方向键）到不了列表。
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .size_full()
             .child(self.content.clone())
     }

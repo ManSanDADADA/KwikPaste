@@ -1056,6 +1056,11 @@ impl ClipboardList {
         self.reorder.as_ref().is_some_and(|drag| drag.active)
     }
 
+    /// 列表这一帧画出来的范围；分组栏紧贴在它上方（自测按位置点分组栏用）。
+    pub(crate) fn selftest_root_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.reorder_geometry.borrow().root
+    }
+
     pub(crate) fn selftest_reorder_card_bounds(&self, id: &str) -> Option<Bounds<Pixels>> {
         self.reorder_geometry
             .borrow()

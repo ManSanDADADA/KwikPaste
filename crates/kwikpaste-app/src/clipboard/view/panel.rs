@@ -566,7 +566,17 @@ impl ClipboardPanel {
         match event {
             GroupBarEvent::SelectRange(range) => {
                 let range = *range;
-                self.update_filter(|filter| filter.range = range, cx);
+                self.update_filter(
+                    |filter| {
+                        filter.range = range;
+                        // 点「全部」回到完整列表：分类、自定义分组一起取消。
+                        if range == Range::All {
+                            filter.category = None;
+                            filter.group_id = None;
+                        }
+                    },
+                    cx,
+                );
             }
             GroupBarEvent::ToggleCategory(kind) => self.toggle_category(*kind, cx),
             GroupBarEvent::ToggleGroup(id) => self.toggle_group(id.clone(), cx),
