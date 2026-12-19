@@ -240,6 +240,7 @@ fn customized_settings_round_trip_exactly() {
     expected["appearance"]["preferencesSidebarCollapsed"] = Value::from(false);
     expected["appearance"]["textSize"] = Value::from("standard");
     expected["general"]["offlineMode"] = Value::from(false);
+    expected["general"]["trayIconStyle"] = Value::from("default");
     expected["sync"]["remote"] = serde_json::json!({
         "enabled": false, "text": true, "image": true, "settings": true, "writeClipboard": true,
         "imageQuality": "high", "maxImageMb": 20, "fullHistory": false

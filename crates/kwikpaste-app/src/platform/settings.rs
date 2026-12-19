@@ -115,7 +115,10 @@ pub fn follow(cx: &mut App) {
                 panel.request(PanelCommand::SetTextScale(scale));
             }
         }
-        if language_changed || delta.touches("general.trayIcon") {
+        if language_changed
+            || delta.touches("general.trayIcon")
+            || delta.touches("general.trayIconStyle")
+        {
             tray::apply(settings, cx);
         }
         autostart::apply(settings, delta);

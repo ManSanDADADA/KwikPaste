@@ -1,6 +1,7 @@
 {
   "about": {
     "checkUpdates": "检查更新",
+    "latest": "已是最新版本",
     "portable": "便携版"
   },
   "autoGroup": {
@@ -1254,6 +1255,19 @@
           "windows": {
             "title": "系统托盘图标"
           }
+        },
+        "trayIconImage": {
+          "controlLabel": "更换…",
+          "title": "图标图片"
+        },
+        "trayIconStyle": {
+          "options": {
+            "black": "黑色",
+            "custom": "自定义图片",
+            "default": "默认",
+            "white": "白色"
+          },
+          "title": "图标样式"
         }
       },
       "copy": {
@@ -1897,5 +1911,9 @@
     "unavailableToast": "自定义数据目录当前不可用，本次使用默认目录"
   },
   "title": "快贴偏好设置",
+  "trayIcon": {
+    "pickTitle": "选择托盘图标图片",
+    "unreadable": "无法读取这张图片，请换一张 PNG、JPG 或 ICO 图片。"
+  },
   "windowTitle": "偏好设置"
 }

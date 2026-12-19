@@ -355,6 +355,8 @@ struct Preferences {
     groups: Vec<kwikpaste_core::db::models::ClipboardGroup>,
     /// 自动归组规则行显示应用名用；有规则时打开窗口取一次，编辑规则时更新。
     auto_group_apps: Vec<kwikpaste_core::ops::ClipboardAppView>,
+    /// 「检查更新」的结果，显示在当前版本那一行，窗口关掉就忘。
+    update_check: Option<crate::platform::updater::ManualCheck>,
 }
 
 impl Preferences {
@@ -523,14 +525,21 @@ impl Preferences {
                                 cx,
                             );
                             let path = setting.path;
-                            let subscription = state.on_change(cx, move |this, value, cx| {
-                                if let (Some(path), Some(value)) = (path, value) {
+                            let subscription =
+                                state.on_change_in(window, cx, move |this, value, window, cx| {
+                                    let (Some(path), Some(value)) = (path, value) else {
+                                        return;
+                                    };
+                                    // 先选图片，导入成功才切到自定义。
+                                    if path == "general.trayIconStyle" && value == "custom" {
+                                        this.pick_tray_icon(window, cx);
+                                        return;
+                                    }
                                     this.apply_patch(
                                         values::choice_patch(path, &value, numeric),
                                         cx,
                                     );
-                                }
-                            });
+                                });
                             setting_subscriptions.push(subscription);
                             selects.insert(setting.id, state);
                         }
@@ -865,6 +874,7 @@ impl Preferences {
             icons,
             groups: Vec::new(),
             auto_group_apps: Vec::new(),
+            update_check: None,
         };
         preferences.refresh_startup_groups(window, cx);
         preferences.refresh_auto_group_apps(window, cx);
@@ -1620,6 +1630,77 @@ impl Preferences {
         }
     }
 
+    /// 选一张图片做托盘图标：交给 core 缩放存好后切到「自定义」并换上新图标。
+    /// 下拉在导入成功前保持原来的样式，取消或读不出图片时不变。
+    fn pick_tray_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = core_host::core(cx).cloned() else {
+            return;
+        };
+        if let (Some(state), Some(current)) = (
+            self.selects.get("control.trayIconStyle"),
+            values::get_choice(&values::to_json(&self.settings), "general.trayIconStyle"),
+        ) {
+            state.set_value(&current, window, cx);
+        }
+        let task = crate::clipboard::view::pin::prompt_for_paths(
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(i18n::t("preferences:trayIcon.pickTitle")),
+            },
+            cx,
+        );
+        let entity = cx.entity().downgrade();
+        window
+            .spawn(cx, async move |cx| {
+                let Some(source) = task.await.and_then(|paths| paths.into_iter().next()) else {
+                    return;
+                };
+                let imported = cx
+                    .background_executor()
+                    .spawn(async move { core.import_tray_icon(&source) })
+                    .await;
+                let _ = entity.update_in(cx, |this, window, cx| {
+                    if let Err(error) = imported {
+                        log::warn!("tray icon image could not be imported: {error:#}");
+                        toast::show(
+                            Toast::error(i18n::t("preferences:trayIcon.unreadable")),
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
+                    this.apply_patch(values::patch("general.trayIconStyle", json!("custom")), cx);
+                    crate::platform::reload_custom_tray_icon(cx);
+                });
+            })
+            .detach();
+    }
+
+    /// 检查更新：检查中、已是最新、检查失败都写在当前版本那一行，不弹窗；有新版本时由更新窗接手。
+    fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::platform::updater::{self, ManualCheck};
+
+        if self.update_check == Some(ManualCheck::Checking) {
+            return;
+        }
+        let Some(task) = updater::check_now(window, cx) else {
+            return;
+        };
+        self.update_check = Some(ManualCheck::Checking);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.update_check = Some(result);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 操作按钮的文字取设置项的 `controlLabel`，没有时显示“打开”；危险操作用红色描边按钮。
     fn render_action(
         &self,
@@ -1650,8 +1731,11 @@ impl Preferences {
                 | "localData.clearHistory"
         );
         let label = self.changes.action_label(id, label);
+        let checking = id == "about.checkUpdates"
+            && self.update_check == Some(crate::platform::updater::ManualCheck::Checking);
         Button::new(format!("action-{id}"), label)
             .disabled(cleanup_action && self.changes.pending())
+            .loading(checking)
             .when(danger, |button| button.danger_outline())
             .on_click(move |_, window, cx| {
                 let Some(entity) = entity.upgrade() else {
@@ -1687,7 +1771,8 @@ impl Preferences {
                             log::warn!("could not reopen onboarding: {error:#}");
                         }
                     }
-                    "about.checkUpdates" => crate::platform::updater::check_now(window, cx),
+                    "about.checkUpdates" => this.check_updates(window, cx),
+                    "control.trayIconImage" => this.pick_tray_icon(window, cx),
                     "about.website" => cx.open_url(text::WEBSITE_URL),
                     "about.github" => cx.open_url(text::REPOSITORY_URL),
                     "diagnostics.reportProblem" => this.report_problem(window, cx),
@@ -2761,13 +2846,22 @@ impl Preferences {
             .into();
         }
         if setting.id == "about.checkUpdates" {
+            use crate::platform::updater::ManualCheck;
+
             let version = format!("v{}", env!("CARGO_PKG_VERSION"));
             let portable = core_host::core(cx).is_some_and(|core| core.paths().is_portable());
-            description = if portable {
-                format!("{version} · {}", i18n::t("preferences:about.portable")).into()
-            } else {
-                version.into()
+            let mut parts = vec![version];
+            if portable {
+                parts.push(i18n::t("preferences:about.portable").to_string());
+            }
+            let result = match self.update_check {
+                Some(ManualCheck::Checking) => Some("common:update.checking"),
+                Some(ManualCheck::Latest) => Some("preferences:about.latest"),
+                Some(ManualCheck::Failed) => Some("common:update.checkError"),
+                Some(ManualCheck::Opened) | None => None,
             };
+            parts.extend(result.map(|key| i18n::t(key).to_string()));
+            description = parts.join(" · ").into();
         }
         let path = setting.path;
         let settings_json = values::to_json(&self.settings);

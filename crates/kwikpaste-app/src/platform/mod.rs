@@ -488,6 +488,11 @@ pub fn request(cx: &App, command: PanelCommand) {
     }
 }
 
+/// 重新导入自定义托盘图片后换上新图标（样式没变时设置事件不会触发换图）。
+pub fn reload_custom_tray_icon(cx: &mut App) {
+    tray::set_style(kwikpaste_core::settings::TrayIconStyle::Custom, cx);
+}
+
 /// 钩子会派发给面板的全部按键组合（GPUI keystroke 字符串），供 UI 核对绑定。
 pub fn hook_keystrokes() -> Vec<String> {
     #[cfg(target_os = "windows")]

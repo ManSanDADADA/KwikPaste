@@ -13,6 +13,7 @@ mod storage;
 mod storage_tests;
 #[cfg(test)]
 mod tests;
+mod tray_icon;
 
 pub use crate::db::items::{ReorderAnchor, ReorderSection};
 pub use apps::{ClipboardAppView, HistoryApp};

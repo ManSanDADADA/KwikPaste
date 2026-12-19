@@ -36,6 +36,8 @@ pub struct General {
     pub tray_icon: bool,
     /// Windows：左键单击托盘图标打开的窗口。macOS 单击托盘弹出菜单，不读这一项。
     pub tray_click: TrayClick,
+    /// 托盘图标的样子；`Custom` 用配置目录里导入的图片，见 `Core::import_tray_icon`。
+    pub tray_icon_style: TrayIconStyle,
     /// macOS Dock / Windows 任务栏图标。
     pub dock_icon: bool,
     /// 离线模式：不连任何外网（更新、统计、公告、扩展目录、反馈、远程同步、翻译、微信输入法）；局域网同步照常。
@@ -49,6 +51,7 @@ impl Default for General {
             run_as_admin: false,
             tray_icon: true,
             tray_click: TrayClick::Clipboard,
+            tray_icon_style: TrayIconStyle::Default,
             dock_icon: false,
             offline_mode: false,
         }
@@ -61,6 +64,18 @@ pub enum TrayClick {
     #[default]
     Clipboard,
     Preference,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayIconStyle {
+    #[default]
+    Default,
+    /// 默认图标的轮廓涂成白色（深色任务栏）。
+    White,
+    /// 默认图标的轮廓涂成黑色（浅色任务栏）。
+    Black,
+    Custom,
 }
 
 /// 首次启动引导状态。业务数据仍由各自设置项持久化，本结构只记录引导进度。

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use super::icons::PrefIcon;
 use kwikpaste_core::settings::paths::OFFLINE_MODE;
-use kwikpaste_core::settings::{ListDensity, ListStyle, Settings};
+use kwikpaste_core::settings::{ListDensity, ListStyle, Settings, TrayIconStyle};
 
 /// 侧栏分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -272,6 +272,7 @@ const MIDDLE_CLICK_ACTIONS: &[&str] = &[
 ];
 #[cfg(target_os = "windows")]
 const TRAY_CLICK: &[&str] = &["clipboard", "preference"];
+const TRAY_ICON_STYLES: &[&str] = &["default", "white", "black", "custom"];
 #[cfg(target_os = "windows")]
 const MOUSE_TRIGGERS: &[&str] = &["disabled", "middle", "back", "forward"];
 const SORTS: &[&str] = &["createdAtDesc", "updatedAtDesc", "useCountDesc"];
@@ -463,6 +464,20 @@ fn general_sections(portable: bool) -> Vec<Section> {
             .path("general.trayClick")
             .keywords(&["tray", "click", "preferences", "clipboard"])
             .child_of("control.trayIcon", |settings| !settings.general.tray_icon),
+            Setting::new(
+                "control.trayIconStyle",
+                Control::Select(Options::Values(TRAY_ICON_STYLES)),
+            )
+            .path("general.trayIconStyle")
+            .keywords(&["tray", "menu bar", "icon", "style", "custom", "图标"])
+            .child_of("control.trayIcon", |settings| !settings.general.tray_icon),
+            // 切到「自定义图片」时已经选过一张，这一行用来换图。
+            Setting::new("control.trayIconImage", Control::Action { danger: false })
+                .keywords(&["tray", "menu bar", "icon", "image", "custom", "图标"])
+                .child_of("control.trayIcon", |settings| {
+                    !settings.general.tray_icon
+                        || settings.general.tray_icon_style != TrayIconStyle::Custom
+                }),
             #[cfg(target_os = "macos")]
             Setting::new("control.dockIcon", Control::Switch)
                 .path("general.dockIcon")

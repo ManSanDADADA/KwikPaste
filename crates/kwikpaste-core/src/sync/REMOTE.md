@@ -228,8 +228,8 @@ JSON `{"item": <WireItem，同 PROTOCOL.md §4>, "itemKey": "...", "capturedAt":
 
 - 每个叶子值一个条目：`{"path": "/appearance/theme", "scope": "all" | "windows" | "macos", "value": <JSON>}`。
   对象逐层展开；数组和键值表（如 `/shortcuts/panel`）整体算一个叶子。
-- **不同步**（只属于本机）：`/general/autoStart`、`/general/runAsAdmin`、`/onboarding`、`/update`、`/sync`、
-  `/extensions/wetype`，以及任何保存本机文件路径的项。
+- **不同步**（只属于本机）：`/general/autoStart`、`/general/runAsAdmin`、`/general/trayIconStyle`、`/onboarding`、
+  `/update`、`/sync`、`/extensions/wetype`，以及任何保存本机文件路径的项。
 - **只在同平台之间同步**（`scope` = 本机平台）：`/shortcuts`、`/general/trayIcon`、`/general/trayClick`、`/general/dockIcon`，
   以及保存应用 id 的列表（如 `/clipboard/filters/excludedAppIds`）。
 - 本机改设置后，对比「上次同步的值」，只上传变了的叶子。发出的叶子在服务器收下之前是待发的（`remote_sync_state` 里

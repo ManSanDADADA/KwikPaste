@@ -1,6 +1,7 @@
 {
   "about": {
     "checkUpdates": "Check for updates",
+    "latest": "Up to date",
     "portable": "Portable"
   },
   "autoGroup": {
@@ -1272,6 +1273,19 @@
           "windows": {
             "title": "System Tray Icon"
           }
+        },
+        "trayIconImage": {
+          "controlLabel": "Change…",
+          "title": "Icon Image"
+        },
+        "trayIconStyle": {
+          "options": {
+            "black": "Black",
+            "custom": "Custom Image",
+            "default": "Default",
+            "white": "White"
+          },
+          "title": "Icon Style"
         }
       },
       "copy": {
@@ -1916,5 +1930,9 @@
     "unavailableToast": "The custom data directory is unavailable; using the default directory for now"
   },
   "title": "KwikPaste Preferences",
+  "trayIcon": {
+    "pickTitle": "Choose Tray Icon Image",
+    "unreadable": "This image could not be read. Choose a PNG, JPG or ICO image instead."
+  },
   "windowTitle": "Preferences"
 }

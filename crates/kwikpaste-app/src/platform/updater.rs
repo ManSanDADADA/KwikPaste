@@ -16,7 +16,7 @@ use futures::channel::oneshot;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, AsyncApp, Bounds, Context, DisplayId,
     Entity, Global, ImageSource, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, Window, WindowBounds,
     WindowOptions, div, img, prelude::FluentBuilder as _, pulsating_between, px, relative, size,
 };
 use kwikpaste_ui::theme::TextSize;
@@ -301,23 +301,47 @@ pub fn start(cx: &mut App) {
     .detach();
 }
 
-/// 手动检查更新（偏好设置的「检查更新」）：先以「正在检查」打开或唤起更新窗，结果回来后在窗里展示。
-/// 正在下载或安装时只唤起窗口，不打断。
-pub fn check_now(window: &Window, cx: &mut App) {
-    let Some(status) = updater(cx).map(Updater::status) else {
+/// 偏好设置「检查更新」的结果，显示在那一行里。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManualCheck {
+    Checking,
+    Latest,
+    Failed,
+    /// 有新版本：已打开更新窗，行里不再另外提示。
+    Opened,
+}
+
+/// 手动检查更新（偏好设置的「检查更新」）：已是最新或检查失败只把结果交回偏好页，有新版本才打开更新窗。
+/// 更新窗开着（正在下载、安装或展示新版本）时照旧在窗里检查，不打断，返回 `None`。
+pub fn check_now(window: &Window, cx: &mut App) -> Option<Task<ManualCheck>> {
+    let Some(updater) = updater(cx).cloned() else {
         log::warn!("the updater is unavailable; the manual update check was skipped");
-        return;
+        return None;
     };
-    open_update_window(status, window.display(cx).map(|display| display.id()), cx);
+    let display = window.display(cx).map(|display| display.id());
     if let Some(view) = cx
         .try_global::<UpdateWindowHost>()
         .map(|host| host.view.clone())
     {
+        open_update_window(updater.status(), display, cx);
         view.update(cx, |view, cx| view.check(cx));
+        return None;
     }
+
+    Some(cx.spawn(async move |cx| match updater.check().await {
+        Ok(status) if status.update.is_some() => {
+            cx.update(|cx| open_update_window(status, display, cx));
+            ManualCheck::Opened
+        }
+        Ok(_) => ManualCheck::Latest,
+        Err(err) => {
+            log::warn!("manual update check failed: {err:#}");
+            ManualCheck::Failed
+        }
+    }))
 }
 
-/// 开发自测：不请求网络，先像手动检查那样开「正在检查」的紧凑窗，再以一个固定候选版本换成带说明的更新窗。
+/// 开发自测：不请求网络，先开「正在检查」的紧凑窗，再以一个固定候选版本换成带说明的更新窗。
 pub fn selftest_update_window(cx: &mut App) {
     let Some(updater) = updater(cx) else {
         return;
