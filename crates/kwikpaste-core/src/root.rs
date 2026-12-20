@@ -727,6 +727,7 @@ impl Core {
             chrono::Local::now(),
         )
         .with_devices(self.0.sync.peers())
+        .with_remote_devices(&self.0.remote)
         .with_wetype_devices(&self.0.wetype.names)
     }
 

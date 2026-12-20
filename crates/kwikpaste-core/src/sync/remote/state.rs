@@ -2,6 +2,7 @@
 //!
 //! 和局域网身份放在一起，不随数据目录搬走，不进 `settings.json`、备份和反馈上报。
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -68,6 +69,10 @@ pub(super) struct RemoteFile {
     /// 加入（或建立）同步组的时间：不同步全部历史时只收这之后采集的记录。
     #[serde(default)]
     pub joined_at: DateTime<Utc>,
+    /// 组里其他设备的名字，按设备 id 记：记录卡片的「来自 xxx」在连上服务器之前、那台设备被移出之后
+    /// 也要显示。本机退出或被移出时随本文件一起清掉。
+    #[serde(default)]
+    pub device_names: BTreeMap<String, String>,
 }
 
 /// 读不到或读不懂时当作没有加入同步组（读不懂的记日志）。

@@ -8,15 +8,15 @@ mod setup;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use gpui::{
     AnyElement, App, Context, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use kwikpaste_core::settings::{RemoteImageQuality, Settings, SettingsDelta};
 use kwikpaste_core::sync::{
-    RemoteDeviceView, RemoteImages, RemotePolicy, RemoteServer, RemoteServerView, RemoteStatus,
-    RemoteSyncState,
+    RemoteDeviceView, RemoteImages, RemotePairingCode, RemotePolicy, RemoteServer,
+    RemoteServerView, RemoteStatus, RemoteSyncState,
 };
 use kwikpaste_ui::{
     Button, ConfirmSpec, Icon, IconName, Input, KpStyled as _, NumberInput, NumberInputState,
@@ -55,6 +55,13 @@ enum Operation {
     Submit,
     Invite,
     Manage,
+}
+
+/// 设备区同一时间只展开一处：本机改名，或某台设备的操作。
+#[derive(Clone, PartialEq, Eq)]
+enum DevicePanel {
+    Name,
+    Device(String),
 }
 
 /// 缺少地址时定位到地址框，不跳到相隔数行的连接测试按钮。
@@ -110,11 +117,12 @@ pub(super) struct RemoteControls {
     checked_policy: Option<RemotePolicy>,
     setup_error: Option<(SetupField, SharedString)>,
     reveal_error: Rc<Cell<bool>>,
-    editing_name: bool,
-    managing: Option<String>,
+    panel: Option<DevicePanel>,
     busy: Option<Operation>,
-    /// 申请发出后用户可能先离页；返回时必须立即撤销，而不是在后台留下有效码。
+    /// 用户离开了远程同步页：显示着的码不再显示（core 撤销完成前状态里可能还有）。
     discard_invite: bool,
+    /// 申请配对码途中按了 Esc：返回的码直接撤销，即使还停在这一页。
+    invite_cancelled: bool,
 }
 
 impl RemoteControls {
@@ -163,7 +171,7 @@ impl RemoteControls {
                 self.joining = target == "sync.remote.join";
                 self.setup_error = None;
             }
-            "sync.remote.deviceName" => self.editing_name = true,
+            "sync.remote.deviceName" => self.panel = Some(DevicePanel::Name),
             "sync.remote.text"
             | "sync.remote.writeClipboard"
             | "sync.remote.image"
@@ -180,6 +188,35 @@ impl RemoteControls {
             self.choice == ServerChoice::SelfHost,
             self.checked_policy.as_ref(),
         )
+    }
+
+    /// 本机申请、没有因离页作废的配对码，可能刚过期。
+    fn own_pairing(&self) -> Option<&RemotePairingCode> {
+        self.state
+            .as_ref()?
+            .pairing
+            .as_ref()
+            .filter(|_| !self.discard_invite)
+    }
+
+    /// 界面上显示着的配对码：连接卡片、设备空状态和 Esc 用同一个判断。
+    fn visible_pairing(&self) -> Option<&RemotePairingCode> {
+        self.own_pairing()
+            .filter(|pairing| pairing.expires_at > Utc::now())
+    }
+
+    /// 被移出后表单停在原来的服务器上：自部署的地址填回去（令牌要重新输入），免得误在官方服务器上建组。
+    fn prefill_revoked(&mut self, window: &mut Window, cx: &mut App) {
+        let Some(RemoteServerView::SelfHost { url }) = self
+            .state
+            .as_ref()
+            .filter(|state| state.status == RemoteStatus::Revoked)
+            .and_then(|state| state.server.clone())
+        else {
+            return;
+        };
+        self.choice = ServerChoice::SelfHost;
+        self.url.set_value(url, window, cx);
     }
 
     pub(super) fn new(
@@ -220,7 +257,7 @@ impl RemoteControls {
         } else {
             SyncView::Lan
         };
-        let controls = Self {
+        let mut controls = Self {
             state,
             view,
             choice: ServerChoice::Official,
@@ -233,11 +270,12 @@ impl RemoteControls {
             checked_policy: None,
             setup_error: None,
             reveal_error: Rc::default(),
-            editing_name: false,
-            managing: None,
+            panel: None,
             busy: None,
             discard_invite: false,
+            invite_cancelled: false,
         };
+        controls.prefill_revoked(window, cx);
         (controls, subscriptions)
     }
 
@@ -270,6 +308,58 @@ impl RemoteControls {
 }
 
 impl Preferences {
+    /// core 的远程同步状态变了。本机显示着的配对码被新设备用掉或到期时提示一句，不让它悄悄消失；
+    /// 刚被移出时把原来的服务器填回表单。
+    pub(super) fn refresh_remote_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = core_host::core(cx) else {
+            return;
+        };
+        let next = core.remote_sync_state();
+        let notice = self
+            .remote
+            .own_pairing()
+            .filter(|_| next.pairing.is_none())
+            .and_then(|pairing| {
+                let known = &self.remote.state.as_ref()?.devices;
+                if let Some(device) = next
+                    .devices
+                    .iter()
+                    .find(|device| !known.iter().any(|known| known.id == device.id))
+                {
+                    Some(Toast::success(i18n::t_args(
+                        "preferences:remoteSync.pairing.joined",
+                        &[("name", &device.name)],
+                    )))
+                } else {
+                    (pairing.expires_at <= Utc::now())
+                        .then(|| Toast::warning(key("pairing.expired")))
+                }
+            });
+        let revoked = next.status == RemoteStatus::Revoked
+            && self
+                .remote
+                .state
+                .as_ref()
+                .is_none_or(|state| state.status != RemoteStatus::Revoked);
+        self.remote.state = Some(next);
+        if revoked {
+            self.remote.prefill_revoked(window, cx);
+        }
+        if let Some(notice) = notice {
+            toast::show(notice, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 远程同步页正显示着、开着同步：申请配对码返回时码才留下。
+    fn remote_page_open(&self) -> bool {
+        self.tab == super::TabId::Sync
+            && self.remote.view == SyncView::Remote
+            && self.search_query.trim().is_empty()
+            && self.settings.sync.remote.enabled
+            && !self.settings.general.offline_mode
+    }
+
     /// 整个同步页：顶部切换，下面是局域网同步或远程同步。
     pub(super) fn set_sync_view(&mut self, view: SyncView, cx: &mut Context<Self>) {
         if view != self.remote.view {
@@ -306,27 +396,24 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.remote.managing.take().is_some() || self.remote.editing_name {
-            self.remote.editing_name = false;
-        } else if self.remote.busy == Some(Operation::Invite)
-            || self
-                .remote
-                .state
-                .as_ref()
-                .is_some_and(|s| s.pairing.is_some())
-        {
-            self.abandon_remote_code(cx);
-        } else if self.remote.scope_open
-            && self
-                .remote
-                .state
-                .as_ref()
-                .and_then(current_server)
-                .is_none()
-        {
-            self.remote.scope_open = false;
-        } else {
-            return false;
+        if self.remote.panel.take().is_none() {
+            if self.remote.busy == Some(Operation::Invite)
+                || self.remote.visible_pairing().is_some()
+            {
+                self.remote.invite_cancelled = self.remote.busy == Some(Operation::Invite);
+                self.abandon_remote_code(cx);
+            } else if self.remote.scope_open
+                && self
+                    .remote
+                    .state
+                    .as_ref()
+                    .and_then(current_server)
+                    .is_none()
+            {
+                self.remote.scope_open = false;
+            } else {
+                return false;
+            }
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -417,10 +504,25 @@ impl Preferences {
                     .into_any_element(),
             );
         }
-        let pairing = state
-            .pairing
-            .as_ref()
-            .filter(|code| !self.remote.discard_invite && code.expires_at > Utc::now());
+        let pairing = self.remote.visible_pairing();
+        let blocked = if offline {
+            Some(key("devices.addOffline"))
+        } else if !self.settings.sync.remote.enabled {
+            Some(key("devices.addPaused"))
+        } else if !connected {
+            Some(key("devices.addDisconnected"))
+        } else {
+            state
+                .policy
+                .as_ref()
+                .filter(|policy| state.devices.len() >= policy.max_devices as usize)
+                .map(|policy| {
+                    i18n::t_args(
+                        "preferences:remoteSync.devices.full",
+                        &[("max", &policy.max_devices.to_string())],
+                    )
+                })
+        };
         let bar = sync_ui::actions()
             .pb(space(3.))
             .when(pairing.is_none(), |bar| {
@@ -429,20 +531,31 @@ impl Preferences {
                         .primary()
                         .with_icon(IconName::Plus)
                         .loading(self.remote.busy == Some(Operation::Invite))
-                        .disabled(busy || !connected)
+                        .disabled(busy || blocked.is_some())
                         .on_click(
                             cx.listener(|this, _, window, cx| this.request_remote_code(window, cx)),
                         ),
                 )
             })
-            .child(info_line(
-                IconName::KeyRound,
-                key("server.encrypted"),
+            .child(match blocked.filter(|_| pairing.is_none()) {
+                Some(reason) => info_line(IconName::Info, reason, tokens),
+                None => info_line(IconName::KeyRound, key("server.encrypted"), tokens),
+            });
+        rows.push(bar.into_any_element());
+        if state.status == RemoteStatus::ServerTokenInvalid {
+            rows.push(note_row(
+                false,
+                key("status.serverTokenHint"),
+                tokens.status.warning.text,
                 tokens,
             ));
-        rows.push(bar.into_any_element());
+        }
         if let Some(pairing) = pairing {
             let time = remaining_time(pairing.expires_at, Utc::now());
+            let validity = match server {
+                RemoteServerView::Official => key("pairing.validity"),
+                RemoteServerView::SelfHost { .. } => key("pairing.validitySelfHost"),
+            };
             let cancel = Button::new("remote-code-cancel", key("pairing.cancel"))
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, window, cx| this.cancel_remote_code(window, cx)));
@@ -457,7 +570,7 @@ impl Preferences {
                     .border_color(tokens.border.divider)
                     .child(div().flex().child(super::row_label(
                         key("pairing.instructions"),
-                        key("pairing.validity"),
+                        validity,
                         tokens,
                     )))
                     .child(
@@ -482,7 +595,7 @@ impl Preferences {
                 false,
                 i18n::t_args(
                     "preferences:remoteSync.status.imageQuota",
-                    &[("time", &local_time(until))],
+                    &[("time", &sync_ui::time_label(until, Utc::now()))],
                 ),
                 tokens.status.warning.text,
                 tokens,
@@ -499,6 +612,7 @@ impl Preferences {
     fn remote_devices(&self, state: &RemoteSyncState, cx: &mut Context<Self>) -> AnyElement {
         let tokens = theme::semantic(cx);
         let connected = state.status == RemoteStatus::Connected;
+        let editing = self.remote.panel == Some(DevicePanel::Name);
         let mut rows = Vec::new();
         let local = state.devices.iter().find(|device| device.is_self);
         let platform = local
@@ -513,17 +627,16 @@ impl Preferences {
                 .unwrap_or_default();
             let edit = Button::icon(
                 "remote-edit-device",
-                if self.remote.editing_name {
+                if editing {
                     IconName::Close
                 } else {
                     IconName::Pencil
                 },
                 key("devices.editName"),
             )
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.remote.managing = None;
-                this.remote.editing_name = !this.remote.editing_name;
-                if this.remote.editing_name {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.remote.panel = (!editing).then_some(DevicePanel::Name);
+                if !editing {
                     this.lan_name.focus(window, cx);
                 }
                 cx.notify();
@@ -537,27 +650,25 @@ impl Preferences {
                 Some(edit.into_any_element()),
                 tokens,
             );
-            let name =
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(local_row)
-                    .when(self.remote.editing_name, |row| {
-                        let label =
-                            i18n::t("preferences:schema.settings.sync.lan.deviceName.title");
-                        row.child(setting_row(
-                            false,
-                            label.clone(),
-                            key("deviceNameDescription"),
-                            Some(
-                                Input::new(&self.lan_name)
-                                    .width(CONTROL_WIDTH)
-                                    .accessibility_label(label)
-                                    .into_any_element(),
-                            ),
-                            tokens,
-                        ))
-                    });
+            let name = div()
+                .flex()
+                .flex_col()
+                .child(local_row)
+                .when(editing, |row| {
+                    let label = i18n::t("preferences:schema.settings.sync.lan.deviceName.title");
+                    row.child(setting_row(
+                        false,
+                        label.clone(),
+                        key("deviceNameDescription"),
+                        Some(
+                            Input::new(&self.lan_name)
+                                .width(CONTROL_WIDTH)
+                                .accessibility_label(label)
+                                .into_any_element(),
+                        ),
+                        tokens,
+                    ))
+                });
             rows.push(self.target_row("sync.remote.deviceName", name.into_any_element(), cx));
         }
         let mut peers = 0;
@@ -571,11 +682,12 @@ impl Preferences {
             {
                 let last = i18n::t_args(
                     "preferences:lanSync.devices.lastSeen",
-                    &[("time", &local_date_time(time))],
+                    &[("time", &sync_ui::time_label(time, Utc::now()))],
                 );
                 description.push_str(&format!(" · {last}"));
             }
-            let open = self.remote.managing.as_deref() == Some(&device.id);
+            let open =
+                matches!(&self.remote.panel, Some(DevicePanel::Device(id)) if *id == device.id);
             let id = device.id.clone();
             let more = Button::icon(
                 format!("remote-manage-{id}"),
@@ -590,8 +702,7 @@ impl Preferences {
                 ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.remote.editing_name = false;
-                this.remote.managing = (!open).then(|| id.clone());
+                this.remote.panel = (!open).then(|| DevicePanel::Device(id.clone()));
                 cx.notify();
             }));
             rows.push(sync_ui::device(
@@ -624,7 +735,7 @@ impl Preferences {
                 );
             }
         }
-        if peers == 0 && state.pairing.is_none() {
+        if peers == 0 && self.remote.visible_pairing().is_none() {
             let message = if connected && !state.devices.is_empty() {
                 key("devices.alone")
             } else {
@@ -637,13 +748,15 @@ impl Preferences {
                 tokens,
             ));
         }
-        let title = if connected && !state.devices.is_empty() {
-            i18n::t_args(
+        let title = match state.policy.as_ref() {
+            Some(policy) if connected && !state.devices.is_empty() => i18n::t_args(
                 "preferences:remoteSync.devices.titleCount",
-                &[("count", &(peers + 1).to_string())],
-            )
-        } else {
-            key("devices.title")
+                &[
+                    ("count", &(peers + 1).to_string()),
+                    ("max", &policy.max_devices.to_string()),
+                ],
+            ),
+            _ => key("devices.title"),
         };
         self.target_row(
             "sync.remote.devices",
@@ -866,8 +979,7 @@ impl Preferences {
     /// 离开远程同步（切到局域网、换页、关窗）时作废正在显示或正在申请的配对码。
     pub(super) fn abandon_remote_code(&mut self, cx: &mut Context<Self>) {
         self.remote.discard_invite = true;
-        self.remote.managing = None;
-        self.remote.editing_name = false;
+        self.remote.panel = None;
         if self.remote.busy == Some(Operation::Invite)
             || self
                 .remote
@@ -889,7 +1001,7 @@ impl Preferences {
         .detach();
     }
 
-    /// 即使窗口已经关闭，申请任务也需等服务器返回后撤销本机的邀请。
+    /// 即使窗口已经关闭，申请任务也需等服务器返回后撤销本机的邀请；离页后又回来了就留下，按过 Esc 不留。
     fn request_remote_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = core_host::core(cx).cloned() else {
             return;
@@ -898,6 +1010,7 @@ impl Preferences {
             return;
         }
         self.remote.discard_invite = false;
+        self.remote.invite_cancelled = false;
         self.remote.busy = Some(Operation::Invite);
         cx.notify();
         let handle = window.window_handle();
@@ -907,7 +1020,8 @@ impl Preferences {
                 .update(cx, |this, cx| {
                     this.remote.busy = None;
                     this.remote.state = Some(core.remote_sync_state());
-                    let discard = this.remote.discard_invite;
+                    let discard = this.remote.invite_cancelled || !this.remote_page_open();
+                    this.remote.discard_invite = discard;
                     if discard && let Some(state) = this.remote.state.as_mut() {
                         state.pairing = None;
                     }
@@ -959,8 +1073,9 @@ impl Preferences {
     }
 
     fn cancel_remote_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_remote(window, cx, SharedString::default(), async move |core| {
-            core.cancel_remote_pairing().await
+        self.run_remote(window, cx, async move |core| {
+            core.cancel_remote_pairing().await?;
+            Ok(None)
         });
     }
 
@@ -974,40 +1089,48 @@ impl Preferences {
             "preferences:remoteSync.devices.removeConfirmTitle",
             &[("name", &device.name)],
         );
+        let removed = key("devices.removed");
         self.confirm_remote(
             title,
             key("devices.removeConfirmContent"),
             key("devices.remove"),
-            key("devices.removed"),
             window,
             cx,
-            async move |core| core.remove_remote_device(device.id).await,
+            async move |core| {
+                core.remove_remote_device(device.id).await?;
+                Ok(Some(Toast::success(removed)))
+            },
         );
     }
 
     fn leave_remote_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (left, left_locally) = (key("server.left"), key("server.leftLocally"));
         self.confirm_remote(
             key("server.leaveConfirmTitle"),
             key("server.leaveConfirmContent"),
             key("server.leave"),
-            key("server.left"),
             window,
             cx,
-            async move |core| core.leave_remote_group().await,
+            async move |core| {
+                Ok(Some(if core.leave_remote_group().await? {
+                    Toast::success(left)
+                } else {
+                    Toast::warning(left_locally)
+                }))
+            },
         );
     }
 
     /// 先确认再执行一个远程同步操作。
-    #[allow(clippy::too_many_arguments)]
     fn confirm_remote(
         &mut self,
         title: SharedString,
         content: SharedString,
         ok: SharedString,
-        success: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
-        action: impl AsyncFnOnce(kwikpaste_core::Core) -> kwikpaste_core::Result<()> + 'static,
+        action: impl AsyncFnOnce(kwikpaste_core::Core) -> kwikpaste_core::Result<Option<Toast>>
+        + 'static,
     ) {
         let answer = kwikpaste_ui::confirm(
             ConfirmSpec::new(title)
@@ -1024,19 +1147,20 @@ impl Preferences {
                     return;
                 }
                 let _ = entity.update_in(cx, |this, window, cx| {
-                    this.run_remote(window, cx, success, action);
+                    this.run_remote(window, cx, action);
                 });
             })
             .detach();
     }
 
-    /// 在后台执行一个远程同步操作：执行期间按钮不可点，成功时（有文案才）提示，失败时提示原因。
+    /// 在后台执行一个远程同步操作：执行期间按钮不可点，成功时显示操作给出的提示，失败时提示原因。
+    /// 结束后不在组里了（退出）时，设备区和建组预览都收起。
     fn run_remote(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        success: SharedString,
-        action: impl AsyncFnOnce(kwikpaste_core::Core) -> kwikpaste_core::Result<()> + 'static,
+        action: impl AsyncFnOnce(kwikpaste_core::Core) -> kwikpaste_core::Result<Option<Toast>>
+        + 'static,
     ) {
         let Some(core) = core_host::core(cx).cloned() else {
             return;
@@ -1052,13 +1176,20 @@ impl Preferences {
                 let result = action(core.clone()).await;
                 let _ = entity.update_in(cx, |this, window, cx| {
                     this.remote.busy = None;
-                    this.remote.managing = None;
+                    this.remote.panel = None;
                     this.remote.state = Some(core.remote_sync_state());
+                    if this
+                        .remote
+                        .state
+                        .as_ref()
+                        .and_then(current_server)
+                        .is_none()
+                    {
+                        this.remote.scope_open = false;
+                    }
                     match result {
-                        Ok(()) if !success.is_empty() => {
-                            toast::show(Toast::success(success), window, cx);
-                        }
-                        Ok(()) => {}
+                        Ok(Some(notice)) => toast::show(notice, window, cx),
+                        Ok(None) => {}
                         Err(error) => toast::show(Toast::error(error.to_string()), window, cx),
                     }
                     cx.notify();
@@ -1107,7 +1238,7 @@ fn remote_status(state: &RemoteSyncState, tokens: &SemanticTokens) -> (SharedStr
                 |time| {
                     i18n::t_args(
                         "preferences:remoteSync.status.connectedAt",
-                        &[("time", &local_time(time))],
+                        &[("time", &sync_ui::time_label(time, Utc::now()))],
                     )
                 },
             ),
@@ -1123,7 +1254,7 @@ fn remote_status(state: &RemoteSyncState, tokens: &SemanticTokens) -> (SharedStr
         RemoteStatus::RateLimited { until } => (
             i18n::t_args(
                 "preferences:remoteSync.status.rateLimited",
-                &[("time", &local_time(*until))],
+                &[("time", &sync_ui::time_label(*until, Utc::now()))],
             ),
             tokens.status.warning.text,
         ),
@@ -1143,14 +1274,6 @@ fn schema_title(name: &str) -> SharedString {
     i18n::t(&format!(
         "preferences:schema.settings.sync.remote.{name}.title"
     ))
-}
-
-fn local_time(time: DateTime<Utc>) -> String {
-    time.with_timezone(&Local).format("%H:%M").to_string()
-}
-
-fn local_date_time(time: DateTime<Utc>) -> String {
-    time.with_timezone(&Local).format("%m-%d %H:%M").to_string()
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! 局域网同步。首页保留本机和已配对设备，附近设备、配对码、地址按需展开。
 
-use chrono::Local;
+use chrono::Utc;
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _,
@@ -457,10 +457,7 @@ impl Preferences {
             {
                 let seen = i18n::t_args(
                     "preferences:lanSync.devices.lastSeen",
-                    &[(
-                        "time",
-                        &time.with_timezone(&Local).format("%m-%d %H:%M").to_string(),
-                    )],
+                    &[("time", &sync_ui::time_label(time, Utc::now()))],
                 );
                 detail.push_str(" · ");
                 detail.push_str(&seen);

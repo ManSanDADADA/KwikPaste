@@ -1,5 +1,6 @@
 //! 两种同步方式共用的连接摘要、设备和配对码。状态文字由各自的运行时决定。
 use super::*;
+use chrono::{DateTime, Datelike as _, Local, Utc};
 use gpui::{AnyElement, Bounds, Pixels};
 use kwikpaste_core::db::models::Platform;
 
@@ -47,6 +48,19 @@ fn form_region(
     }
     region.size.height = (bottom - region.origin.y + padding).min(height);
     Some(region)
+}
+
+/// 状态里的时刻按本地时间显示：当天只写时分，同年加月日，跨年再加年份。
+pub(super) fn time_label(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let (time, now) = (time.with_timezone(&Local), now.with_timezone(&Local));
+    let format = if time.date_naive() == now.date_naive() {
+        "%H:%M"
+    } else if time.year() == now.year() {
+        "%m-%d %H:%M"
+    } else {
+        "%Y-%m-%d %H:%M"
+    };
+    time.format(format).to_string()
 }
 
 fn indicator(label: SharedString, color: Hsla) -> gpui::Div {
@@ -200,6 +214,16 @@ mod tests {
         reveal.set(true);
         let small = form_region(&reveal, &rows, px(180.), px(10.)).unwrap();
         assert_eq!(small.size.height, px(180.));
+    }
+
+    #[test]
+    fn time_label_adds_date_and_year_only_when_needed() {
+        use chrono::TimeZone as _;
+        let at = |y, m, d, h| Local.with_ymd_and_hms(y, m, d, h, 5, 0).unwrap().to_utc();
+        let now = at(2026, 1, 2, 15);
+        assert_eq!(time_label(at(2026, 1, 2, 9), now), "09:05");
+        assert_eq!(time_label(at(2026, 1, 1, 9), now), "01-01 09:05");
+        assert_eq!(time_label(at(2025, 12, 31, 9), now), "2025-12-31 09:05");
     }
 
     #[test]

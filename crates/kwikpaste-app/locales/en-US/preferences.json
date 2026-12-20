@@ -717,21 +717,23 @@
     "deviceNameDescription": "LAN and remote sync share this name. Leave it blank to use your computer’s name.",
     "devices": {
       "add": "Add Device",
+      "addDisconnected": "Connect to the server to add a device.",
+      "addOffline": "Turn off offline mode to add a device.",
+      "addPaused": "Turn on remote sync to add a device.",
       "alone": "No other devices yet. Click Add Device to get a pairing code.",
       "editName": "Rename this device",
+      "full": "The group is full ({{max}} devices). Remove one you no longer use.",
       "more": "Manage {{name}}",
       "remove": "Remove",
       "removeConfirmContent": "It stops sending and receiving synced items. Records already received are kept.",
       "removeConfirmTitle": "Remove {{name}} from the group?",
       "removed": "Device removed",
       "self": "This device",
-      "title": "Devices in the Group",
-      "titleCount": "Group Devices · {{count}}",
+      "title": "Group Devices",
+      "titleCount": "Group Devices · {{count}} / {{max}}",
       "unavailable": "Connect to the server to see which devices are online.",
       "unknown": "Status unknown"
     },
-    "enabledOfficial": "Sync through the KwikPaste server. Content is end-to-end encrypted.",
-    "enabledSelfHost": "Sync through your own server. Content is end-to-end encrypted.",
     "history": {
       "confirm": "Sync full history?",
       "enable": "Enable",
@@ -742,31 +744,29 @@
       "description": "Click Add Device on a device in the group. Enter its 8-digit code and keep that device online.",
       "invalid": "Enter all 8 digits of the pairing code.",
       "joined": "Joined the sync group",
-      "ok": "Join",
       "placeholder": "8-digit code",
       "title": "Pairing Code"
     },
     "official": {
       "imageNote": "Compressed images go only to online devices and are never stored.",
-      "short": "Text kept {{hours}} h · images relayed live only · end-to-end encrypted",
-      "summary": "Syncs new copies and settings. Devices can catch up on text for {{hours}} hours. Compressed images are relayed live and never stored. Content is end-to-end encrypted.",
       "textNote": "Text is kept for {{hours}} hours so offline devices can catch up."
     },
     "pairing": {
       "cancel": "Invalidate Code",
-      "code": "Pairing code {{code}}",
-      "hint": "Enter it on another device under Join a Sync Group. Valid until {{time}}.",
-      "instructions": "On the other computer, choose Join a Sync Group and enter this code.",
+      "expired": "The pairing code expired. Add the device again when you are ready.",
+      "instructions": "On the other device, open Preferences → Sync → Remote Sync, choose Join a Sync Group and enter this code.",
+      "joined": "{{name}} joined the sync group",
       "remaining": "Expires in {{time}}",
-      "validity": "Stay online. Leaving Remote Sync invalidates this code."
+      "validity": "Stay online. Leaving Remote Sync invalidates this code.",
+      "validitySelfHost": "The other device must choose Self-Hosted Server and enter the same server address and token. Stay online. Leaving Remote Sync invalidates this code."
     },
+    "revokedNotice": "Another device removed this one from the sync group, so remote sync has stopped. To sync again, rejoin under Preferences → Sync → Remote Sync.",
     "selfHost": {
       "check": "Test Connection",
       "checked": "Connected",
       "guide": "Deploy the Server",
       "guideOpen": "Setup Guide",
       "hint": "Run the service on your server or NAS. Its policy determines what you can sync.",
-      "summary": "Run the KwikPaste sync server with Docker on your own server or NAS. You choose image quality and size, and can sync your whole history. Content is end-to-end encrypted.",
       "token": "Server Token",
       "tokenDescription": "Printed in the server's startup log and saved as server-token in its data folder.",
       "tokenPlaceholder": "Created on the server's first start",
@@ -776,10 +776,11 @@
     },
     "server": {
       "encrypted": "End-to-end encrypted",
-      "leave": "Leave Group",
+      "leave": "Leave Sync Group",
       "leaveConfirmContent": "This device stops syncing but keeps records it has received. If it is the last device, the server deletes the group and all its data.",
       "leaveConfirmTitle": "Leave the sync group?",
       "left": "Left the sync group",
+      "leftLocally": "Left on this device, but the server could not be reached. Other devices still list this one, so remove it there.",
       "official": "Official Server",
       "same": "Choose the same server as the inviting device.",
       "selfHost": "Self-Hosted Server",
@@ -816,7 +817,9 @@
       "paused": "Paused · still in group",
       "rateLimited": "Too many requests. Retrying at {{time}}",
       "revoked": "This device is no longer in the group",
-      "serverToken": "The server token is incorrect"
+      "revokedHint": "This device was removed from the sync group. To keep syncing, join again with a pairing code from another device, or create a new group.",
+      "serverToken": "The server token is incorrect",
+      "serverTokenHint": "If the server token changed, leave the group, then create or join one again with the new token."
     },
     "views": {
       "hint": "LAN and remote sync can run together",

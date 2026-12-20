@@ -724,11 +724,8 @@ impl Preferences {
                         this.lan_state = Some(state);
                         cx.notify();
                     }
-                    if matches!(event, CoreEvent::RemoteSyncChanged)
-                        && let Some(core) = core_host::core(cx)
-                    {
-                        this.remote.state = Some(core.remote_sync_state());
-                        cx.notify();
+                    if matches!(event, CoreEvent::RemoteSyncChanged) {
+                        this.refresh_remote_state(window, cx);
                     }
                     if matches!(event, CoreEvent::WeTypeChanged) && this.tab == TabId::Extensions {
                         cx.notify();

@@ -10,7 +10,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use super::crypto::{pack, GroupKeys, Hlc, KEY_LEN};
 use super::entries::{self, Incoming, ItemEntry, MetaEntry};
 use super::settings::{self, SettingsEntry};
-use crate::db::models::{ClipboardItem, ClipboardKind, Platform};
+use crate::db::models::{ClipboardItem, ClipboardItemQuery, ClipboardKind, Platform};
 use crate::db::remote::{self as state, RemoteStateRow};
 use crate::root::Core;
 use crate::settings::{TextSizeLevel, Theme};
@@ -415,6 +415,46 @@ fn lan_catch_up_skips_records_received_remotely() {
         assert!(stored.is_none());
         Ok(())
     });
+}
+
+/// 记下的组内设备名给收到的记录显示「来自 xxx」；连不上服务器也能退出，并如实返回服务器没移除本机。
+#[test]
+fn origin_names_come_from_the_group_and_leaving_works_without_the_server() {
+    let fixture = Fixture::new();
+    let dir = fixture.paths.sync_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = json!({
+        "server": { "kind": "selfHost", "url": "http://127.0.0.1:9", "token": "t" },
+        "groupId": "group",
+        "deviceId": "me",
+        "deviceToken": "token",
+        "groupKey": keys().group_base64(),
+        "deviceNames": { "peer": "Office PC" },
+    });
+    std::fs::write(dir.join("remote.json"), file.to_string()).unwrap();
+    let core = fixture.start();
+
+    block_on(core.hop({
+        let core = core.clone();
+        async move {
+            receive(&core, &keys(), "text:named", 10)
+                .await
+                .map_err(crate::error::AppError::Other)
+        }
+    }))
+    .unwrap();
+    let list = block_on(core.list_items(ClipboardItemQuery::default()))
+        .unwrap()
+        .list;
+    assert_eq!(list[0].origin_device_name.as_deref(), Some("Office PC"));
+
+    assert!(!block_on(core.leave_remote_group()).unwrap());
+    assert_eq!(
+        core.remote_sync_state().status,
+        super::RemoteStatus::NotConfigured
+    );
+    assert!(!dir.join("remote.json").exists());
+    block_on(core.shutdown()).unwrap();
 }
 
 /// 0012 加在已有库上：旧记录原样保留，`sync_key` 为空，状态表可用。

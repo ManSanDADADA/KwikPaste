@@ -7,10 +7,12 @@ use async_channel::Receiver;
 use gpui::{App, AppContext as _, Entity, EventEmitter, Global};
 use kwikpaste_core::CoreEvent;
 use kwikpaste_core::settings::{Language, Theme};
+use kwikpaste_os::dialogs::{self, DialogButton};
 
 use super::panel::{Panel, PanelCommand};
 use super::{autostart, hotkey, material, mouse, screenshot, tray, trigger_pause};
 use crate::core_host;
+use crate::i18n::t;
 
 /// core 事件的发送者：订阅它即可收到 [`CoreEvent`]（设置变更、记录入库、清理……）。
 pub struct CoreEvents;
@@ -58,6 +60,18 @@ pub fn serve(cx: &mut App, events: Receiver<CoreEvent>) {
     .detach();
 }
 
+/// 本机被组里另一台设备移出：之后的复制不再同步，偏好窗口通常没开着，用原生对话框告知（同截图失败）。
+fn remote_sync_revoked(cx: &mut App) {
+    let title = t("preferences:remoteSync.views.remote").to_string();
+    let body = t("preferences:remoteSync.revokedNotice").to_string();
+    let buttons = vec![DialogButton::new(t("common:ui.ok"))];
+    cx.background_executor()
+        .spawn(async move {
+            dialogs::show(&title, &body, &buttons);
+        })
+        .detach();
+}
+
 /// 平台层跟随设置变更：快捷键重新注册，语言变了重建托盘菜单，托盘显隐，开机自启与管理员启动。
 pub fn follow(cx: &mut App) {
     let Some(hub) = core_events(cx) else {
@@ -77,6 +91,7 @@ pub fn follow(cx: &mut App) {
                 CoreEvent::ScreenshotCaptureFailed { permission } => {
                     screenshot::capture_failed(*permission, cx);
                 }
+                CoreEvent::RemoteSyncRevoked => remote_sync_revoked(cx),
                 _ => {}
             }
             return;

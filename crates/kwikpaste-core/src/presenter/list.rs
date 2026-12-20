@@ -32,6 +32,8 @@ pub(crate) struct ListContext<'a, Tz: TimeZone> {
     /// 已配对（含已移除）设备，同步收到的记录据此显示「来自 xxx」。
     pub devices: Option<&'a PeerStore>,
     pub wetype_devices: Option<&'a crate::wetype::DeviceNames>,
+    /// 远程同步组里的设备（含已移出的）。
+    pub remote_devices: Option<&'a crate::sync::remote::RemoteService>,
 }
 
 impl<'a, Tz: TimeZone> ListContext<'a, Tz> {
@@ -57,6 +59,7 @@ impl<'a, Tz: TimeZone> ListContext<'a, Tz> {
             rules: clipboard.compiled_rules().clone(),
             devices: None,
             wetype_devices: None,
+            remote_devices: None,
         }
     }
 
@@ -67,6 +70,11 @@ impl<'a, Tz: TimeZone> ListContext<'a, Tz> {
 
     pub fn with_devices(mut self, devices: &'a PeerStore) -> Self {
         self.devices = Some(devices);
+        self
+    }
+
+    pub fn with_remote_devices(mut self, devices: &'a crate::sync::remote::RemoteService) -> Self {
+        self.remote_devices = Some(devices);
         self
     }
 }
@@ -84,7 +92,7 @@ where
 
     attach_image_thumbnail_path(ctx.images, &mut view);
     attach_source_app_icon_path(ctx.app_icons, &mut view);
-    attach_origin_device_name(ctx.devices, ctx.wetype_devices, &mut view);
+    attach_origin_device_name(ctx, &mut view);
     attach_file_entries(ctx.pool, ctx.file_icons, &mut view, ctx.file_entry_limit).await?;
     attach_color_preview(&mut view);
     attach_display_created_at(&mut view, &ctx.now);
@@ -153,17 +161,19 @@ async fn masked_summary<Tz: TimeZone>(
     ))
 }
 
-/// 同步收到的记录：按来源设备 id 回填 LAN 或 WeType 设备名，已取消配对的设备也保留名称。
-fn attach_origin_device_name(
-    devices: Option<&PeerStore>,
-    wetype: Option<&crate::wetype::DeviceNames>,
+/// 同步收到的记录：按来源设备 id 回填局域网、远程同步组或 WeType 的设备名，已取消配对、
+/// 已移出的设备也保留名称。局域网和远程同步用同一个设备 id，两边都有时用局域网的。
+fn attach_origin_device_name<Tz: TimeZone>(
+    ctx: &ListContext<'_, Tz>,
     view: &mut ClipboardItemView,
 ) {
     view.origin_device_name = view.item.origin_device_id.as_deref().and_then(|id| {
         if let Some(uin) = id.strip_prefix("wetype:") {
-            wetype?.display_name(uin)
+            ctx.wetype_devices?.display_name(uin)
         } else {
-            devices?.display_name(id)
+            ctx.devices
+                .and_then(|devices| devices.display_name(id))
+                .or_else(|| ctx.remote_devices?.display_name(id))
         }
     });
 }

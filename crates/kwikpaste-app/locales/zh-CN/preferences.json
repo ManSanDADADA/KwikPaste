@@ -388,7 +388,7 @@
     "devices": {
       "empty": "还没有配对的设备",
       "emptyHint": "在另一台设备上开启局域网同步，再点上方的「添加设备」。",
-      "lastSeen": "{{time}} 在线",
+      "lastSeen": "最后在线 {{time}}",
       "manage": "管理 {{name}}",
       "offline": "离线",
       "online": "在线",
@@ -704,8 +704,12 @@
     "deviceNameDescription": "在其他设备上显示的名称，局域网同步和远程同步共用。",
     "devices": {
       "add": "添加设备",
+      "addDisconnected": "连上服务器后才能添加设备。",
+      "addOffline": "关闭离线模式后才能添加设备。",
+      "addPaused": "打开远程同步后才能添加设备。",
       "alone": "组里还没有其他设备，点「添加设备」获取配对码。",
       "editName": "修改本机名称",
+      "full": "已达 {{max}} 台上限，先移除不用的设备。",
       "more": "管理「{{name}}」",
       "remove": "移除",
       "removeConfirmContent": "它之后不再收发同步内容，已经收到的记录会保留。",
@@ -713,12 +717,10 @@
       "removed": "已移除",
       "self": "本机",
       "title": "同步组设备",
-      "titleCount": "同步组设备 · {{count}} 台",
+      "titleCount": "同步组设备 · {{count}} / {{max}} 台",
       "unavailable": "连接服务器后可查看其他设备的在线状态。",
       "unknown": "状态未知"
     },
-    "enabledOfficial": "通过 KwikPaste 官方服务器同步，内容端到端加密。",
-    "enabledSelfHost": "通过你自己部署的服务器同步，内容端到端加密。",
     "history": {
       "confirm": "同步全部历史？",
       "enable": "确认开启",
@@ -729,31 +731,29 @@
       "description": "在已加入的设备上点「添加设备」，输入它显示的 8 位配对码。请让对方保持在线。",
       "invalid": "请输入完整的 8 位数字配对码。",
       "joined": "已加入同步组",
-      "ok": "加入",
       "placeholder": "8 位配对码",
       "title": "配对码"
     },
     "official": {
       "imageNote": "图片压缩后只发给在线设备，服务器不留存。",
-      "short": "文本保留 {{hours}} 小时，图片只实时转发，内容端到端加密",
-      "summary": "只同步新复制的内容和设置。文本保留 {{hours}} 小时，设备上线后补收。图片压缩后实时转发，不留存。内容端到端加密。",
       "textNote": "文本保留 {{hours}} 小时，离线设备上线后可补收。"
     },
     "pairing": {
       "cancel": "作废配对码",
-      "code": "配对码 {{code}}",
-      "hint": "在另一台设备上选「加入同步组」并输入，{{time}} 前有效。",
-      "instructions": "在另一台电脑上选「加入同步组」，输入此码。",
+      "expired": "配对码已过期，需要时可以重新添加设备。",
+      "instructions": "在另一台设备上打开 偏好设置 → 同步 → 远程同步，选「加入同步组」，输入此码。",
+      "joined": "{{name}} 已加入同步组",
       "remaining": "{{time}} 后过期",
-      "validity": "请保持本机在线，离开远程同步页后配对码作废。"
+      "validity": "请保持本机在线，离开远程同步页后配对码作废。",
+      "validitySelfHost": "另一台设备要选「自部署服务器」，填写同样的服务器地址和令牌。请保持本机在线，离开远程同步页后配对码作废。"
     },
+    "revokedNotice": "本机已被组里的其他设备移出，远程同步已停止。要继续同步，请在 偏好设置 → 同步 → 远程同步 中重新加入。",
     "selfHost": {
       "check": "测试连接",
       "checked": "连接成功",
       "guide": "部署服务器",
       "guideOpen": "部署教程",
       "hint": "在自己的服务器或 NAS 上部署。同步范围由服务器策略决定。",
-      "summary": "用 Docker 在自己的服务器或 NAS 上运行 KwikPaste 同步服务：图片质量和大小自己定，还可以同步全部历史。内容端到端加密。",
       "token": "服务器令牌",
       "tokenDescription": "在服务器的启动日志里，也存在它数据目录的 server-token 文件中。",
       "tokenPlaceholder": "服务器第一次启动时生成",
@@ -767,6 +767,7 @@
       "leaveConfirmContent": "本机将停止同步，已收到的记录会保留。若这是最后一台设备，服务器上的同步组及其数据也会被删除。",
       "leaveConfirmTitle": "退出同步组？",
       "left": "已退出同步组",
+      "leftLocally": "已在本机退出，但没能通知服务器。其他设备上仍会显示这台设备，请在那边移除。",
       "official": "官方服务器",
       "same": "请选择与邀请设备相同的服务器。",
       "selfHost": "自部署服务器",
@@ -803,7 +804,9 @@
       "paused": "已暂停 · 仍在同步组内",
       "rateLimited": "请求太频繁，{{time}} 后重试",
       "revoked": "本机已不在同步组里",
-      "serverToken": "服务器令牌不正确"
+      "revokedHint": "本机已被移出同步组。要继续同步，请用组里其他设备的配对码重新加入，或新建一个同步组。",
+      "serverToken": "服务器令牌不正确",
+      "serverTokenHint": "如果服务器令牌换过，请退出同步组，再用新令牌重新建组或加入。"
     },
     "views": {
       "hint": "局域网和远程同步可同时开启",

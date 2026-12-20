@@ -224,11 +224,8 @@ impl Core {
 
     pub async fn cancel_remote_pairing(&self) -> Result<()> {
         let core = self.clone();
-        self.hop(async move {
-            core.ensure_online()?;
-            core.0.remote.cancel_code(&core.0).await
-        })
-        .await
+        self.hop(async move { core.0.remote.cancel_code(&core.0).await })
+            .await
     }
 
     /// 把一台设备移出同步组；移除本机就是退出。
@@ -241,8 +238,9 @@ impl Core {
         .await
     }
 
-    /// 退出同步组：清掉本机凭据与同步状态，已经收到的记录保留。
-    pub async fn leave_remote_group(&self) -> Result<()> {
+    /// 退出同步组：清掉本机凭据与同步状态，已经收到的记录保留。返回服务器是否已移除本机：
+    /// 连不上服务器时只在本机退出，其他设备上要再移除这台。
+    pub async fn leave_remote_group(&self) -> Result<bool> {
         let core = self.clone();
         self.hop(async move { core.0.remote.leave(&core.0).await })
             .await

@@ -4,6 +4,7 @@
 //! 断线按 5 秒到 1 分钟退避重连；上传另有一个任务串行执行，排队的帧合进下一个请求。
 //! 设备令牌失效、服务器令牌不对、协议不兼容时停下，等设置变化或下次启动再试。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -228,6 +229,40 @@ impl RemoteService {
     /// 加入（或建立）同步组的时间。
     fn joined_at(&self) -> Option<DateTime<Utc>> {
         self.lock().file.as_ref().map(|file| file.joined_at)
+    }
+
+    /// 记录来源设备的名字：组里其他设备，含已经移出的。
+    pub(crate) fn display_name(&self, device_id: &str) -> Option<String> {
+        self.lock()
+            .file
+            .as_ref()?
+            .device_names
+            .get(device_id)
+            .cloned()
+    }
+
+    /// 记下其他设备的名字，有变化才落盘；解不开设备信息时名字只是设备 id，不记。
+    fn remember_names(&self, devices: &[RemoteDeviceView]) {
+        let mut inner = self.lock();
+        let Some(file) = inner.file.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        for device in devices
+            .iter()
+            .filter(|device| !device.is_self && device.name != device.id)
+        {
+            if file.device_names.get(&device.id) != Some(&device.name) {
+                file.device_names
+                    .insert(device.id.clone(), device.name.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            if let Err(err) = state::save(&self.dir, file) {
+                log::warn!("remote sync state save failed: {err:#}");
+            }
+        }
     }
 
     /// 本机的元数据改动要不要记下来同步：加入了自部署服务器的同步组（官方服务器不收元数据）、
@@ -557,6 +592,7 @@ impl RemoteService {
             caught_up: false,
             device_name: Some(name),
             joined_at: Utc::now(),
+            device_names: BTreeMap::new(),
         };
         self.adopt(core, file).await
     }
@@ -602,6 +638,7 @@ impl RemoteService {
             caught_up: false,
             device_name: Some(name),
             joined_at: Utc::now(),
+            device_names: BTreeMap::new(),
         };
         self.adopt(core, file).await
     }
@@ -678,8 +715,12 @@ impl RemoteService {
     }
 
     /// 作废配对码。本机先不再应答配对请求，通知服务器失败只记日志：码最多 5 分钟后自己过期。
+    /// 离线模式下不联网，只停止应答。
     pub(super) async fn cancel_code(&self, core: &CoreInner) -> Result<()> {
         self.update_view(core, |view| view.pairing = None);
+        if core.offline() {
+            return Ok(());
+        }
         let (client, _) = self.member(core)?;
         if let Err(err) = client.cancel_pairing().await {
             log::warn!("remote sync pairing cancel failed: {err}");
@@ -690,7 +731,7 @@ impl RemoteService {
     pub(super) async fn remove_device(&self, core: &CoreInner, device_id: &str) -> Result<()> {
         let (client, self_id) = self.member(core)?;
         if device_id == self_id {
-            return self.leave(core).await;
+            return self.leave(core).await.map(|_| ());
         }
         client
             .remove_device(device_id)
@@ -702,27 +743,36 @@ impl RemoteService {
         Ok(())
     }
 
-    /// 退出同步组：先停运行时，再请服务器移除本机（失败只记日志，本机照样退出），最后清掉本机状态。
-    pub(super) async fn leave(&self, core: &CoreInner) -> Result<()> {
+    /// 退出同步组：先停运行时，再请服务器移除本机，最后清掉本机状态。服务器移除不了（断网、
+    /// 离线模式、服务器停了）本机也照样退出，否则服务器没了就永远退不出；返回服务器是否已不再登记本机，
+    /// 没有时其他设备上会一直留着这台离线设备，要在那边移除。
+    pub(super) async fn leave(&self, core: &CoreInner) -> Result<bool> {
         if let Some(runtime) = self.lifecycle.lock().await.take() {
             self.stop_runtime(runtime).await;
         }
         let file = self.lock().file.clone();
-        if let Some(file) = file.filter(|_| !core.offline()) {
-            let removed =
+        let removed = match file.filter(|_| !core.offline()) {
+            None => false,
+            Some(file) => {
                 match Client::new(&file.server, Some(file.device_token), &core.info.version) {
-                    Ok(client) => client
-                        .remove_device(&file.device_id)
-                        .await
-                        .map_err(|err| err.to_string()),
-                    Err(err) => Err(format!("{err:#}")),
-                };
-            if let Err(err) = removed {
-                log::warn!("remote sync leave request failed: {err}");
+                    Ok(client) => match client.remove_device(&file.device_id).await {
+                        Ok(()) => true,
+                        // 已经被移出或组已删除：服务器上本来就没有本机了。
+                        Err(ApiError::Server { code, .. }) if code == "unauthorized" => true,
+                        Err(err) => {
+                            log::warn!("remote sync leave request failed: {err}");
+                            false
+                        }
+                    },
+                    Err(err) => {
+                        log::warn!("remote sync leave request failed: {err:#}");
+                        false
+                    }
+                }
             }
-        }
+        };
         self.forget(core, false).await;
-        Ok(())
+        Ok(removed)
     }
 
     // ---- 运行时用 ----
@@ -945,6 +995,7 @@ async fn run_loop(core: Weak<CoreInner>, run: Arc<Run>, rx: mpsc::Receiver<Uploa
             End::Revoked => {
                 log::warn!("remote sync: this device was removed from the group");
                 core.remote.forget(&core, true).await;
+                core.events.emit(CoreEvent::RemoteSyncRevoked);
                 return;
             }
             End::ServerToken => {
@@ -1394,6 +1445,7 @@ async fn refresh_devices(core: &CoreInner, run: &Run) -> std::result::Result<(),
         })
         .collect();
     devices.sort_by(|a, b| b.is_self.cmp(&a.is_self).then_with(|| a.name.cmp(&b.name)));
+    core.remote.remember_names(&devices);
     core.remote.update_view(core, |view| {
         let joined = devices
             .iter()

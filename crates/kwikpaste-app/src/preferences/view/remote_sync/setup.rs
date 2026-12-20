@@ -164,7 +164,7 @@ impl Preferences {
             .when(revoked, |page| {
                 page.child(note_row(
                     true,
-                    key("status.revoked"),
+                    key("status.revokedHint"),
                     tokens.status.warning.text,
                     tokens,
                 ))
