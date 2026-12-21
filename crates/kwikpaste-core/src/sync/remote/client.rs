@@ -90,6 +90,14 @@ pub(super) struct ServerInfo {
     pub protocol: VersionRange,
     #[serde(default)]
     pub policy: PolicyWire,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct Capabilities {
+    pub snapshot: bool,
 }
 
 /// `/v1/info` 的 `policy`；缺字段按最保守的取值。
@@ -105,6 +113,7 @@ pub(super) struct PolicyWire {
     pub image_compress: Option<CompressWire>,
     pub max_entry_bytes: u64,
     pub max_devices: u32,
+    pub max_batch_frames: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +135,8 @@ pub(super) struct Credentials {
 pub(super) struct PairingReply {
     pub code: String,
     pub expires_at: DateTime<Utc>,
+    #[serde(default)]
+    pub invitation_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -288,12 +299,14 @@ impl Client {
         .await
     }
 
-    pub async fn cancel_pairing(&self) -> Result<(), ApiError> {
-        Self::empty(
-            self.request(Method::DELETE, "/v1/pairing")
-                .timeout(REQUEST_TIMEOUT),
-        )
-        .await
+    /// 新服务器按邀请 ID 撤销，不会误伤同组刚生成的另一个邀请。
+    pub async fn cancel_pairing(&self, invitation_id: Option<&str>) -> Result<(), ApiError> {
+        let mut path = "/v1/pairing".to_owned();
+        if let Some(id) = invitation_id {
+            let id = uuid::Uuid::parse_str(id).map_err(|err| ApiError::Invalid(err.to_string()))?;
+            path.push_str(&format!("?invitationId={id}"));
+        }
+        Self::empty(self.request(Method::DELETE, &path).timeout(REQUEST_TIMEOUT)).await
     }
 
     pub async fn join(
@@ -362,12 +375,17 @@ impl Client {
         .await
     }
 
-    pub async fn upload(&self, body: Vec<u8>) -> Result<Vec<UploadResult>, ApiError> {
+    pub async fn upload(
+        &self,
+        body: Vec<u8>,
+        frames: usize,
+    ) -> Result<Vec<UploadResult>, ApiError> {
         // 超时包含发送请求体：按最慢 64 KiB/s 放宽，自部署的大原图在慢上行上也能传完，不会超时后无限重传。
         let sending = Duration::from_secs((body.len() / UPLOAD_MIN_RATE) as u64);
         let reply: UploadReply = Self::json(
             self.request(Method::POST, "/v1/entries")
                 .header(reqwest::header::CONTENT_TYPE, FRAMES_CONTENT_TYPE)
+                .header("X-KwikPaste-Frame-Count", frames)
                 .timeout(REQUEST_TIMEOUT * 4 + sending)
                 .body(body),
         )
@@ -375,14 +393,22 @@ impl Client {
         Ok(reply.results)
     }
 
-    /// 打开事件流；正文由调用方逐块读（每块之间最多等 [`STREAM_READ_TIMEOUT`]）。
-    pub async fn events(&self, after: u64, all_items: bool) -> Result<reqwest::Response, ApiError> {
+    /// 限制打开事件流到收到响应头的时间；长连接正文另外逐块限时（见 [`STREAM_READ_TIMEOUT`]）。
+    pub async fn events(
+        &self,
+        after: u64,
+        all_items: bool,
+        snapshot: bool,
+    ) -> Result<reqwest::Response, ApiError> {
         let items = if all_items { "all" } else { "none" };
-        Self::send(self.request(
+        let option = if snapshot { "&snapshot=true" } else { "" };
+        let request = self.request(
             Method::GET,
-            &format!("/v1/events?after={after}&items={items}"),
-        ))
-        .await
+            &format!("/v1/events?after={after}&items={items}{option}"),
+        );
+        tokio::time::timeout(REQUEST_TIMEOUT, Self::send(request))
+            .await
+            .map_err(|_| ApiError::Network("event stream response timed out".to_owned()))?
     }
 }
 
@@ -477,7 +503,12 @@ impl FrameReader {
         let body = data[8 + header_len..end].to_vec();
         self.pos += end;
         if self.pos == self.buf.len() {
-            self.buf.clear();
+            // 自部署允许单帧原图过百 MiB，长期保持的事件流不应一直占着这块内存。
+            if self.buf.capacity() > MAX_REQUEST_BYTES {
+                self.buf = Vec::new();
+            } else {
+                self.buf.clear();
+            }
             self.pos = 0;
         } else if self.pos >= 1024 * 1024 {
             self.buf.drain(..self.pos);
@@ -495,6 +526,25 @@ fn read_len(data: &[u8], at: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_server_needs_no_capabilities_or_invitation_id() {
+        let old: ServerInfo =
+            serde_json::from_value(json!({"protocol":{"min":1,"max":1}})).unwrap();
+        assert!(!old.capabilities.snapshot);
+        assert!(old.policy.max_batch_frames.is_none());
+        let old_reply: PairingReply =
+            serde_json::from_value(json!({"code":"12345678","expiresAt":Utc::now()})).unwrap();
+        assert!(old_reply.invitation_id.is_none());
+        let new: ServerInfo = serde_json::from_value(json!({
+            "protocol":{"min":1,"max":1},
+            "capabilities":{"snapshot":true,"invitationId":true},
+            "policy":{"maxBatchFrames":42}
+        }))
+        .unwrap();
+        assert!(new.capabilities.snapshot);
+        assert_eq!(new.policy.max_batch_frames, Some(42));
+    }
 
     #[test]
     fn frames_survive_arbitrary_chunking() {

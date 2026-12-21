@@ -12,7 +12,7 @@ use crate::root::CoreInner;
 
 /// 先写来源应用再去重入库，然后通知清理与宿主、推给在线的同步设备（官方微信输入法写入的除外），
 /// 最后按设置播放复制提示音。
-/// 本机复制（监听、手动读取）走这里；局域网同步收到的记录走 [`store_and_emit`]，不放提示音。
+/// 本机复制（监听、手动读取）走这里；同步收到的记录走 [`store`]，不放提示音。
 ///
 /// 应用 upsert 失败不阻断条目入库——清掉 `source_app_id` 后继续，避免单次系统调用抽风丢内容。
 pub(crate) async fn persist_and_notify(
@@ -42,7 +42,7 @@ pub(crate) async fn persist_and_notify(
         }
     }
 
-    let result = store_and_emit(core, &item_to_write).await?;
+    let result = store(core, &item_to_write, true).await?;
     // 官方微信输入法写进剪贴板的是设备组里别的设备发来的内容，和同步收到的记录一样不分序号、不转发：
     // 两台电脑都开着它和同步时会经两条路互相转发，图片每压缩一次指纹都变，回声过滤挡不住。
     let relayed = item
@@ -51,15 +51,20 @@ pub(crate) async fn persist_and_notify(
         .is_some_and(|id| crate::wetype::is_official_client_exe(Path::new(id)));
     if !relayed {
         // 本机复制的记录才有同步序号：对端补齐时按它取「上次之后本机复制过的」。
-        let seq = match crate::db::sync::assign_sync_seq(&core.db.pool().await, &result.id).await {
-            Ok(seq) => seq,
-            Err(err) => {
-                log::warn!("assign sync sequence failed: {err}");
-                None
+        match crate::db::sync::assign_capture(&core.db.pool().await, &result.id).await {
+            Ok(Some(row)) => {
+                // 同内容命中旧行时保留旧行的敏感标记、来源指纹和归组，时间仍取本次采集。
+                item_to_write.id.clone_from(&result.id);
+                item_to_write.is_sensitive |= row.is_sensitive;
+                item_to_write.is_favorite = row.is_favorite;
+                item_to_write.group_id = row.group_id;
+                item_to_write.sync_key = row.sync_key;
+                crate::sync::on_local_capture(core, &item_to_write, Some(row.sync_seq));
+                crate::wetype::on_local_capture(core, &item_to_write, Some(row.sync_seq));
             }
-        };
-        crate::sync::on_local_capture(core, &item_to_write, seq);
-        crate::wetype::on_local_capture(core, &item_to_write, seq);
+            Ok(None) => {}
+            Err(err) => log::warn!("sync skipped because capture state is unavailable: {err}"),
+        }
     }
     let feedback = core.settings.snapshot().clipboard.feedback;
     if feedback.copy_sound {
@@ -71,8 +76,12 @@ pub(crate) async fn persist_and_notify(
     Ok(result)
 }
 
-/// 去重入库 + 通知清理 + 发 [`CoreEvent::ClipboardUpserted`]。
-pub(crate) async fn store_and_emit(core: &CoreInner, item: &ClipboardItem) -> Result<UpsertResult> {
+/// 去重入库并通知清理。远程补齐由事件流合并列表刷新，其他路径立即通知。
+pub(crate) async fn store(
+    core: &CoreInner,
+    item: &ClipboardItem,
+    notify: bool,
+) -> Result<UpsertResult> {
     // 去重是「先查再插」：一次复制触发的多个剪贴板事件、同步收到的记录和本机复制撞上时，
     // 并发的两次入库可能都查不到而插出两行同样的内容，所以这一段串行执行。
     // 连接池在拿到锁之后再取：切换存储位置、覆盖导入换库期间持有这把锁，等它们换完拿到的是新库。
@@ -94,6 +103,9 @@ pub(crate) async fn store_and_emit(core: &CoreInner, item: &ClipboardItem) -> Re
         core.translate.on_inserted(item, &result.id).await;
     }
 
+    if !notify {
+        return Ok(result);
+    }
     core.events.emit(CoreEvent::ClipboardUpserted {
         id: result.id.clone(),
         kind: item.kind,

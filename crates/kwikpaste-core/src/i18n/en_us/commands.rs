@@ -72,6 +72,7 @@ pub fn label(key: Key) -> &'static str {
         Key::RemoteInvalidUrl => "The server address starts with http:// or https://, like http://192.168.1.8:8686",
         Key::RemoteUnreachable => "Can't reach the sync server. Check the network and the server address",
         Key::RemoteServerError => "The sync server ran into an error. Try again later",
+        Key::RemoteLocalStorageError => "Can't access local sync data. Check disk space and file locks, then try again",
         Key::RemoteServerToken => "The server token is incorrect",
         Key::RemoteRevoked => "This device is no longer in the sync group",
         Key::RemoteCodeInvalid => "The pairing code is invalid or has expired",

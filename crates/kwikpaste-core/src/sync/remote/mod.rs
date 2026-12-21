@@ -224,7 +224,14 @@ impl Core {
 
     pub async fn cancel_remote_pairing(&self) -> Result<()> {
         let core = self.clone();
-        self.hop(async move { core.0.remote.cancel_code(&core.0).await })
+        self.hop(async move { core.0.remote.cancel_code(&core.0, None).await })
+            .await
+    }
+
+    /// 只撤销发起操作时的邀请，避免旧窗口延迟关闭撤销后一次申请。
+    pub async fn cancel_remote_invitation(&self, invitation: RemotePairingCode) -> Result<()> {
+        let core = self.clone();
+        self.hop(async move { core.0.remote.cancel_code(&core.0, Some(invitation)).await })
             .await
     }
 
@@ -264,6 +271,32 @@ pub(crate) fn capture(core: &CoreInner, item: &ClipboardItem, skip: Vec<String>)
     core.remote.capture(item, skip);
 }
 
+/// 主动收藏或归组后的补发，按历史记录接收，不写对方剪贴板。
+pub(super) fn share_selected(core: &CoreInner, item: &ClipboardItem, skip: Vec<String>) {
+    core.remote.share_selected(item, skip);
+}
+
+/// 之前已上传过的记录也可能换组。离线时保留待发标记，全历史补齐会用最新的分组重建条目。
+pub(super) async fn selection_changed(core: &CoreInner, pool: &SqlitePool, item: &ClipboardItem) {
+    let Some((device_id, keys)) = core.remote.meta_keys(core) else {
+        return;
+    };
+    let item_key = crate::db::remote::key_of(item);
+    let hlc = core.remote.tick(&device_id);
+    if let Err(err) = entries::note_item(
+        pool,
+        &keys,
+        &item_key,
+        &hlc,
+        crate::db::remote::PENDING,
+        true,
+    )
+    .await
+    {
+        log::warn!("remote sync selection could not be queued: {err}");
+    }
+}
+
 /// 本机的收藏 / 置顶 / 备注 / 删除要不要同步：加入了同步组、开着「同步全部历史」。
 pub(crate) fn tracks_meta(core: &CoreInner) -> bool {
     core.remote.tracks_meta(core)
@@ -284,7 +317,8 @@ pub(crate) async fn meta_changed(
         MetaChange::Pinned(pinned) => (entries::PINNED, Value::Bool(pinned)),
         MetaChange::Note(note) => (entries::NOTE, note.map_or(Value::Null, Value::String)),
     };
-    let item_key = match crate::db::remote::item_key(pool, id).await {
+    let remote = core.settings.snapshot().sync.remote;
+    let item_key = match crate::db::remote::shareable_key(pool, id, &remote).await {
         Ok(key) => key,
         Err(err) => {
             log::warn!("remote sync metadata skipped: {err}");

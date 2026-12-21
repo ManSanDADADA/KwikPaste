@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, Context, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
 };
-use kwikpaste_core::settings::{RemoteImageQuality, Settings, SettingsDelta};
+use kwikpaste_core::settings::{RemoteImageQuality, RemoteSync, Settings, SettingsDelta};
 use kwikpaste_core::sync::{
     RemoteDeviceView, RemoteImages, RemotePairingCode, RemotePolicy, RemoteServer,
     RemoteServerView, RemoteStatus, RemoteSyncState,
@@ -57,6 +57,36 @@ enum Operation {
     Manage,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InviteAction {
+    Add,
+    PairAgain(u32),
+    Disabled(&'static str),
+}
+
+/// 满员时仍可更新组内设备的凭据，最终以服务器在加入时校验的设备 ID 为准。
+fn invite_action(
+    settings: &Settings,
+    status: &RemoteStatus,
+    device_count: usize,
+    limit: Option<u32>,
+) -> InviteAction {
+    if settings.general.offline_mode {
+        return InviteAction::Disabled("devices.addOffline");
+    }
+    if !settings.sync.remote.enabled {
+        return InviteAction::Disabled("devices.addPaused");
+    }
+    if *status != RemoteStatus::Connected {
+        return InviteAction::Disabled("devices.addDisconnected");
+    }
+    match limit {
+        Some(0 | 1) => InviteAction::Disabled("devices.single"),
+        Some(max) if device_count >= max as usize => InviteAction::PairAgain(max),
+        _ => InviteAction::Add,
+    }
+}
+
 /// 设备区同一时间只展开一处：本机改名，或某台设备的操作。
 #[derive(Clone, PartialEq, Eq)]
 enum DevicePanel {
@@ -93,6 +123,67 @@ impl Scope {
             history: self_host && policy.is_none_or(|p| p.history),
         }
     }
+
+    /// 建组前即使收起设置，也要看得出本机会发哪些内容。筛选本身不是一种内容。
+    fn summary(self, remote: &RemoteSync) -> SharedString {
+        let image = remote.image && self.images;
+        let items = remote.text || image;
+        let mut names = Vec::new();
+        for (enabled, key_name) in [
+            (remote.text, "setup.text"),
+            (image, "setup.image"),
+            (items && remote.only_favorites_or_grouped, "setup.filtered"),
+            (
+                items && remote.full_history && self.history,
+                "setup.history",
+            ),
+            (remote.settings && self.settings, "setup.settings"),
+        ] {
+            if enabled {
+                names.push(key(key_name).to_string());
+            }
+        }
+        if names.is_empty() {
+            return key("setup.none");
+        }
+        names.join(" · ").into()
+    }
+
+    /// 没有任何可发送的记录类型时，不提示用户即将上传历史。
+    fn upload_note(self, remote: &RemoteSync) -> SharedString {
+        if !self.history || !remote.full_history || !(remote.text || self.images && remote.image) {
+            return key("setup.noUpload");
+        }
+        history_impact(false, remote.only_favorites_or_grouped)
+    }
+
+    /// 开启历史或扩大已连接同步组的历史范围会补传已有记录。
+    fn confirms_history(
+        self,
+        remote: &RemoteSync,
+        configured: bool,
+        path: &str,
+        checked: bool,
+    ) -> bool {
+        self.history
+            && match path {
+                "sync.remote.fullHistory" => checked,
+                "sync.remote.onlyFavoritesOrGrouped" => {
+                    configured && remote.full_history && !checked
+                }
+                _ => false,
+            }
+    }
+}
+
+/// 开启历史、扩大范围前按用户确认后的范围说明影响。
+fn history_impact(meta: bool, filtered: bool) -> SharedString {
+    key(match (meta, filtered) {
+        (true, true) => "history.filteredImpact",
+        (true, false) => "history.impact",
+        (false, true) => "setup.uploadFiltered",
+        (false, false) => "setup.upload",
+    })
 }
 
 /// 被移出后 core 保留服务器名供用户辨认，但凭据已经移除，只能重新建组或加入。
@@ -134,6 +225,7 @@ impl RemoteControls {
         let mut result = vec![
             "sync.remote.server",
             "sync.remote.text",
+            "sync.remote.onlyFavoritesOrGrouped",
             "sync.remote.writeClipboard",
         ];
         let scope = if let Some(server) = current_server(state) {
@@ -173,6 +265,7 @@ impl RemoteControls {
             }
             "sync.remote.deviceName" => self.panel = Some(DevicePanel::Name),
             "sync.remote.text"
+            | "sync.remote.onlyFavoritesOrGrouped"
             | "sync.remote.writeClipboard"
             | "sync.remote.image"
             | "sync.remote.imageQuality"
@@ -308,33 +401,16 @@ impl RemoteControls {
 }
 
 impl Preferences {
-    /// core 的远程同步状态变了。本机显示着的配对码被新设备用掉或到期时提示一句，不让它悄悄消失；
-    /// 刚被移出时把原来的服务器填回表单。
+    /// 过期的本机邀请就地提示。刚被移出时把原来的服务器填回表单。
     pub(super) fn refresh_remote_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(core) = core_host::core(cx) else {
             return;
         };
         let next = core.remote_sync_state();
-        let notice = self
+        let expired = self
             .remote
             .own_pairing()
-            .filter(|_| next.pairing.is_none())
-            .and_then(|pairing| {
-                let known = &self.remote.state.as_ref()?.devices;
-                if let Some(device) = next
-                    .devices
-                    .iter()
-                    .find(|device| !known.iter().any(|known| known.id == device.id))
-                {
-                    Some(Toast::success(i18n::t_args(
-                        "preferences:remoteSync.pairing.joined",
-                        &[("name", &device.name)],
-                    )))
-                } else {
-                    (pairing.expires_at <= Utc::now())
-                        .then(|| Toast::warning(key("pairing.expired")))
-                }
-            });
+            .is_some_and(|pairing| next.pairing.is_none() && pairing.expires_at <= Utc::now());
         let revoked = next.status == RemoteStatus::Revoked
             && self
                 .remote
@@ -345,10 +421,43 @@ impl Preferences {
         if revoked {
             self.remote.prefill_revoked(window, cx);
         }
-        if let Some(notice) = notice {
-            toast::show(notice, window, cx);
+        if expired {
+            toast::show(Toast::warning(key("pairing.expired")), window, cx);
         }
         cx.notify();
+    }
+
+    /// 重新配对不会新增设备，用 core 的邀请结果区分成功和被另一台设备换码。
+    pub(super) fn remote_pairing_ended(
+        &mut self,
+        device_id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.discard_invite || !self.remote_page_open() {
+            return;
+        }
+        let notice = match device_id {
+            Some(id) => {
+                let name = core_host::core(cx)
+                    .and_then(|core| {
+                        core.remote_sync_state()
+                            .devices
+                            .into_iter()
+                            .find(|d| d.id == id)
+                    })
+                    .map(|device| device.name);
+                let message = name.map_or_else(
+                    || key("pairing.paired"),
+                    |name| {
+                        i18n::t_args("preferences:remoteSync.pairing.joined", &[("name", &name)])
+                    },
+                );
+                Toast::success(message)
+            }
+            None => Toast::warning(key("pairing.replaced")),
+        };
+        toast::show(notice, window, cx);
     }
 
     /// 远程同步页正显示着、开着同步：申请配对码返回时码才留下。
@@ -456,7 +565,6 @@ impl Preferences {
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
         let offline = self.settings.general.offline_mode;
-        let connected = state.status == RemoteStatus::Connected && !offline;
         let busy = self.remote.busy.is_some();
         let (title, icon) = match server {
             RemoteServerView::Official => (key("server.official"), IconName::Globe),
@@ -505,42 +613,43 @@ impl Preferences {
             );
         }
         let pairing = self.remote.visible_pairing();
-        let blocked = if offline {
-            Some(key("devices.addOffline"))
-        } else if !self.settings.sync.remote.enabled {
-            Some(key("devices.addPaused"))
-        } else if !connected {
-            Some(key("devices.addDisconnected"))
-        } else {
-            state
-                .policy
-                .as_ref()
-                .filter(|policy| state.devices.len() >= policy.max_devices as usize)
-                .map(|policy| {
-                    i18n::t_args(
-                        "preferences:remoteSync.devices.full",
-                        &[("max", &policy.max_devices.to_string())],
-                    )
-                })
+        let action = invite_action(
+            &self.settings,
+            &state.status,
+            state.devices.len(),
+            state.policy.as_ref().map(|policy| policy.max_devices),
+        );
+        let (label, icon) = match action {
+            InviteAction::PairAgain(_) => (key("devices.pairAgain"), IconName::Link),
+            _ => (key("devices.add"), IconName::Plus),
+        };
+        let info = match action {
+            InviteAction::Add => info_line(IconName::KeyRound, key("server.encrypted"), tokens),
+            InviteAction::Disabled(reason) => info_line(IconName::Info, key(reason), tokens),
+            InviteAction::PairAgain(max) => info_line(
+                IconName::Info,
+                i18n::t_args(
+                    "preferences:remoteSync.devices.full",
+                    &[("max", &max.to_string())],
+                ),
+                tokens,
+            ),
         };
         let bar = sync_ui::actions()
             .pb(space(3.))
             .when(pairing.is_none(), |bar| {
                 bar.child(
-                    Button::new("remote-add-device", key("devices.add"))
+                    Button::new("remote-add-device", label)
                         .primary()
-                        .with_icon(IconName::Plus)
+                        .with_icon(icon)
                         .loading(self.remote.busy == Some(Operation::Invite))
-                        .disabled(busy || blocked.is_some())
+                        .disabled(busy || matches!(action, InviteAction::Disabled(_)))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.request_remote_code(window, cx)),
                         ),
                 )
             })
-            .child(match blocked.filter(|_| pairing.is_none()) {
-                Some(reason) => info_line(IconName::Info, reason, tokens),
-                None => info_line(IconName::KeyRound, key("server.encrypted"), tokens),
-            });
+            .child(info);
         rows.push(bar.into_any_element());
         if state.status == RemoteStatus::ServerTokenInvalid {
             rows.push(note_row(
@@ -735,7 +844,10 @@ impl Preferences {
                 );
             }
         }
-        if peers == 0 && self.remote.visible_pairing().is_none() {
+        if peers == 0
+            && self.remote.visible_pairing().is_none()
+            && state.policy.as_ref().is_none_or(|p| p.max_devices > 1)
+        {
             let message = if connected && !state.devices.is_empty() {
                 key("devices.alone")
             } else {
@@ -776,23 +888,7 @@ impl Preferences {
         let remote = &self.settings.sync.remote;
         let title = i18n::t("preferences:schema.sections.lanContent.title");
         let action = state.is_none().then(|| {
-            let mut names = Vec::new();
-            for (enabled, key_name) in [
-                (remote.text, "setup.text"),
-                (remote.image && scope.images, "setup.image"),
-                (remote.settings && scope.settings, "setup.settings"),
-                (remote.full_history && scope.history, "setup.history"),
-            ] {
-                if enabled {
-                    names.push(key(key_name).to_string());
-                }
-            }
-            let summary = if names.is_empty() {
-                key("setup.none")
-            } else {
-                names.join(" · ").into()
-            };
-            Button::new("remote-scope", summary)
+            Button::new("remote-scope", scope.summary(remote))
                 .ghost()
                 .small()
                 .with_icon(if self.remote.scope_open {
@@ -827,7 +923,12 @@ impl Preferences {
             SharedString::default()
         };
         let toggle = |path: &'static str, name: &str, checked, description: SharedString| {
-            let label = schema_title(name);
+            let label = if name == "fullHistory" && remote.only_favorites_or_grouped {
+                key("history.filteredTitle")
+            } else {
+                schema_title(name)
+            };
+            let configured = state.is_some();
             let owner = cx.entity().downgrade();
             let switch = Switch::new(path)
                 .accessibility_label(label.clone())
@@ -835,8 +936,13 @@ impl Preferences {
                 .disabled(self.remote.busy.is_some())
                 .on_change(move |checked, window, cx| {
                     let _ = owner.update(cx, |this, cx| {
-                        if path == "sync.remote.fullHistory" && checked {
-                            this.confirm_full_history(scope.meta, window, cx);
+                        if scope.confirms_history(
+                            &this.settings.sync.remote,
+                            configured,
+                            path,
+                            checked,
+                        ) {
+                            this.confirm_history_change(path, checked, scope.meta, window, cx);
                         } else {
                             this.update(path, json!(checked), cx);
                         }
@@ -920,6 +1026,12 @@ impl Preferences {
                 cx,
             ));
         }
+        rows.push(toggle(
+            "sync.remote.onlyFavoritesOrGrouped",
+            "onlyFavoritesOrGrouped",
+            remote.only_favorites_or_grouped,
+            i18n::t("preferences:schema.settings.sync.remote.onlyFavoritesOrGrouped.description"),
+        ));
         if scope.settings {
             rows.push(toggle(
                 "sync.remote.settings",
@@ -934,7 +1046,9 @@ impl Preferences {
                     "preferences:remoteSync.historyUploading",
                     &[("done", &done.to_string()), ("total", &total.to_string())],
                 ),
-                None if !scope.meta => key("setup.upload"),
+                None if !scope.meta || remote.only_favorites_or_grouped => {
+                    history_impact(scope.meta, remote.only_favorites_or_grouped)
+                }
                 None => i18n::t("preferences:schema.settings.sync.remote.fullHistory.description"),
             };
             rows.push(toggle(
@@ -953,24 +1067,37 @@ impl Preferences {
         section_block(Some(title), action, rows, tokens)
     }
 
-    /// 同步历史包含删除操作，不和普通开关一样直接生效。
-    fn confirm_full_history(&self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// 开启历史同步或取消已有历史的筛选会触发补传，确认后才提交对应开关。
+    fn confirm_history_change(
+        &self,
+        path: &'static str,
+        checked: bool,
+        meta: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filtered = checked && self.settings.sync.remote.only_favorites_or_grouped;
+        let title = if !checked {
+            key("history.expandConfirm")
+        } else if filtered {
+            key("history.filteredConfirm")
+        } else {
+            key("history.confirm")
+        };
         let answer = kwikpaste_ui::confirm(
-            ConfirmSpec::new(key("history.confirm"))
-                .content(if meta {
-                    key("history.impact")
+            ConfirmSpec::new(title)
+                .content(history_impact(meta, filtered))
+                .ok_text(key(if checked {
+                    "history.enable"
                 } else {
-                    key("setup.upload")
-                })
-                .ok_text(key("history.enable")),
+                    "history.expand"
+                })),
             window,
             cx,
         );
         cx.spawn(async move |this, cx| {
             if answer.await.unwrap_or(false) {
-                let _ = this.update(cx, |this, cx| {
-                    this.update("sync.remote.fullHistory", json!(true), cx)
-                });
+                let _ = this.update(cx, |this, cx| this.update(path, json!(checked), cx));
             }
         })
         .detach();
@@ -980,21 +1107,17 @@ impl Preferences {
     pub(super) fn abandon_remote_code(&mut self, cx: &mut Context<Self>) {
         self.remote.discard_invite = true;
         self.remote.panel = None;
-        if self.remote.busy == Some(Operation::Invite)
-            || self
-                .remote
-                .state
-                .as_mut()
-                .and_then(|s| s.pairing.take())
-                .is_none()
-        {
+        if self.remote.busy == Some(Operation::Invite) {
             return;
         }
+        let Some(invitation) = self.remote.state.as_mut().and_then(|s| s.pairing.take()) else {
+            return;
+        };
         let Some(core) = core_host::core(cx).cloned() else {
             return;
         };
         cx.spawn(async move |_, _| {
-            if let Err(error) = core.cancel_remote_pairing().await {
+            if let Err(error) = core.cancel_remote_invitation(invitation).await {
                 log::warn!("cancel remote pairing code failed: {error:#}");
             }
         })
@@ -1030,8 +1153,8 @@ impl Preferences {
                 })
                 .unwrap_or(true);
             let expiry = match result {
-                Ok(_) if cancel => {
-                    if let Err(error) = core.cancel_remote_pairing().await {
+                Ok(invitation) if cancel => {
+                    if let Err(error) = core.cancel_remote_invitation(invitation).await {
                         log::warn!("cancel remote pairing code failed: {error:#}");
                     }
                     return;
@@ -1073,8 +1196,11 @@ impl Preferences {
     }
 
     fn cancel_remote_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(invitation) = self.remote.own_pairing().cloned() else {
+            return;
+        };
         self.run_remote(window, cx, async move |core| {
-            core.cancel_remote_pairing().await?;
+            core.cancel_remote_invitation(invitation).await?;
             Ok(None)
         });
     }
@@ -1279,6 +1405,68 @@ fn schema_title(name: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_group_accepts_existing_devices_only_while_connected() {
+        let mut settings = Settings::default();
+        settings.sync.remote.enabled = true;
+        let connected = RemoteStatus::Connected;
+        assert_eq!(
+            invite_action(&settings, &connected, 1, Some(2)),
+            InviteAction::Add
+        );
+        assert_eq!(
+            invite_action(&settings, &connected, 2, Some(2)),
+            InviteAction::PairAgain(2)
+        );
+        assert!(matches!(
+            invite_action(&settings, &RemoteStatus::Connecting, 2, Some(2)),
+            InviteAction::Disabled(_)
+        ));
+        settings.sync.remote.enabled = false;
+        assert_eq!(
+            invite_action(&settings, &connected, 2, Some(2)),
+            InviteAction::Disabled("devices.addPaused")
+        );
+        settings.general.offline_mode = true;
+        assert_eq!(
+            invite_action(&settings, &connected, 2, Some(2)),
+            InviteAction::Disabled("devices.addOffline")
+        );
+    }
+
+    #[test]
+    fn setup_summary_and_confirmations_respect_outgoing_history_filter() {
+        let hosted = Scope::new(true, None);
+        let official = Scope::new(false, None);
+        let filter = "sync.remote.onlyFavoritesOrGrouped";
+        let mut remote = RemoteSync {
+            full_history: true,
+            only_favorites_or_grouped: true,
+            ..Default::default()
+        };
+        assert!(
+            hosted
+                .summary(&remote)
+                .contains(key("setup.filtered").as_ref())
+        );
+        assert_eq!(hosted.upload_note(&remote), key("setup.uploadFiltered"));
+        assert_eq!(official.upload_note(&remote), key("setup.noUpload"));
+        assert!(!official.confirms_history(&remote, true, filter, false));
+        assert!(hosted.confirms_history(&remote, true, filter, false));
+        assert!(!hosted.confirms_history(&remote, false, filter, false));
+        assert!(!hosted.confirms_history(&remote, true, filter, true));
+
+        remote.text = false;
+        remote.image = false;
+        assert_eq!(hosted.summary(&remote), key("setup.settings"));
+        assert_eq!(hosted.upload_note(&remote), key("setup.noUpload"));
+        remote.settings = false;
+        assert_eq!(hosted.summary(&remote), key("setup.none"));
+        remote.full_history = false;
+        assert!(!hosted.confirms_history(&remote, true, filter, false));
+        assert!(hosted.confirms_history(&remote, false, "sync.remote.fullHistory", true));
+    }
 
     #[test]
     fn countdown_rounds_up_and_never_goes_negative() {

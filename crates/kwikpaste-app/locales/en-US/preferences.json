@@ -722,13 +722,15 @@
       "addPaused": "Turn on remote sync to add a device.",
       "alone": "No other devices yet. Click Add Device to get a pairing code.",
       "editName": "Rename this device",
-      "full": "The group is full ({{max}} devices). Remove one you no longer use.",
+      "full": "All {{max}} slots are taken. Pair a listed device again or remove one to add a new device.",
       "more": "Manage {{name}}",
+      "pairAgain": "Pair Again",
       "remove": "Remove",
       "removeConfirmContent": "It stops sending and receiving synced items. Records already received are kept.",
       "removeConfirmTitle": "Remove {{name}} from the group?",
       "removed": "Device removed",
       "self": "This device",
+      "single": "The server allows only one device. Raise the device limit to add another.",
       "title": "Group Devices",
       "titleCount": "Group Devices · {{count}} / {{max}}",
       "unavailable": "Connect to the server to see which devices are online.",
@@ -737,11 +739,16 @@
     "history": {
       "confirm": "Sync full history?",
       "enable": "Enable",
-      "impact": "Your existing history will be uploaded first. Favorites, pins, notes and deletions will also sync to other devices in the group."
+      "expand": "Expand Scope",
+      "expandConfirm": "Include other items in history sync?",
+      "filteredConfirm": "Sync favorites and grouped items from history?",
+      "filteredImpact": "This device will upload only favorites and grouped items from its history. Pins, notes and deletions for those items will also sync.",
+      "filteredTitle": "Sync History Within This Scope",
+      "impact": "This device will upload all history of the selected types, including items that are neither favorites nor in a group. Favorites, pins, notes and deletions will also sync."
     },
-    "historyUploading": "Uploading full history: {{done}} / {{total}}",
+    "historyUploading": "Uploading history {{done}} / {{total}}",
     "join": {
-      "description": "Click Add Device on a device in the group. Enter its 8-digit code and keep that device online.",
+      "description": "Click Add Device or Pair Again on a device in the group. Enter its 8-digit code and keep that device online.",
       "invalid": "Enter all 8 digits of the pairing code.",
       "joined": "Joined the sync group",
       "placeholder": "8-digit code",
@@ -756,7 +763,9 @@
       "expired": "The pairing code expired. Add the device again when you are ready.",
       "instructions": "On the other device, open Preferences → Sync → Remote Sync, choose Join a Sync Group and enter this code.",
       "joined": "{{name}} joined the sync group",
+      "paired": "Device paired",
       "remaining": "Expires in {{time}}",
+      "replaced": "Another device generated a new code. This code is no longer valid.",
       "validity": "Stay online. Leaving Remote Sync invalidates this code.",
       "validitySelfHost": "The other device must choose Self-Hosted Server and enter the same server address and token. Stay online. Leaving Remote Sync invalidates this code."
     },
@@ -792,7 +801,8 @@
       "createDescription": "Start here on your first computer, then invite other devices.",
       "created": "Sync group created",
       "createTitle": "Create a Sync Group",
-      "history": "Full history",
+      "filtered": "Favorites or groups only",
+      "history": "History",
       "image": "Images",
       "join": "Join and Enable Sync",
       "joinDescription": "Already syncing on another device? Use its 8-digit code.",
@@ -804,7 +814,8 @@
       "settingsOff": "This device’s preferences stay local.",
       "settingsOn": "Devices in the group will share preferences.",
       "text": "Text",
-      "upload": "Existing history will be uploaded."
+      "upload": "Existing history of the selected types will be uploaded.",
+      "uploadFiltered": "Only favorites and grouped items from history will be uploaded."
     },
     "starting": "Starting remote sync",
     "status": {
@@ -1697,6 +1708,10 @@
             "description": "Larger images are neither sent nor received.",
             "title": "Image Size Limit"
           },
+          "onlyFavoritesOrGrouped": {
+            "description": "Only limits what this device sends over LAN. Other devices keep favorites and place grouped items in a matching group, creating it if needed.",
+            "title": "Sync Only Favorites or Grouped Items"
+          },
           "text": {
             "title": "Sync Text"
           },
@@ -1727,6 +1742,10 @@
           },
           "maxImageMb": {
             "title": "Image Size Limit"
+          },
+          "onlyFavoritesOrGrouped": {
+            "description": "Only limits what this device sends via remote sync. Other devices keep favorites and place grouped items in a matching group, creating it if needed.",
+            "title": "Sync Only Favorites or Grouped Items"
           },
           "settings": {
             "description": "Devices in the group share one set of preferences. Shortcuts sync only between devices on the same OS.",

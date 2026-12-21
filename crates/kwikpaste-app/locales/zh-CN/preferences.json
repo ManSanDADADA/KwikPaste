@@ -709,13 +709,15 @@
       "addPaused": "打开远程同步后才能添加设备。",
       "alone": "组里还没有其他设备，点「添加设备」获取配对码。",
       "editName": "修改本机名称",
-      "full": "已达 {{max}} 台上限，先移除不用的设备。",
+      "full": "已达 {{max}} 台上限。组内设备仍可重新配对，添加新设备前请先腾出名额。",
       "more": "管理「{{name}}」",
+      "pairAgain": "重新配对",
       "remove": "移除",
       "removeConfirmContent": "它之后不再收发同步内容，已经收到的记录会保留。",
       "removeConfirmTitle": "把 {{name}} 移出同步组？",
       "removed": "已移除",
       "self": "本机",
+      "single": "服务器只允许一台设备入组，请先调高设备上限。",
       "title": "同步组设备",
       "titleCount": "同步组设备 · {{count}} / {{max}} 台",
       "unavailable": "连接服务器后可查看其他设备的在线状态。",
@@ -724,11 +726,16 @@
     "history": {
       "confirm": "同步全部历史？",
       "enable": "确认开启",
-      "impact": "将先上传本机已有历史。收藏、置顶、备注和删除操作也会同步到组内其他设备。"
+      "expand": "扩大范围",
+      "expandConfirm": "取消收藏和分组限制，补传其他历史记录？",
+      "filteredConfirm": "同步已收藏或已分组的历史记录？",
+      "filteredImpact": "本机只上传已收藏或已分组的历史记录。这些记录的置顶、备注和删除操作也会同步。",
+      "filteredTitle": "同步范围内的历史",
+      "impact": "本机会上传所选类型的已有历史，包括未收藏且未分组的记录。收藏、置顶、备注和删除操作也会同步。"
     },
-    "historyUploading": "正在上传全部历史：{{done}} / {{total}}",
+    "historyUploading": "正在上传历史记录 {{done}} / {{total}}",
     "join": {
-      "description": "在已加入的设备上点「添加设备」，输入它显示的 8 位配对码。请让对方保持在线。",
+      "description": "在组内设备上点「添加设备」或「重新配对」，输入它显示的 8 位配对码。请让对方保持在线。",
       "invalid": "请输入完整的 8 位数字配对码。",
       "joined": "已加入同步组",
       "placeholder": "8 位配对码",
@@ -743,7 +750,9 @@
       "expired": "配对码已过期，需要时可以重新添加设备。",
       "instructions": "在另一台设备上打开 偏好设置 → 同步 → 远程同步，选「加入同步组」，输入此码。",
       "joined": "{{name}} 已加入同步组",
+      "paired": "设备已配对",
       "remaining": "{{time}} 后过期",
+      "replaced": "其他设备已生成新配对码，本机的配对码已失效。",
       "validity": "请保持本机在线，离开远程同步页后配对码作废。",
       "validitySelfHost": "另一台设备要选「自部署服务器」，填写同样的服务器地址和令牌。请保持本机在线，离开远程同步页后配对码作废。"
     },
@@ -779,7 +788,8 @@
       "createDescription": "这是第一台电脑，稍后邀请其他设备。",
       "created": "已创建同步组",
       "createTitle": "创建同步组",
-      "history": "全部历史",
+      "filtered": "仅收藏或分组",
+      "history": "历史记录",
       "image": "图片",
       "join": "加入并开启同步",
       "joinDescription": "已有设备在同步，用它的 8 位配对码加入。",
@@ -791,7 +801,8 @@
       "settingsOff": "本机偏好设置不会同步。",
       "settingsOn": "组内设备将共享偏好设置。",
       "text": "文本",
-      "upload": "将上传本机已有历史。"
+      "upload": "将上传本机所选类型的已有历史。",
+      "uploadFiltered": "只上传已收藏或已分组的历史记录。"
     },
     "starting": "正在启动远程同步",
     "status": {
@@ -1678,6 +1689,10 @@
             "description": "超过这个大小的图片不发送，也不接收。",
             "title": "图片大小上限"
           },
+          "onlyFavoritesOrGrouped": {
+            "description": "仅限制本机通过局域网发送的内容。对方会同步收藏标记，并自动归入同名分组，没有时会新建。",
+            "title": "只同步收藏或已分组的记录"
+          },
           "text": {
             "title": "同步文本"
           },
@@ -1708,6 +1723,10 @@
           },
           "maxImageMb": {
             "title": "图片大小上限"
+          },
+          "onlyFavoritesOrGrouped": {
+            "description": "仅限制本机发往同步组的内容。对方会同步收藏标记，并自动归入同名分组，没有时会新建。",
+            "title": "只同步收藏或已分组的记录"
           },
           "settings": {
             "description": "组里的设备使用同一套偏好设置；快捷键只在同一系统的设备之间同步。",

@@ -257,6 +257,7 @@ impl WeTypeService {
             attachment,
             true,
             ReceiveOptions {
+                remote_key: None,
                 text: true,
                 image: true,
                 // 官方客户端在运行时它会自己写剪贴板，再写一次会被它当成本机复制传回去。
@@ -298,6 +299,7 @@ fn outcome(ok: bool, error: Option<String>) -> std::result::Result<(), String> {
 
 fn wire(kind: ClipboardKind, content: String) -> WireItem {
     WireItem {
+        selection: None,
         kind,
         sub_kind: None,
         content,

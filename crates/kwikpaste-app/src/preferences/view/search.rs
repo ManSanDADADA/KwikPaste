@@ -434,6 +434,7 @@ fn sync_results(
         "sync.lan.deviceName",
         "sync.lan.text",
         "sync.lan.image",
+        "sync.lan.onlyFavoritesOrGrouped",
         "sync.lan.writeClipboard",
         "sync.lan.maxImageMb",
     ] {
@@ -481,6 +482,10 @@ fn sync_results(
             "sync.remote.deviceName" => (
                 i18n::t("preferences:schema.settings.sync.lan.deviceName.title"),
                 &[],
+            ),
+            "sync.remote.fullHistory" if settings.sync.remote.only_favorites_or_grouped => (
+                i18n::t("preferences:remoteSync.history.filteredTitle"),
+                &["同步全部历史", "sync full history"],
             ),
             _ => (
                 i18n::t(&format!("preferences:schema.settings.{id}.title")),
@@ -967,6 +972,41 @@ mod tests {
             assert_eq!(hits(query, false)[0].target, "sync.lan.enabled");
         }
         assert!(!settings.sync.lan.enabled);
+    }
+
+    #[test]
+    fn sync_scope_search_targets_the_right_switch_even_before_pairing() {
+        let mut settings = Settings::default();
+        settings.sync.remote.only_favorites_or_grouped = true;
+        let lan = "sync.lan.onlyFavoritesOrGrouped";
+        let remote = "sync.remote.onlyFavoritesOrGrouped";
+        let available = Available {
+            remote_rows: vec!["sync.remote.create", remote, "sync.remote.fullHistory"],
+            ..Default::default()
+        };
+        for query in ["只同步收藏", "分组"] {
+            let hits = search_results(schema::tabs(false), &settings, query, |_| true, &available);
+            for (id, view) in [
+                (lan, remote_sync::SyncView::Lan),
+                (remote, remote_sync::SyncView::Remote),
+            ] {
+                let hit = hits.iter().find(|result| result.id == id).unwrap();
+                assert_eq!(hit.target, id);
+                assert_eq!(hit.route, Route::Sync(view));
+                assert!(hit.hint.is_none());
+            }
+        }
+        let hits = search_results(
+            schema::tabs(false),
+            &settings,
+            "同步全部历史",
+            |_| true,
+            &available,
+        );
+        assert!(
+            hits.iter()
+                .any(|hit| hit.target == "sync.remote.fullHistory")
+        );
     }
 
     #[test]

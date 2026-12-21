@@ -15,7 +15,7 @@ use std::{cell::Cell, rc::Rc};
 
 use super::{
     CONTROL_WIDTH, Preferences, format_socket_address, platform_label, row_label, section_block,
-    setting_row, sync_ui,
+    setting_row, sync_ui, text,
 };
 use crate::{core_host, i18n};
 
@@ -790,16 +790,18 @@ impl Preferences {
             ("sync.lan.text", "text", lan.text),
             ("sync.lan.image", "image", lan.image),
             (
+                "sync.lan.onlyFavoritesOrGrouped",
+                "onlyFavoritesOrGrouped",
+                lan.only_favorites_or_grouped,
+            ),
+            (
                 "sync.lan.writeClipboard",
                 "writeClipboard",
                 lan.write_clipboard,
             ),
         ] {
-            let description = if label == "writeClipboard" {
-                i18n::t("preferences:schema.settings.sync.lan.writeClipboard.description")
-            } else {
-                SharedString::default()
-            };
+            let description =
+                text::optional(&format!("preferences:schema.settings.{path}.description"));
             let switch = self.render_lan_switch(path, checked, title(label), cx);
             let control = if label == "image" && checked {
                 let limit = i18n::t_args(

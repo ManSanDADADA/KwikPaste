@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,8 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const UPLOAD_QUEUE: usize = 256;
 /// 历史上传每页的记录数。
 const HISTORY_PAGE: usize = 50;
+/// 补齐进度最多积攒一页或 250 毫秒，遇到 synced、断线或停止立即刷出。
+const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(250);
 /// 远程同步的配对码位数（服务器生成，局域网是 6 位）。
 const REMOTE_CODE_DIGITS: usize = 8;
 
@@ -70,12 +72,18 @@ struct Inner {
 struct View {
     status: RemoteStatus,
     devices: Vec<RemoteDeviceView>,
-    pairing: Option<RemotePairingCode>,
+    pairing: Option<Invitation>,
     image_quota_until: Option<DateTime<Utc>>,
     last_sync_at: Option<DateTime<Utc>>,
     history_upload: Option<(u64, u64)>,
     /// 本机被移出同步组：凭据已清掉，界面仍显示原来的服务器和「已不在同步组里」，直到退出或重新加入。
     revoked: Option<RemoteServerView>,
+}
+
+/// 服务端支持时，用邀请 ID 和事件对应；界面只看到配对码和过期时间。
+struct Invitation {
+    code: RemotePairingCode,
+    id: Option<String>,
 }
 
 impl Default for View {
@@ -104,6 +112,9 @@ pub(super) struct Run {
     connected: Notify,
     /// 服务器策略，第一次连上后才有；上传任务等它。
     policy: watch::Sender<Option<RemotePolicy>>,
+    max_batch_frames: AtomicUsize,
+    /// 申请响应和设备事件可能经不同连接乱序到达，等本次申请登记后再处理其失效通知。
+    invitation: tokio::sync::Mutex<()>,
     /// 这次运行还没从头收过一遍设置：「同步设置」关着时、或旧版本不认识的设置项当时跳过了。
     settings_pass: AtomicBool,
 }
@@ -127,7 +138,7 @@ pub(super) enum Upload {
     Capture {
         item: Box<ClipboardItem>,
         hlc: String,
-        at: Instant,
+        at: Option<Instant>,
         skip: Vec<String>,
     },
     Frame(Outgoing),
@@ -137,10 +148,11 @@ pub(super) enum Upload {
 struct Runtime {
     run: Arc<Run>,
     task: JoinHandle<()>,
+    uploader: JoinHandle<()>,
 }
 
 /// 被丢弃时终止任务：主循环被终止时上传任务跟着停。
-struct AbortOnDrop(JoinHandle<()>);
+struct AbortOnDrop(tokio::task::AbortHandle);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -157,6 +169,40 @@ enum End {
         status: RemoteStatus,
         wait: Option<Duration>,
     },
+}
+
+/// 自部署扩大可接收范围要把之前跳过的历史再拉一次；仅发送范围变化只需重新排队上传。
+#[derive(Debug, PartialEq, Eq)]
+enum Reconfigure {
+    Continue,
+    Restart,
+    Replay,
+}
+
+impl Reconfigure {
+    fn for_change(old: &RemoteSync, next: &RemoteSync, self_host: bool) -> Self {
+        if self_host
+            && next.full_history
+            && (!old.full_history
+                || next.text && !old.text
+                || next.image && (!old.image || next.max_image_mb > old.max_image_mb))
+        {
+            return Self::Replay;
+        }
+        if next.settings && !old.settings
+            || self_host
+                && (old.full_history != next.full_history
+                    || next.full_history
+                        && (old.only_favorites_or_grouped != next.only_favorites_or_grouped
+                            || old.text != next.text
+                            || old.image != next.image
+                            || old.max_image_mb != next.max_image_mb
+                            || old.image_quality != next.image_quality))
+        {
+            return Self::Restart;
+        }
+        Self::Continue
+    }
 }
 
 impl RemoteService {
@@ -242,7 +288,7 @@ impl RemoteService {
     }
 
     /// 记下其他设备的名字，有变化才落盘；解不开设备信息时名字只是设备 id，不记。
-    fn remember_names(&self, devices: &[RemoteDeviceView]) {
+    fn remember_names(&self, core: &CoreInner, devices: &[RemoteDeviceView]) {
         let mut inner = self.lock();
         let Some(file) = inner.file.as_mut() else {
             return;
@@ -262,6 +308,8 @@ impl RemoteService {
             if let Err(err) = state::save(&self.dir, file) {
                 log::warn!("remote sync state save failed: {err:#}");
             }
+            drop(inner);
+            core.events.emit(CoreEvent::ClipboardReloaded);
         }
     }
 
@@ -299,45 +347,64 @@ impl RemoteService {
     /// 按当前设置启动、停止或更新运行时。「同步全部历史」刚打开时从头补齐一次：关着时元数据和
     /// 加入前的记录被跳过了。「同步设置」刚打开时重启运行时，启动时从头收一遍设置，游标不动。
     pub(super) async fn apply(&self, core: &Arc<CoreInner>) {
+        let mut lifecycle = self.lifecycle.lock().await;
         if !self.started.load(Ordering::Acquire) {
             return;
         }
         let remote = core.settings.snapshot().sync.remote;
-        let mut lifecycle = self.lifecycle.lock().await;
-        let (configured, reset) = {
+        let (configured, change, recheck) = {
             let mut inner = self.lock();
             let previous = inner.applied.replace(remote.clone());
-            let turned_on = |now: bool, before: Option<bool>| now && before == Some(false);
-            let history_on = turned_on(
-                remote.full_history,
-                previous.as_ref().map(|p| p.full_history),
-            );
-            let settings_on = turned_on(remote.settings, previous.as_ref().map(|p| p.settings));
-            if let Some(file) = inner.file.as_mut().filter(|_| history_on) {
-                file.cursor = 0;
-                file.caught_up = false;
-                if let Err(err) = state::save(&self.dir, file) {
-                    log::warn!("remote sync state save failed: {err:#}");
-                }
-            }
-            (inner.file.is_some(), history_on || settings_on)
+            let self_host = inner
+                .file
+                .as_ref()
+                .is_some_and(|f| matches!(f.server, ServerConfig::SelfHost { .. }));
+            let change = previous.as_ref().map_or(Reconfigure::Continue, |old| {
+                Reconfigure::for_change(old, &remote, self_host)
+            });
+            let recheck = inner
+                .file
+                .as_ref()
+                .filter(|_| {
+                    change == Reconfigure::Replay
+                        && remote.image
+                        && previous.as_ref().is_some_and(|old| {
+                            !old.image
+                                || !old.full_history
+                                || remote.max_image_mb > old.max_image_mb
+                        })
+                })
+                .map(|f| f.device_id.clone());
+            (inner.file.is_some(), change, recheck)
         };
 
-        if !configured || !remote.enabled || core.offline() {
-            if let Some(runtime) = lifecycle.take() {
-                self.stop_runtime(runtime).await;
-            }
-            self.emit(core);
-            return;
-        }
+        let enabled = configured && remote.enabled && !core.offline();
         if let Some(runtime) = lifecycle.as_ref() {
-            if !reset && !runtime.task.is_finished() {
+            if enabled && change == Reconfigure::Continue && !runtime.task.is_finished() {
                 runtime.run.nudge.notify_one();
                 return;
             }
         }
         if let Some(runtime) = lifecycle.take() {
             self.stop_runtime(runtime).await;
+        }
+        if change == Reconfigure::Replay {
+            self.reset_cursor();
+        }
+        if let Some(device) = recheck {
+            if let Err(err) = crate::db::remote::recheck_legacy_images(
+                &core.db.pool().await,
+                &device,
+                remote.only_favorites_or_grouped,
+            )
+            .await
+            {
+                log::warn!("remote sync could not verify legacy images: {err}");
+            }
+        }
+        if !enabled {
+            self.emit(core);
+            return;
         }
         match self.start_runtime(core).await {
             Ok(runtime) => *lifecycle = runtime,
@@ -349,12 +416,12 @@ impl RemoteService {
         }
     }
 
-    /// 断开并按当前状态重新连接（覆盖导入备份后游标归零时用）。
-    async fn reconnect(&self, core: &Arc<CoreInner>) {
-        if let Some(runtime) = self.lifecycle.lock().await.take() {
-            self.stop_runtime(runtime).await;
-        }
-        self.apply(core).await;
+    /// 先等旧任务完全退出，再归零；否则旧流最后一批进度可能覆盖新游标。
+    fn reset_cursor(&self) {
+        self.update_file(|file| {
+            file.cursor = 0;
+            file.caught_up = false;
+        });
     }
 
     async fn start_runtime(&self, core: &Arc<CoreInner>) -> anyhow::Result<Option<Runtime>> {
@@ -364,7 +431,7 @@ impl RemoteService {
         };
         if file.device_id != device_id {
             log::warn!("remote sync credentials belong to another device identity, dropping them");
-            self.forget(core, false).await;
+            self.forget(core, false).await?;
             return Ok(None);
         }
 
@@ -393,6 +460,8 @@ impl RemoteService {
             nudge: Notify::new(),
             connected: Notify::new(),
             policy,
+            max_batch_frames: AtomicUsize::new(UPLOAD_QUEUE),
+            invitation: tokio::sync::Mutex::new(()),
             settings_pass: AtomicBool::new(true),
         });
         {
@@ -401,9 +470,18 @@ impl RemoteService {
             inner.view.status = RemoteStatus::Connecting;
         }
         self.emit(core);
-        let task = tokio::spawn(run_loop(Arc::downgrade(core), run.clone(), rx));
+        let uploader = tokio::spawn(upload_loop(Arc::downgrade(core), run.clone(), rx));
+        let task = tokio::spawn(run_loop(
+            Arc::downgrade(core),
+            run.clone(),
+            AbortOnDrop(uploader.abort_handle()),
+        ));
         log::info!("remote sync started for group {}", file.group_id);
-        Ok(Some(Runtime { run, task }))
+        Ok(Some(Runtime {
+            run,
+            task,
+            uploader,
+        }))
     }
 
     async fn stop_runtime(&self, runtime: Runtime) {
@@ -418,8 +496,9 @@ impl RemoteService {
             }
             inner.view.history_upload = None;
         }
+        runtime.uploader.abort();
         runtime.task.abort();
-        let _ = runtime.task.await;
+        let _ = tokio::join!(runtime.task, runtime.uploader);
         log::info!("remote sync stopped");
     }
 
@@ -441,23 +520,35 @@ impl RemoteService {
     }
 
     /// 清掉本机凭据与同步状态；`revoked` 时界面保留服务器并显示「已不在同步组里」。
-    async fn forget(&self, core: &CoreInner, revoked: bool) {
-        {
+    async fn forget(&self, core: &CoreInner, revoked: bool) -> Result<()> {
+        let had_names = {
             let mut inner = self.lock();
-            let server = inner.file.take().map(|file| file.server.view());
+            // 文件删不掉就保留当前组，用户能重试，也不会在重启后意外恢复已退出的组。
+            if let Err(err) = state::remove(&self.dir) {
+                log::warn!("{err:#}");
+                inner.run = None;
+                inner.view.status = storage_error(core);
+                inner.view.pairing = None;
+                drop(inner);
+                self.emit(core);
+                return Err(sync_error(core, Key::RemoteLocalStorageError));
+            }
+            let file = inner.file.take();
             inner.run = None;
             inner.view = View::default();
             if revoked {
-                inner.view.revoked = server;
+                inner.view.revoked = file.as_ref().map(|file| file.server.view());
             }
-        }
-        if let Err(err) = state::remove(&self.dir) {
-            log::warn!("{err:#}");
+            file.is_some_and(|file| !file.device_names.is_empty())
+        };
+        if had_names {
+            core.events.emit(CoreEvent::ClipboardReloaded);
         }
         if let Err(err) = crate::db::remote::clear(&core.db.pool().await).await {
             log::warn!("remote sync state clear failed: {err}");
         }
         self.emit(core);
+        Ok(())
     }
 
     pub(super) fn snapshot(&self, core: &CoreInner) -> RemoteSyncState {
@@ -487,7 +578,8 @@ impl RemoteService {
             devices: view.devices.clone(),
             pairing: view
                 .pairing
-                .clone()
+                .as_ref()
+                .map(|invitation| invitation.code.clone())
                 .filter(|pairing| pairing.expires_at > now),
             image_quota_until: view.image_quota_until.filter(|until| *until > now),
             last_sync_at: view.last_sync_at,
@@ -514,10 +606,20 @@ impl RemoteService {
                 .view
                 .image_quota_until
                 .is_none_or(|until| until <= Utc::now());
-        engine::is_syncable_types(item, remote.text, remote.image && images)
+        engine::in_scope(item, remote.only_favorites_or_grouped)
+            && engine::is_syncable_types(item, remote.text, remote.image && images)
     }
 
     pub(super) fn capture(&self, item: &ClipboardItem, skip: Vec<String>) {
+        self.queue_capture(item, skip, Some(Instant::now()));
+    }
+
+    /// 收藏或归组触发的补发不是刚复制的内容，其他设备只入库，不改其剪贴板。
+    pub(super) fn share_selected(&self, item: &ClipboardItem, skip: Vec<String>) {
+        self.queue_capture(item, skip, None);
+    }
+
+    fn queue_capture(&self, item: &ClipboardItem, skip: Vec<String>, at: Option<Instant>) {
         let Some(run) = self.run() else {
             return;
         };
@@ -525,7 +627,7 @@ impl RemoteService {
         let upload = Upload::Capture {
             item: Box::new(item.clone()),
             hlc,
-            at: Instant::now(),
+            at,
             skip,
         };
         if let Err(mpsc::error::TrySendError::Full(_)) = run.uploads.try_send(upload) {
@@ -535,12 +637,14 @@ impl RemoteService {
 
     /// 覆盖导入备份后：本机状态表已清空，游标归零从头补齐。
     pub(super) async fn after_import(&self) {
-        self.update_file(|file| {
-            file.cursor = 0;
-            file.caught_up = false;
-        });
+        let mut lifecycle = self.lifecycle.lock().await;
+        if let Some(runtime) = lifecycle.take() {
+            self.stop_runtime(runtime).await;
+        }
+        self.reset_cursor();
+        drop(lifecycle);
         if let Some(core) = self.bound_core() {
-            self.reconnect(&core).await;
+            self.apply(&core).await;
         }
     }
 
@@ -652,13 +756,19 @@ impl RemoteService {
 
     /// 建组或加入成功：保存凭据，清掉旧的同步状态，打开远程同步（设置变化随之启动运行时）。
     async fn adopt(&self, core: &Arc<CoreInner>, file: RemoteFile) -> Result<()> {
-        state::save(&self.dir, &file)?;
+        let mut lifecycle = self.lifecycle.lock().await;
+        self.ensure_not_configured(core)?;
+        if let Some(runtime) = lifecycle.take() {
+            self.stop_runtime(runtime).await;
+        }
         crate::db::remote::clear(&core.db.pool().await).await?;
+        state::save(&self.dir, &file)?;
         {
             let mut inner = self.lock();
             inner.file = Some(file);
             inner.view = View::default();
         }
+        drop(lifecycle);
         self.emit(core);
         Core(core.clone())
             .update_settings(json!({ "sync": { "remote": { "enabled": true } } }))
@@ -679,8 +789,12 @@ impl RemoteService {
     }
 
     pub(super) async fn request_code(&self, core: &CoreInner) -> Result<RemotePairingCode> {
-        let (client, _) = self.member(core)?;
-        let reply = client
+        let run = self
+            .run()
+            .ok_or_else(|| sync_error(core, Key::RemoteUnreachable))?;
+        let _request = run.invitation.lock().await;
+        let reply = run
+            .client
             .request_pairing()
             .await
             .map_err(|err| api_error(core, &err))?;
@@ -688,8 +802,21 @@ impl RemoteService {
             code: reply.code,
             expires_at: reply.expires_at,
         };
-        let shown = code.clone();
-        self.update_view(core, |view| view.pairing = Some(shown));
+        {
+            let mut inner = self.lock();
+            if inner
+                .run
+                .as_ref()
+                .is_none_or(|active| !Arc::ptr_eq(active, &run))
+            {
+                return Err(sync_error(core, Key::RemoteUnreachable));
+            }
+            inner.view.pairing = Some(Invitation {
+                code: code.clone(),
+                id: reply.invitation_id,
+            });
+        }
+        self.emit(core);
         self.expire_code_later(&code);
         Ok(code)
     }
@@ -700,29 +827,45 @@ impl RemoteService {
             return;
         };
         let wait = (code.expires_at - Utc::now()).to_std().unwrap_or_default();
-        let expiring = code.code.clone();
+        let expiring = code.clone();
         let weak = Arc::downgrade(&owner);
         owner.rt.clone().spawn(async move {
             tokio::time::sleep(wait).await;
             let Some(core) = weak.upgrade() else {
                 return;
             };
-            let shown = core.remote.lock().view.pairing.clone();
-            if shown.is_some_and(|pairing| pairing.code == expiring) {
-                core.remote.update_view(&core, |view| view.pairing = None);
+            if core.remote.take_invitation(Some(&expiring)).is_some() {
+                core.remote.emit(&core);
             }
         });
     }
 
+    /// 在同一把锁里比较并撤下配对码，避免旧窗口或旧计时器撤下刚申请的新码。
+    fn take_invitation(&self, expected: Option<&RemotePairingCode>) -> Option<Invitation> {
+        let mut inner = self.lock();
+        if expected.is_some_and(|code| inner.view.pairing.as_ref().is_none_or(|p| p.code != *code))
+        {
+            return None;
+        }
+        inner.view.pairing.take()
+    }
+
     /// 作废配对码。本机先不再应答配对请求，通知服务器失败只记日志：码最多 5 分钟后自己过期。
     /// 离线模式下不联网，只停止应答。
-    pub(super) async fn cancel_code(&self, core: &CoreInner) -> Result<()> {
-        self.update_view(core, |view| view.pairing = None);
+    pub(super) async fn cancel_code(
+        &self,
+        core: &CoreInner,
+        expected: Option<RemotePairingCode>,
+    ) -> Result<()> {
+        let Some(invitation) = self.take_invitation(expected.as_ref()) else {
+            return Ok(());
+        };
+        self.emit(core);
         if core.offline() {
             return Ok(());
         }
         let (client, _) = self.member(core)?;
-        if let Err(err) = client.cancel_pairing().await {
+        if let Err(err) = client.cancel_pairing(invitation.id.as_deref()).await {
             log::warn!("remote sync pairing cancel failed: {err}");
         }
         Ok(())
@@ -747,7 +890,9 @@ impl RemoteService {
     /// 离线模式、服务器停了）本机也照样退出，否则服务器没了就永远退不出；返回服务器是否已不再登记本机，
     /// 没有时其他设备上会一直留着这台离线设备，要在那边移除。
     pub(super) async fn leave(&self, core: &CoreInner) -> Result<bool> {
-        if let Some(runtime) = self.lifecycle.lock().await.take() {
+        // 包括等待删除请求的全过程。设置变更不能在旧凭据尚存时重启任务。
+        let mut lifecycle = self.lifecycle.lock().await;
+        if let Some(runtime) = lifecycle.take() {
             self.stop_runtime(runtime).await;
         }
         let file = self.lock().file.clone();
@@ -771,7 +916,7 @@ impl RemoteService {
                 }
             }
         };
-        self.forget(core, false).await;
+        self.forget(core, false).await?;
         Ok(removed)
     }
 
@@ -791,27 +936,14 @@ impl RemoteService {
         })
     }
 
-    /// 推进游标。`synced` 时直接设成服务器的当前最大序号（服务器数据重置过时会变小）并记下补齐完成。
-    fn advance_cursor(&self, core: &CoreInner, seq: u64, synced: bool) {
-        self.update_file(|file| {
-            if synced {
-                file.cursor = seq;
-                file.caught_up = true;
-            } else {
-                file.cursor = file.cursor.max(seq);
-            }
-        });
-        self.update_view(core, |view| view.last_sync_at = Some(Utc::now()));
-    }
-
     /// 正在显示、还没过期的配对码。
-    fn active_code(&self) -> Option<String> {
+    fn active_code(&self, invitation_id: Option<&str>) -> Option<String> {
         self.lock()
             .view
             .pairing
             .as_ref()
-            .filter(|pairing| pairing.expires_at > Utc::now())
-            .map(|pairing| pairing.code.clone())
+            .filter(|p| p.id.as_deref() == invitation_id && p.code.expires_at > Utc::now())
+            .map(|p| p.code.code.clone())
     }
 
     fn device_platform(&self, device_id: &str) -> Platform {
@@ -868,7 +1000,7 @@ impl RemoteService {
         if !stored.is_empty() {
             self.update_file(|file| {
                 for seq in stored {
-                    if file.caught_up && seq == file.cursor + 1 {
+                    if file.caught_up && Some(seq) == file.cursor.checked_add(1) {
                         file.cursor = seq;
                     }
                 }
@@ -885,6 +1017,12 @@ impl RemoteService {
 
 fn sync_error(core: &CoreInner, key: Key) -> AppError {
     AppError::Sync(label(core.language(), key).to_owned())
+}
+
+fn storage_error(core: &CoreInner) -> RemoteStatus {
+    RemoteStatus::Offline {
+        message: label(core.language(), Key::RemoteLocalStorageError).to_owned(),
+    }
 }
 
 fn device_info(core: &CoreInner, name: &str) -> DeviceInfo {
@@ -983,8 +1121,7 @@ fn disconnected(core: &CoreInner, reason: &str) -> End {
 }
 
 /// 主循环：连接、读事件流、按结果重连或停下。被终止时上传任务跟着停。
-async fn run_loop(core: Weak<CoreInner>, run: Arc<Run>, rx: mpsc::Receiver<Upload>) {
-    let _uploader = AbortOnDrop(tokio::spawn(upload_loop(core.clone(), run.clone(), rx)));
+async fn run_loop(core: Weak<CoreInner>, run: Arc<Run>, uploader: AbortOnDrop) {
     let mut backoff = BACKOFF_MIN;
     loop {
         let Some(core) = core.upgrade() else {
@@ -994,7 +1131,10 @@ async fn run_loop(core: Weak<CoreInner>, run: Arc<Run>, rx: mpsc::Receiver<Uploa
         let wait = match session(&core, &run, &mut backoff).await {
             End::Revoked => {
                 log::warn!("remote sync: this device was removed from the group");
-                core.remote.forget(&core, true).await;
+                uploader.0.abort();
+                if let Err(err) = core.remote.forget(&core, true).await {
+                    log::warn!("remote sync local revocation cleanup failed: {err}");
+                }
                 core.events.emit(CoreEvent::RemoteSyncRevoked);
                 return;
             }
@@ -1044,6 +1184,13 @@ async fn session(core: &Arc<CoreInner>, run: &Arc<Run>, backoff: &mut Duration) 
     if let Some(message) = incompatibility(core, &info.protocol) {
         return End::Incompatible(message);
     }
+    run.max_batch_frames.store(
+        info.policy
+            .max_batch_frames
+            .unwrap_or(UPLOAD_QUEUE)
+            .clamp(1, UPLOAD_QUEUE),
+        Ordering::Release,
+    );
     let policy: RemotePolicy = info.policy.into();
     core.remote.set_policy(core, run, policy.clone());
     if let Err(err) = publish_name(core, run).await {
@@ -1054,16 +1201,22 @@ async fn session(core: &Arc<CoreInner>, run: &Arc<Run>, backoff: &mut Duration) 
     }
 
     let remote = core.settings.snapshot().sync.remote;
-    if settings_active(&remote, &policy) && run.settings_pass.load(Ordering::Acquire) {
-        if let Some(end) = settings_pass(core, run, &policy, *backoff).await {
+    let (after, all) = core
+        .remote
+        .stream_position(history_active(&remote, &policy));
+    // 首次只接收设置时，正式流本身就是从零开始的设置补齐。
+    if (after != 0 || all)
+        && settings_active(&remote, &policy)
+        && run.settings_pass.load(Ordering::Acquire)
+    {
+        if let Some(end) =
+            settings_pass(core, run, &policy, *backoff, info.capabilities.snapshot).await
+        {
             return end;
         }
         run.settings_pass.store(false, Ordering::Release);
     }
-    let (after, all) = core
-        .remote
-        .stream_position(history_active(&remote, &policy));
-    let mut response = match run.client.events(after, all).await {
+    let mut response = match run.client.events(after, all, false).await {
         Ok(response) => response,
         Err(err) => return end_for(core, &err, *backoff),
     };
@@ -1071,7 +1224,7 @@ async fn session(core: &Arc<CoreInner>, run: &Arc<Run>, backoff: &mut Duration) 
     run.connected.notify_waiters();
 
     let mut reader = frame_reader(&policy);
-    let mut progressed = false;
+    let mut progress = StreamProgress::new(core, after);
     loop {
         tokio::select! {
             end = read_chunk(core, &mut response, &mut reader) => {
@@ -1079,43 +1232,42 @@ async fn session(core: &Arc<CoreInner>, run: &Arc<Run>, backoff: &mut Duration) 
                     return end;
                 }
             }
+            () = tokio::time::sleep_until((progress.checkpoint + CHECKPOINT_INTERVAL).into()), if progress.pending != 0 => {
+                progress.flush();
+                continue;
+            }
             () = run.nudge.notified() => {
                 settings_nudged(core, run, &policy).await;
                 continue;
             }
         }
-        let mut reload = false;
         loop {
             let frame = match reader.next_frame() {
                 Ok(Some(frame)) => frame,
                 Ok(None) => break,
                 Err(err) => return disconnected(core, &format!("{err:#}")),
             };
-            if let Some(end) =
-                handle_frame(core, run, &policy, frame, &mut progressed, &mut reload).await
-            {
+            if let Some(end) = handle_frame(core, run, &policy, frame, &mut progress).await {
                 return end;
             }
             // 补齐有进展就不算连不上：服务器因为积压断开正在补齐的流时，下次马上接着补。
-            if progressed {
+            if progress.progressed {
                 *backoff = BACKOFF_MIN;
             }
-        }
-        if reload {
-            core.events.emit(CoreEvent::ClipboardReloaded);
         }
     }
 }
 
 /// 每次启动运行时先从头收一遍设置条目（`items=none`），游标不动：「同步设置」关着时、
-/// 或旧版本不认识的设置项当时被跳过了，这里补上。收到 `synced` 就结束，之后才开正常的事件流。
+/// 或旧版本不认识的设置项当时被跳过了，这里补上。支持快照的服务器不把这条短流登记为在线设备。
 async fn settings_pass(
     core: &Arc<CoreInner>,
     run: &Arc<Run>,
     policy: &RemotePolicy,
     backoff: Duration,
+    snapshot: bool,
 ) -> Option<End> {
-    let mut response = match run.client.events(0, false).await {
+    let mut response = match run.client.events(0, false, snapshot).await {
         Ok(response) => response,
         Err(err) => return Some(end_for(core, &err, backoff)),
     };
@@ -1136,7 +1288,9 @@ async fn settings_pass(
             match header.event.as_str() {
                 "entry" => {
                     if let Err(err) = receive_entry(core, run, policy, &header, &body).await {
-                        log::warn!("remote sync skips entry {}: {err:#}", header.entry_id);
+                        if let Some(end) = receive_error(core, &header, err) {
+                            return Some(end);
+                        }
                     }
                 }
                 "synced" => return None,
@@ -1183,6 +1337,101 @@ struct EventHeader {
     live: bool,
     session: String,
     spake: String,
+    invitation_id: Option<String>,
+    invitation_status: Option<String>,
+    device_id: Option<String>,
+}
+
+/// 补齐按页合并游标落盘和刷新。补齐帧不会写剪贴板，可在异常退出后幂等重放。
+/// 转入实时阶段后立即保存，保证实时更新顺序；流被取消时由 Drop 刷出最后一批。
+struct StreamProgress<'a> {
+    core: &'a CoreInner,
+    after: u64,
+    checkpoint: Instant,
+    pending: usize,
+    reload: bool,
+    progressed: bool,
+    synced: bool,
+}
+
+impl<'a> StreamProgress<'a> {
+    fn new(core: &'a CoreInner, after: u64) -> Self {
+        Self {
+            core,
+            after,
+            checkpoint: Instant::now(),
+            pending: 0,
+            reload: false,
+            progressed: false,
+            synced: false,
+        }
+    }
+
+    /// 只在处理成功或明确忽略后推进。`synced` 带的最大序号在服务器重置后可能变小。
+    fn advance(&mut self, seq: u64, synced: bool) {
+        {
+            let mut inner = self.core.remote.lock();
+            let Some(file) = inner.file.as_mut() else {
+                return;
+            };
+            if synced {
+                file.cursor = seq;
+                file.caught_up = true;
+            } else {
+                file.cursor = file.cursor.max(seq);
+            }
+            inner.view.last_sync_at = Some(Utc::now());
+        }
+        self.progressed = true;
+        self.synced |= synced;
+        self.pending += 1;
+        if self.synced
+            || self.pending >= HISTORY_PAGE
+            || self.checkpoint.elapsed() >= CHECKPOINT_INTERVAL
+        {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending != 0 {
+            let remote = &self.core.remote;
+            if let Some(file) = remote.lock().file.as_ref() {
+                if let Err(err) = state::save(&remote.dir, file) {
+                    log::warn!("remote sync checkpoint save failed: {err:#}");
+                }
+            }
+            self.pending = 0;
+            self.checkpoint = Instant::now();
+            remote.emit(self.core);
+        }
+        if std::mem::take(&mut self.reload) {
+            self.core.events.emit(CoreEvent::ClipboardReloaded);
+        }
+    }
+}
+
+impl Drop for StreamProgress<'_> {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// 本机入库和文件读写失败要从上一个成功的游标重试；无法识别的帧或只实时转发的条目不阻塞后续同步。
+fn receive_error(core: &CoreInner, header: &EventHeader, err: anyhow::Error) -> Option<End> {
+    let local_failure = err.is::<AppError>()
+        || err.is::<sqlx::Error>()
+        || err.is::<std::io::Error>()
+        || err.is::<tokio::task::JoinError>();
+    if local_failure && header.seq.is_some() {
+        log::warn!("remote sync will retry entry {}: {err:#}", header.entry_id);
+        return Some(End::Retry {
+            status: storage_error(core),
+            wait: None,
+        });
+    }
+    log::warn!("remote sync skips entry {}: {err:#}", header.entry_id);
+    None
 }
 
 async fn handle_frame(
@@ -1190,8 +1439,7 @@ async fn handle_frame(
     run: &Arc<Run>,
     policy: &RemotePolicy,
     (header, body): (Vec<u8>, Vec<u8>),
-    progressed: &mut bool,
-    reload: &mut bool,
+    progress: &mut StreamProgress<'_>,
 ) -> Option<End> {
     let header: EventHeader = match serde_json::from_slice(&header) {
         Ok(header) => header,
@@ -1202,33 +1450,50 @@ async fn handle_frame(
     };
     match header.event.as_str() {
         "entry" => {
+            if !progress.progressed && header.seq.is_some_and(|seq| seq <= progress.after) {
+                // 服务端已重置，旧游标大于当前最大序号。即使首条失败，重连也不能沿用旧游标。
+                core.remote.update_file(|file| file.cursor = 0);
+            }
+            // 在数据库提交与返回之间被取消时，也要让已有列表重新读取。
+            let reload = progress.reload;
+            progress.reload |= matches!(header.kind.as_str(), entries::ITEM | entries::META);
             match receive_entry(core, run, policy, &header, &body).await {
-                Ok(changed) => *reload |= changed,
-                Err(err) => log::warn!("remote sync skips entry {}: {err:#}", header.entry_id),
+                Ok(changed) => progress.reload = reload || changed,
+                Err(err) => {
+                    if let Some(end) = receive_error(core, &header, err) {
+                        return Some(end);
+                    }
+                    progress.reload = reload;
+                }
             }
             // 补齐按序号从小到大发，实时条目要等 `synced` 之后才来：带序号的条目处理完就推进游标，
             // 补齐被打断（睡眠、断网、退出）时从这里接着补。
             match header.seq {
-                Some(seq) => {
-                    core.remote.advance_cursor(core, seq, false);
-                    *progressed = true;
+                Some(seq) => progress.advance(seq, false),
+                None => {
+                    progress.flush();
+                    if header.live {
+                        core.remote
+                            .update_view(core, |view| view.last_sync_at = Some(Utc::now()));
+                    }
                 }
-                None if header.live => core
-                    .remote
-                    .update_view(core, |view| view.last_sync_at = Some(Utc::now())),
-                None => {}
             }
         }
         "synced" => {
-            core.remote
-                .advance_cursor(core, header.seq.unwrap_or_default(), true);
-            *progressed = true;
+            progress.advance(header.seq.unwrap_or_default(), true);
+            if settings_active(&core.settings.snapshot().sync.remote, policy) {
+                run.settings_pass.store(false, Ordering::Release);
+            }
             after_catch_up(core, run, policy).await;
         }
         "pairRequest" => answer_pairing(core, run, &header).await,
         "devices" => {
             if let Err(err) = refresh_devices(core, run).await {
                 log::warn!("remote sync device refresh failed: {err}");
+            }
+            if header.invitation_id.is_some() {
+                let _request = run.invitation.lock().await;
+                finish_invitation(core, &header);
             }
         }
         "revoked" => return Some(End::Revoked),
@@ -1264,6 +1529,7 @@ fn receive_options(remote: &RemoteSync, policy: &RemotePolicy) -> ReceiveOptions
         allow_jpeg: false,
         allow_webp: true,
         captured_at: None,
+        remote_key: None,
     }
 }
 
@@ -1384,6 +1650,7 @@ async fn upload_settings(core: &Arc<CoreInner>, run: &Arc<Run>) -> anyhow::Resul
             .seal_entry(&entry_id, remote_settings::KIND, &hlc, &plain)?;
         let frame = Outgoing {
             entry_id,
+            item_key: None,
             kind: remote_settings::KIND,
             class: "none",
             hlc,
@@ -1421,7 +1688,7 @@ async fn publish_name(core: &CoreInner, run: &Run) -> std::result::Result<(), Ap
     Ok(())
 }
 
-/// 重新拉设备列表。有新设备加入时，本机显示的配对码已经用掉了，不再显示。
+/// 重新拉设备列表。只有旧服务器没有邀请标识时才用新增设备推断配对成功。
 async fn refresh_devices(core: &CoreInner, run: &Run) -> std::result::Result<(), ApiError> {
     let rows = run.client.devices().await?;
     let mut devices: Vec<RemoteDeviceView> = rows
@@ -1445,23 +1712,59 @@ async fn refresh_devices(core: &CoreInner, run: &Run) -> std::result::Result<(),
         })
         .collect();
     devices.sort_by(|a, b| b.is_self.cmp(&a.is_self).then_with(|| a.name.cmp(&b.name)));
-    core.remote.remember_names(&devices);
+    core.remote.remember_names(core, &devices);
+    let mut legacy_joined = None;
     core.remote.update_view(core, |view| {
-        let joined = devices
-            .iter()
-            .any(|device| !view.devices.iter().any(|known| known.id == device.id));
-        if joined && !view.devices.is_empty() {
-            view.pairing = None;
+        if !view.devices.is_empty()
+            && view
+                .pairing
+                .as_ref()
+                .is_some_and(|invitation| invitation.id.is_none())
+        {
+            if let Some(joined) = devices
+                .iter()
+                .find(|device| !view.devices.iter().any(|known| known.id == device.id))
+            {
+                view.pairing = None;
+                legacy_joined = Some(joined.id.clone());
+            }
         }
         view.devices = devices;
     });
+    if let Some(id) = legacy_joined {
+        core.events.emit(CoreEvent::RemotePairingEnded {
+            device_id: Some(id),
+        });
+    }
     Ok(())
+}
+
+/// 同 ID 的设备重新配对不会新增设备行，按服务器返回的邀请标识确认结果，忽略迟到或他人的邀请通知。
+fn finish_invitation(core: &CoreInner, header: &EventHeader) {
+    let Some(id) = header.invitation_id.as_ref() else {
+        return;
+    };
+    let device_id = match header.invitation_status.as_deref() {
+        Some("consumed") if header.device_id.is_some() => header.device_id.clone(),
+        Some("replaced") => None,
+        _ => return,
+    };
+    {
+        let mut inner = core.remote.lock();
+        if inner.view.pairing.as_ref().and_then(|p| p.id.as_ref()) != Some(id) {
+            return;
+        }
+        inner.view.pairing = None;
+    }
+    core.remote.emit(core);
+    core.events
+        .emit(CoreEvent::RemotePairingEnded { device_id });
 }
 
 /// 有设备用本机申请的配对码加入：本机正显示一个有效的码时自动应答（REMOTE.md §4.4）。
 /// 本机不知道码对不对，码不对时加入方解不开密封的内容。
 async fn answer_pairing(core: &CoreInner, run: &Run, header: &EventHeader) {
-    let Some(code) = core.remote.active_code() else {
+    let Some(code) = core.remote.active_code(header.invitation_id.as_deref()) else {
         log::info!("remote sync ignores a pairing request without an active code");
         return;
     };
@@ -1493,25 +1796,23 @@ async fn answer_pairing(core: &CoreInner, run: &Run, header: &EventHeader) {
     }
 }
 
-/// 上传任务：串行发出，排队的帧合进下一个请求；有历史要传时每传一页先让排队的实时内容插进来。
+/// 上传任务：串行准备、发送，历史页之间给排队的实时内容优先权。先处理开始时已入队的任务，
+/// 后来的任务留到下一轮，持续复制也不会让历史上传饿死。
 async fn upload_loop(core: Weak<CoreInner>, run: Arc<Run>, mut rx: mpsc::Receiver<Upload>) {
-    // 图片怎么压缩、上限多少，要等第一次连上服务器拿到策略。
     let mut policy_rx = run.policy.subscribe();
     if policy_rx.wait_for(Option::is_some).await.is_err() {
         return;
     }
     let mut history: Option<HistoryUpload> = None;
     loop {
-        let mut jobs = Vec::new();
-        if history.is_none() {
+        let first = if history.is_none() {
             let Some(job) = rx.recv().await else {
                 return;
             };
-            jobs.push(job);
-        }
-        while let Ok(job) = rx.try_recv() {
-            jobs.push(job);
-        }
+            Some(job)
+        } else {
+            None
+        };
         let Some(core) = core.upgrade() else {
             return;
         };
@@ -1519,26 +1820,39 @@ async fn upload_loop(core: Weak<CoreInner>, run: Arc<Run>, mut rx: mpsc::Receive
             return;
         };
 
-        let mut frames = Vec::new();
-        for job in jobs {
-            match job {
-                Upload::Frame(frame) => frames.push(frame),
+        let mut batch = Batch::default();
+        let waiting = rx.len();
+        let queued = std::iter::from_fn(|| rx.try_recv().ok()).take(waiting);
+        for job in first.into_iter().chain(queued) {
+            let frame = match job {
+                Upload::Frame(frame) => frame,
                 Upload::Capture {
                     item,
                     hlc,
                     at,
                     skip,
                 } => {
-                    let track = policy.history;
-                    let at = Some(at);
+                    if !core.remote.accepts(&core, &item) {
+                        continue;
+                    }
                     match entries::item_frame(
-                        &core, &run.keys, &policy, &item, hlc, at, skip, track,
+                        &core,
+                        &run.keys,
+                        &policy,
+                        &item,
+                        hlc,
+                        at,
+                        skip,
+                        policy.history,
                     )
                     .await
                     {
-                        Ok(Some(frame)) => frames.push(frame),
-                        Ok(None) => {}
-                        Err(err) => log::warn!("remote sync skips a record: {err:#}"),
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(err) => {
+                            log::warn!("remote sync skips a record: {err:#}");
+                            continue;
+                        }
                     }
                 }
                 Upload::History => {
@@ -1546,7 +1860,13 @@ async fn upload_loop(core: Weak<CoreInner>, run: Arc<Run>, mut rx: mpsc::Receive
                     if meta {
                         let pool = core.db.pool().await;
                         match entries::pending_meta(&pool, &run.keys).await {
-                            Ok(pending) => frames.extend(pending),
+                            Ok(pending) => {
+                                for frame in pending {
+                                    if !batch.push(&core, &run, frame).await {
+                                        return;
+                                    }
+                                }
+                            }
                             Err(err) => log::warn!("remote sync pending metadata skipped: {err:#}"),
                         }
                     }
@@ -1558,10 +1878,14 @@ async fn upload_loop(core: Weak<CoreInner>, run: Arc<Run>, mut rx: mpsc::Receive
                             }
                         }
                     }
+                    continue;
                 }
+            };
+            if !batch.push(&core, &run, frame).await {
+                return;
             }
         }
-        if !post(&core, &run, frames).await {
+        if !batch.flush(&core, &run).await {
             return;
         }
         if let Some(upload) = history.as_mut() {
@@ -1579,66 +1903,113 @@ async fn upload_loop(core: Weak<CoreInner>, run: Arc<Run>, mut rx: mpsc::Receive
     }
 }
 
-/// 把这些帧按 8 MiB 分批串行上传；网络或服务器暂时出错时退避重试，请求本身不合法时丢掉这批。
-/// 返回 `false` 表示凭据或版本出了问题，上传停下（主循环会从事件流上发现同样的问题）。
-async fn post(core: &CoreInner, run: &Run, frames: Vec<Outgoing>) -> bool {
-    let mut batches: Vec<Vec<Outgoing>> = Vec::new();
-    let mut size = 0;
-    for frame in frames {
-        let frame_size = frame.body.len() + 1024;
-        if batches.is_empty() || size + frame_size > MAX_REQUEST_BYTES {
-            batches.push(Vec::new());
-            size = 0;
+/// 只保留一个请求的密文。自部署允许超过请求目标大小的单张图片，单独发完再处理下一条。
+#[derive(Default)]
+struct Batch {
+    frames: Vec<Outgoing>,
+    bytes: usize,
+}
+
+impl Batch {
+    async fn push(&mut self, core: &CoreInner, run: &Run, frame: Outgoing) -> bool {
+        // 两个长度字段共 8 字节。重试时 live 可能从 true 变成 false，多预留 1 字节。
+        let size = frame.body.len() + frame.header().len() + 9;
+        if self.bytes + size > MAX_REQUEST_BYTES && !self.flush(core, run).await {
+            return false;
         }
-        size += frame_size;
-        if let Some(batch) = batches.last_mut() {
-            batch.push(frame);
+        self.bytes += size;
+        self.frames.push(frame);
+        if self.bytes >= MAX_REQUEST_BYTES
+            || self.frames.len() >= run.max_batch_frames.load(Ordering::Acquire)
+        {
+            return self.flush(core, run).await;
         }
+        true
     }
 
-    for batch in batches {
-        let mut backoff = BACKOFF_MIN;
-        loop {
-            let mut body = Vec::new();
-            let mut sent = Vec::new();
-            for frame in &batch {
-                match encode_frame(&mut body, &frame.header(), &frame.body) {
-                    Ok(()) => sent.push(frame),
-                    Err(err) => log::warn!("remote sync skips an entry: {err:#}"),
-                }
+    async fn flush(&mut self, core: &CoreInner, run: &Run) -> bool {
+        let keep_running = post(core, run, &self.frames).await;
+        self.frames.clear();
+        self.bytes = 0;
+        keep_running
+    }
+}
+
+/// 每次重试都按最新的设置和数据库记录核对同步范围。读库失败时整批等待，不确认尚未发出的帧。
+async fn prepare_batch<'a>(
+    core: &CoreInner,
+    batch: &'a [Outgoing],
+) -> anyhow::Result<(Vec<u8>, Vec<&'a Outgoing>)> {
+    let mut body = Vec::new();
+    let mut sent = Vec::new();
+    for frame in batch {
+        if !entries::allow_send(core, frame).await? {
+            continue;
+        }
+        match encode_frame(&mut body, &frame.header(), &frame.body) {
+            Ok(()) => sent.push(frame),
+            Err(err) => log::warn!("remote sync skips an entry: {err:#}"),
+        }
+    }
+    Ok((body, sent))
+}
+
+/// 临时出错时退避重试，请求本身不合法时丢掉这批。凭据或版本错误时停止上传。
+async fn post(core: &CoreInner, run: &Run, mut remaining: &[Outgoing]) -> bool {
+    let mut backoff = BACKOFF_MIN;
+    while !remaining.is_empty() {
+        // 重连可能改变服务端限额，按每次尝试时的最新上限切分。
+        let limit = run.max_batch_frames.load(Ordering::Acquire);
+        let (batch, rest) = remaining.split_at(remaining.len().min(limit));
+        let (body, sent) = match prepare_batch(core, batch).await {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                log::warn!("remote sync will retry checking upload eligibility: {err:#}");
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
             }
-            log::debug!("remote sync uploads {} entries", sent.len());
-            let err = match run.client.upload(body).await {
-                Ok(results) => {
-                    core.remote.upload_results(core, &sent, &results).await;
-                    break;
-                }
-                Err(err) => err,
-            };
-            log::warn!("remote sync upload failed: {err}");
-            let wait = match &err {
-                ApiError::Server { code, .. }
-                    if matches!(
-                        code.as_str(),
-                        "unauthorized" | "serverToken" | "incompatible"
-                    ) =>
-                {
-                    return false;
-                }
-                ApiError::Server {
-                    status,
-                    retry_after,
-                    ..
-                } if status.as_u16() == 429 || status.is_server_error() => {
-                    retry_after.unwrap_or(backoff)
-                }
-                ApiError::Server { .. } => break,
-                ApiError::Network(_) | ApiError::Invalid(_) => backoff,
-            };
-            tokio::select! {
-                () = tokio::time::sleep(wait) => backoff = (backoff * 2).min(BACKOFF_MAX),
-                () = run.connected.notified() => backoff = BACKOFF_MIN,
+        };
+        if sent.is_empty() {
+            remaining = rest;
+            continue;
+        }
+        log::debug!("remote sync uploads {} entries", sent.len());
+        let err = match run.client.upload(body, sent.len()).await {
+            Ok(results) => {
+                core.remote.upload_results(core, &sent, &results).await;
+                remaining = rest;
+                backoff = BACKOFF_MIN;
+                continue;
             }
+            Err(err) => err,
+        };
+        log::warn!("remote sync upload failed: {err}");
+        let wait = match &err {
+            ApiError::Server { code, .. }
+                if matches!(
+                    code.as_str(),
+                    "unauthorized" | "serverToken" | "incompatible"
+                ) =>
+            {
+                return false;
+            }
+            ApiError::Server {
+                status,
+                retry_after,
+                ..
+            } if status.as_u16() == 429 || status.is_server_error() => {
+                retry_after.unwrap_or(backoff)
+            }
+            ApiError::Server { .. } => {
+                remaining = rest;
+                continue;
+            }
+            ApiError::Network(_) | ApiError::Invalid(_) => backoff,
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => backoff = (backoff * 2).min(BACKOFF_MAX),
+            () = run.connected.notified() => backoff = BACKOFF_MIN,
         }
     }
     true
@@ -1654,8 +2025,14 @@ impl HistoryUpload {
     async fn start(core: &CoreInner, meta: bool) -> anyhow::Result<Self> {
         let remote = core.settings.snapshot().sync.remote;
         let pool = core.db.pool().await;
-        let ids =
-            crate::db::remote::history_item_ids(&pool, remote.text, remote.image, meta).await?;
+        let ids = crate::db::remote::history_item_ids(
+            &pool,
+            remote.text,
+            remote.image,
+            meta,
+            remote.only_favorites_or_grouped,
+        )
+        .await?;
         if !ids.is_empty() {
             core.remote.update_view(core, |view| {
                 view.history_upload = Some((0, ids.len() as u64));
@@ -1681,7 +2058,7 @@ impl HistoryUpload {
         let meta = meta_active(&remote, policy);
         let pool = core.db.pool().await;
         let page_end = (self.next + HISTORY_PAGE).min(self.ids.len());
-        let mut frames = Vec::new();
+        let mut batch = Batch::default();
         let mut bytes = 0;
         while self.next < page_end && bytes < MAX_REQUEST_BYTES {
             let id = &self.ids[self.next];
@@ -1689,22 +2066,25 @@ impl HistoryUpload {
             let Some(item) = crate::db::items::find_item_by_id(&pool, id).await? else {
                 continue;
             };
-            if !engine::is_syncable_types(&item, remote.text, remote.image) {
+            if !engine::is_syncable_types(&item, remote.text, remote.image)
+                || !engine::in_scope(&item, remote.only_favorites_or_grouped)
+            {
                 continue;
             }
             let tick = || core.remote.tick(&run.device_id);
             match entries::history_frames(core, &run.keys, policy, &item, meta, tick).await {
                 Ok(item_frames) => {
-                    bytes += item_frames
-                        .iter()
-                        .map(|frame| frame.body.len())
-                        .sum::<usize>();
-                    frames.extend(item_frames);
+                    for frame in item_frames {
+                        bytes += frame.body.len();
+                        if !batch.push(core, run, frame).await {
+                            return Err(anyhow!("upload stopped"));
+                        }
+                    }
                 }
                 Err(err) => log::warn!("remote sync skips a history record: {err:#}"),
             }
         }
-        if !post(core, run, frames).await {
+        if !batch.flush(core, run).await {
             return Err(anyhow!("upload stopped"));
         }
 
@@ -1715,5 +2095,290 @@ impl HistoryUpload {
             view.history_upload = (!done).then_some((next, total));
         });
         Ok(done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{block_on, Fixture};
+
+    /// 已配置但没有启动网络任务的同步组，所有状态都在临时目录中。
+    fn configured() -> (Fixture, Core) {
+        let fixture = Fixture::new();
+        fixture.write_settings(r#"{"sync":{"remote":{"enabled":true,"fullHistory":true}}}"#);
+        let file = RemoteFile {
+            server: ServerConfig::SelfHost {
+                url: "http://127.0.0.1:9".into(),
+                token: "test".into(),
+            },
+            device_id: "me".into(),
+            device_token: "test-token".into(),
+            group_id: "test-group".into(),
+            group_key: GroupKeys::new([7; 32]).group_base64(),
+            cursor: 0,
+            caught_up: false,
+            device_name: None,
+            joined_at: Utc::now(),
+            device_names: BTreeMap::new(),
+        };
+        state::save(&fixture.paths.sync_dir(), &file).unwrap();
+        let core = fixture.start();
+        fixture.take_events();
+        (fixture, core)
+    }
+
+    #[test]
+    fn expanding_history_replays_skipped_content_without_resetting_official_sync() {
+        let base = RemoteSync {
+            full_history: true,
+            max_image_mb: 1,
+            ..Default::default()
+        };
+        let change = |next: RemoteSync| Reconfigure::for_change(&base, &next, true);
+        let raised = RemoteSync {
+            max_image_mb: 20,
+            ..base.clone()
+        };
+        assert_eq!(
+            Reconfigure::for_change(&base, &raised, false),
+            Reconfigure::Continue
+        );
+        assert_eq!(change(raised), Reconfigure::Replay);
+        for restricted in [
+            RemoteSync {
+                image: false,
+                ..base.clone()
+            },
+            RemoteSync {
+                text: false,
+                ..base.clone()
+            },
+            RemoteSync {
+                full_history: false,
+                ..base.clone()
+            },
+        ] {
+            assert_eq!(
+                Reconfigure::for_change(&restricted, &base, true),
+                Reconfigure::Replay
+            );
+            assert_eq!(change(restricted), Reconfigure::Restart);
+        }
+        assert_eq!(
+            change(RemoteSync {
+                only_favorites_or_grouped: true,
+                ..base.clone()
+            }),
+            Reconfigure::Restart
+        );
+    }
+
+    #[test]
+    fn catch_up_coalesces_progress_and_flushes_on_cancel() {
+        let (fixture, core) = configured();
+        let file = || state::load(&fixture.paths.sync_dir()).unwrap();
+        let end = HISTORY_PAGE as u64;
+        {
+            let mut progress = StreamProgress::new(&core.0, 0);
+            for seq in 1..=end {
+                progress.reload = true;
+                progress.advance(seq, false);
+            }
+            assert_eq!(file().cursor, end);
+            let events = fixture.take_events();
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, CoreEvent::ClipboardReloaded))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, CoreEvent::RemoteSyncChanged))
+                    .count(),
+                1
+            );
+            progress.advance(end + 1, false);
+            assert_eq!(core.0.remote.stream_position(false), (end + 1, false));
+            assert_eq!(file().cursor, end);
+        }
+        assert_eq!(file().cursor, end + 1);
+        assert!(!file().caught_up);
+        let mut progress = StreamProgress::new(&core.0, end + 1);
+        progress.advance(end + 1, true);
+        assert!(file().caught_up);
+        progress.advance(end + 2, false);
+        assert_eq!(file().cursor, end + 2);
+        drop(progress);
+        block_on(core.shutdown()).unwrap();
+    }
+
+    /// 只供读写本机状态的测试使用，不启动事件流和上传任务。
+    fn isolated_run(core: &Core) -> Arc<Run> {
+        let file = core.0.remote.lock().file.clone().unwrap();
+        Arc::new(Run {
+            client: Client::new(&file.server, None, &core.0.info.version).unwrap(),
+            keys: GroupKeys::from_base64(&file.group_key).unwrap(),
+            device_id: file.device_id,
+            uploads: mpsc::channel(1).0,
+            nudge: Notify::new(),
+            connected: Notify::new(),
+            policy: watch::channel(None).0,
+            max_batch_frames: AtomicUsize::new(UPLOAD_QUEUE),
+            invitation: tokio::sync::Mutex::new(()),
+            settings_pass: AtomicBool::new(true),
+        })
+    }
+
+    #[test]
+    fn failed_database_write_keeps_cursor_for_replay() {
+        let (fixture, core) = configured();
+        let run = isolated_run(&core);
+        let policy = RemotePolicy::from(super::super::client::PolicyWire {
+            history: true,
+            meta: true,
+            ..Default::default()
+        });
+        let frame = entries::meta_frame(
+            &run.keys,
+            &MetaEntry {
+                item_key: "text:sample".into(),
+                field: entries::NOTE.into(),
+                value: json!("test-note"),
+            },
+            "0000000000000001-peer".into(),
+        )
+        .unwrap();
+        let header = json!({
+            "type":"entry", "seq":1, "entryId":frame.entry_id, "kind":frame.kind, "hlc":frame.hlc,
+        })
+        .to_string()
+        .into_bytes();
+        let inner = core.0.clone();
+        block_on(core.hop(async move {
+            let pool = inner.db.pool().await;
+            sqlx::query(
+                "CREATE TRIGGER reject_sync BEFORE INSERT ON remote_sync_state \
+                 BEGIN SELECT RAISE(ABORT, 'write failure'); END",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            inner.remote.update_file(|file| file.cursor = 99);
+            let mut progress = StreamProgress::new(&inner, 99);
+            let first = (header.clone(), frame.body.clone());
+            let end = handle_frame(&inner, &run, &policy, first, &mut progress).await;
+            assert!(matches!(end, Some(End::Retry { .. })));
+            assert_eq!(inner.remote.stream_position(false).0, 0);
+            drop(progress);
+
+            sqlx::query("DROP TRIGGER reject_sync")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut progress = StreamProgress::new(&inner, 0);
+            let retry = (header, frame.body);
+            let end = handle_frame(&inner, &run, &policy, retry, &mut progress).await;
+            assert!(end.is_none());
+            assert!(crate::db::remote::get(&pool, &frame.entry_id)
+                .await?
+                .is_some());
+            Ok(())
+        }))
+        .unwrap();
+        assert_eq!(state::load(&fixture.paths.sync_dir()).unwrap().cursor, 1);
+        block_on(core.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn batch_obeys_both_limits_and_does_not_post_empty_requests() {
+        let (_fixture, core) = configured();
+        let run = isolated_run(&core);
+        // 设置已关闭，发出前应全部过滤掉；即使没有服务器也不会尝试网络请求。
+        block_on(core.update_settings(json!({"sync":{"remote":{"settings":false}}}))).unwrap();
+        let frame = |size| Outgoing {
+            entry_id: "test".into(),
+            item_key: None,
+            kind: remote_settings::KIND,
+            class: "none",
+            hlc: "0000000000000001-peer".into(),
+            live_since: None,
+            skip: Vec::new(),
+            body: vec![0; size],
+        };
+        let mut batch = Batch::default();
+        let push = |batch: &mut Batch, size| {
+            assert!(block_on(batch.push(&core.0, &run, frame(size))));
+        };
+        push(&mut batch, MAX_REQUEST_BYTES / 2);
+        push(&mut batch, MAX_REQUEST_BYTES / 2);
+        assert_eq!(batch.frames.len(), 1);
+        push(&mut batch, MAX_REQUEST_BYTES + 1);
+        assert!(batch.frames.is_empty());
+        run.max_batch_frames.store(2, Ordering::Release);
+        push(&mut batch, 1);
+        push(&mut batch, 1);
+        assert!(batch.frames.is_empty());
+        block_on(core.shutdown()).unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn locked_credentials_leave_the_group_available_for_a_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (fixture, core) = configured();
+        block_on(core.update_settings(json!({"general":{"offlineMode":true}}))).unwrap();
+        let path = fixture.paths.sync_dir().join("remote.json");
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(block_on(core.leave_remote_group()).is_err());
+        assert!(core.remote_sync_state().server.is_some());
+        drop(lock);
+        let tmp = path.with_extension("json.tmp");
+        std::fs::copy(&path, &tmp).unwrap();
+        assert!(!block_on(core.leave_remote_group()).unwrap());
+        assert!(!path.exists() && !tmp.exists());
+        assert!(core.remote_sync_state().server.is_none());
+        block_on(core.shutdown()).unwrap();
+    }
+
+    #[test]
+    fn only_the_matching_invitation_can_be_consumed_or_replaced() {
+        let (fixture, core) = configured();
+        let code = RemotePairingCode {
+            code: "12345678".into(),
+            expires_at: Utc::now() + chrono::Duration::minutes(5),
+        };
+        let remote = &core.0.remote;
+        for status in ["consumed", "replaced"] {
+            remote.lock().view.pairing = Some(Invitation {
+                code: code.clone(),
+                id: Some("new".into()),
+            });
+            let mut event = EventHeader {
+                invitation_id: Some("old".into()),
+                invitation_status: Some(status.into()),
+                device_id: Some("same-id".into()),
+                ..Default::default()
+            };
+            finish_invitation(&core.0, &event);
+            assert!(fixture.take_events().is_empty());
+            assert!(remote.active_code(Some("old")).is_none());
+            assert_eq!(remote.active_code(Some("new")), Some(code.code.clone()));
+            event.invitation_id = Some("new".into());
+            finish_invitation(&core.0, &event);
+            assert!(core.remote_sync_state().pairing.is_none());
+            let expected = (status == "consumed").then_some("same-id");
+            assert!(fixture.take_events().iter().any(|e| matches!(e,
+                CoreEvent::RemotePairingEnded {device_id} if device_id.as_deref() == expected
+            )));
+        }
+        block_on(core.shutdown()).unwrap();
     }
 }

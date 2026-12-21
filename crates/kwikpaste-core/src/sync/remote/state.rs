@@ -96,11 +96,16 @@ pub(super) fn save(dir: &Path, file: &RemoteFile) -> anyhow::Result<()> {
     super::super::identity::write_atomic(&dir.join(FILENAME), &serde_json::to_vec_pretty(file)?)
 }
 
+/// 原子替换失败时临时文件也含凭据。先清理它，失败时保留主文件，用户仍可重试退出。
 pub(super) fn remove(dir: &Path) -> anyhow::Result<()> {
-    match fs::remove_file(dir.join(FILENAME)) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(err).context("failed to remove remote sync state")
+    let file = dir.join(FILENAME);
+    for path in [file.with_extension("json.tmp"), file] {
+        match fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(err).context("failed to remove remote sync state");
+            }
+            _ => {}
         }
-        _ => Ok(()),
     }
+    Ok(())
 }

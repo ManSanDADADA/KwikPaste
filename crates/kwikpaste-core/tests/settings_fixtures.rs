@@ -241,9 +241,10 @@ fn customized_settings_round_trip_exactly() {
     expected["appearance"]["textSize"] = Value::from("standard");
     expected["general"]["offlineMode"] = Value::from(false);
     expected["general"]["trayIconStyle"] = Value::from("default");
+    expected["sync"]["lan"]["onlyFavoritesOrGrouped"] = Value::Bool(false);
     expected["sync"]["remote"] = serde_json::json!({
         "enabled": false, "text": true, "image": true, "settings": true, "writeClipboard": true,
-        "imageQuality": "high", "maxImageMb": 20, "fullHistory": false
+        "imageQuality": "high", "maxImageMb": 20, "fullHistory": false, "onlyFavoritesOrGrouped": false
     });
     expected["extensions"] = serde_json::json!({
         "wetype":{"sendText":true,"sendImage":true,"writeClipboard":true},

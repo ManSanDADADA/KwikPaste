@@ -10,9 +10,25 @@ use sqlx::SqlitePool;
 
 use crate::error::Result;
 
-/// 给一条本机采集的记录发下一个序号（复制已有内容时也重新编号，补齐时按「最近用过」排在后面）。
-/// 记录不存在时返回 `None`。
+/// 分配序号的同时读取数据库最终保留的标记，不为去重后的长文本再查询一次正文。
+#[derive(sqlx::FromRow)]
+pub(crate) struct CaptureState {
+    pub sync_seq: i64,
+    pub is_sensitive: bool,
+    pub is_favorite: bool,
+    pub group_id: Option<String>,
+    pub sync_key: Option<String>,
+}
+
 pub async fn assign_sync_seq(pool: &SqlitePool, item_id: &str) -> Result<Option<i64>> {
+    Ok(assign_capture(pool, item_id).await?.map(|row| row.sync_seq))
+}
+
+/// 给本机采集或主动分享的记录重新编号。记录不存在时回滚计数器。
+pub(crate) async fn assign_capture(
+    pool: &SqlitePool,
+    item_id: &str,
+) -> Result<Option<CaptureState>> {
     let mut tx = pool
         .begin()
         .await
@@ -24,14 +40,16 @@ pub async fn assign_sync_seq(pool: &SqlitePool, item_id: &str) -> Result<Option<
     .fetch_one(&mut *tx)
     .await
     .context("failed to advance the sync counter")?;
-    let updated = sqlx::query("UPDATE clipboard_items SET sync_seq = ? WHERE id = ?")
-        .bind(seq)
-        .bind(item_id)
-        .execute(&mut *tx)
-        .await
-        .context("failed to assign the sync sequence")?
-        .rows_affected();
-    if updated == 0 {
+    let updated = sqlx::query_as::<_, CaptureState>(
+        "UPDATE clipboard_items SET sync_seq = ? WHERE id = ? \
+         RETURNING sync_seq, is_sensitive, is_favorite, group_id, sync_key",
+    )
+    .bind(seq)
+    .bind(item_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .context("failed to assign the sync sequence")?;
+    if updated.is_none() {
         tx.rollback()
             .await
             .context("failed to roll back sync sequence update")?;
@@ -40,7 +58,7 @@ pub async fn assign_sync_seq(pool: &SqlitePool, item_id: &str) -> Result<Option<
     tx.commit()
         .await
         .context("failed to commit sync sequence update")?;
-    Ok(Some(seq))
+    Ok(updated)
 }
 
 /// 序号的代次：计数器那一行的创建时间。数据库重建（重装、清空数据）后会变，对端据此知道
@@ -64,11 +82,13 @@ pub async fn sync_counter(pool: &SqlitePool) -> Result<i64> {
     )
 }
 
-/// 补齐的候选：有序号、`cutoff` 之后用过、不是敏感内容也不是文件（这两类从不同步）。
+/// 普通模式只回看最近用过的记录。筛选模式按分享序号取最近的收藏、分组记录，
+/// 不能用原复制时间过滤今天才归组的旧记录。两种模式都排除敏感内容和文件。
 /// 宏形式便于 `concat!` 拼出静态 SQL。
 macro_rules! catch_up_filter {
     () => {
-        "sync_seq > ? AND COALESCE(last_used_at, updated_at) >= ? \
+        "sync_seq > ? AND CASE WHEN ? THEN (is_favorite = 1 OR group_id IS NOT NULL) \
+         ELSE COALESCE(last_used_at, updated_at) >= ? END \
          AND is_sensitive = 0 AND kind <> 'files'"
     };
 }
@@ -81,6 +101,7 @@ pub async fn catch_up_page(
     cutoff: DateTime<Utc>,
     total: i64,
     page: i64,
+    only_favorites_or_grouped: bool,
 ) -> Result<(Vec<(String, i64)>, bool)> {
     let floor: Option<i64> = sqlx::query_scalar(concat!(
         "SELECT sync_seq FROM clipboard_items WHERE ",
@@ -88,6 +109,7 @@ pub async fn catch_up_page(
         " ORDER BY sync_seq DESC LIMIT 1 OFFSET ?"
     ))
     .bind(after)
+    .bind(only_favorites_or_grouped)
     .bind(cutoff)
     .bind((total - 1).max(0))
     .fetch_optional(pool)
@@ -101,6 +123,7 @@ pub async fn catch_up_page(
         " ORDER BY sync_seq ASC LIMIT ?"
     ))
     .bind(start)
+    .bind(only_favorites_or_grouped)
     .bind(cutoff)
     .bind(page + 1)
     .fetch_all(pool)
@@ -226,25 +249,34 @@ mod tests {
         assign_sync_seq(&pool, "sensitive").await.unwrap();
         let cutoff = now - Duration::days(7);
 
-        let (page, more) = catch_up_page(&pool, 0, cutoff, 500, 3).await.unwrap();
+        let (page, more) = catch_up_page(&pool, 0, cutoff, 500, 3, false)
+            .await
+            .unwrap();
         let ids: Vec<_> = page.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["n0", "n1", "n2"]);
         assert!(more);
-        let (page, more) = catch_up_page(&pool, page[2].1, cutoff, 500, 3)
+        let (page, more) = catch_up_page(&pool, page[2].1, cutoff, 500, 3, false)
             .await
             .unwrap();
         assert_eq!(page.len(), 3);
         assert!(more);
-        let (page, more) = catch_up_page(&pool, page[2].1, cutoff, 500, 3)
+        let (page, more) = catch_up_page(&pool, page[2].1, cutoff, 500, 3, false)
             .await
             .unwrap();
         assert_eq!(page.len(), 1);
         assert!(!more);
 
         // 总量只取最新的 4 条。
-        let (page, _) = catch_up_page(&pool, 0, cutoff, 4, 10).await.unwrap();
+        let (page, _) = catch_up_page(&pool, 0, cutoff, 4, 10, false).await.unwrap();
         let ids: Vec<_> = page.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["n3", "n4", "n5", "n6"]);
+
+        // 收藏不刷新最后使用时间。范围筛选也要在 500 条窗口截断之前生效。
+        crate::db::items::set_item_favorite(&pool, "old", true)
+            .await
+            .unwrap();
+        let (page, _) = catch_up_page(&pool, 0, cutoff, 1, 10, true).await.unwrap();
+        assert_eq!(page, [("old".to_owned(), 1)]);
     }
 
     #[tokio::test]

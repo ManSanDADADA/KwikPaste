@@ -3,6 +3,85 @@ use sqlx::SqlitePool;
 
 use crate::db::models::ClipboardGroup;
 use crate::error::Result;
+use crate::sync::selection::Group;
+
+/// 同步只需要便携的分组字段，不读取图标内容。
+pub(crate) async fn sync_group(pool: &SqlitePool, id: &str) -> Result<Option<Group>> {
+    Ok(
+        sqlx::query_as("SELECT id, name, updated_at FROM clipboard_groups WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .context("failed to read group for sync")?,
+    )
+}
+
+/// 先复用同名分组，首次创建时沿用来源 UUID 以便跟随改名。排序、图标和显隐始终由本机决定。
+pub(crate) async fn resolve_synced_group(
+    pool: &SqlitePool,
+    id: &str,
+    name: &str,
+    version: chrono::DateTime<chrono::Utc>,
+) -> Result<(String, bool)> {
+    let existing: Option<Group> = sqlx::query_as(
+        "SELECT id, name, updated_at FROM clipboard_groups WHERE id = ? OR name = ? \
+         ORDER BY (name = ?) DESC, (id = ?) DESC, sort_order, created_at, id LIMIT 1",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(name)
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .context("failed to match incoming group")?;
+    if let Some(group) = existing {
+        if group.id != id || group.updated_at >= version {
+            return Ok((group.id, false));
+        }
+        sqlx::query(
+            "UPDATE clipboard_groups SET name = ?, updated_at = ? WHERE id = ? AND updated_at < ?",
+        )
+        .bind(name)
+        .bind(version)
+        .bind(id)
+        .bind(version)
+        .execute(pool)
+        .await
+        .context("failed to rename synced group")?;
+        return Ok((group.id, group.name != name));
+    }
+    let group = ClipboardGroup {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        icon: crate::ops::DEFAULT_CLIPBOARD_GROUP_ICON.to_owned(),
+        is_hidden: false,
+        sort_order: next_group_sort_order(pool).await?,
+        created_at: chrono::Utc::now(),
+        updated_at: version,
+    };
+    insert_group(pool, &group).await?;
+    Ok((group.id, true))
+}
+
+/// 组名更新只需携带一条可发送的记录。优先用小文本，不自动转发仅在本机接收的记录。
+pub(crate) async fn sync_representative(
+    pool: &SqlitePool,
+    id: &str,
+    text: bool,
+    image: bool,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM clipboard_items WHERE group_id = ? AND is_sensitive = 0 \
+         AND sync_seq IS NOT NULL AND ((kind = 'text' AND ?) OR (kind = 'image' AND ?)) \
+         ORDER BY (kind = 'text') DESC, size, sync_seq DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(text)
+    .bind(image)
+    .fetch_optional(pool)
+    .await
+    .context("failed to find group member for sync")?)
+}
 
 const LIST_GROUPS_SQL: &str =
     "SELECT id, name, icon, is_hidden, sort_order, created_at, updated_at FROM clipboard_groups \

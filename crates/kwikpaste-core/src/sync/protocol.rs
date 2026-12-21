@@ -114,6 +114,9 @@ pub enum RejectReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WireItem {
+    /// 仅在发送方开启按收藏 / 分组筛选时附带，旧设备忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<super::selection::Selection>,
     pub kind: ClipboardKind,
     pub sub_kind: Option<ClipboardSubKind>,
     /// 文本的源表示（纯文本 / HTML / RTF）；图片为空，内容在附件里。

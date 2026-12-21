@@ -143,6 +143,7 @@ fn incoming_settings_apply_without_echo() {
 fn item_plain(item_key: &str, text: &str) -> Vec<u8> {
     let entry = ItemEntry {
         item: WireItem {
+            selection: None,
             kind: ClipboardKind::Text,
             sub_kind: None,
             content: text.to_owned(),
@@ -178,6 +179,7 @@ async fn receive_since(
         since,
     };
     let options = ReceiveOptions {
+        remote_key: None,
         text: true,
         image: true,
         write_clipboard: false,
@@ -326,25 +328,25 @@ fn local_changes_stay_pending_until_the_server_takes_them() {
         };
         state::put(&pool, &row).await?;
         assert_eq!(
-            state::history_item_ids(&pool, true, true, true)
+            state::history_item_ids(&pool, true, true, true, false)
                 .await?
                 .len(),
             1
         );
         state::confirm(&pool, &row.entry_id, "item", &row.hlc).await?;
-        assert!(state::history_item_ids(&pool, true, true, true)
+        assert!(state::history_item_ids(&pool, true, true, true, false)
             .await?
             .is_empty());
 
         // 「同步全部历史」打开之前收藏的记录：服务器已有这条记录，收藏还要补传。
         crate::db::items::set_item_favorite(&pool, &item.id, true).await?;
         assert_eq!(
-            state::history_item_ids(&pool, true, true, true)
+            state::history_item_ids(&pool, true, true, true, false)
                 .await?
                 .len(),
             1
         );
-        assert!(state::history_item_ids(&pool, true, true, false)
+        assert!(state::history_item_ids(&pool, true, true, false, false)
             .await?
             .is_empty());
         let favorite = MetaEntry {
@@ -353,7 +355,7 @@ fn local_changes_stay_pending_until_the_server_takes_them() {
             value: json!(true),
         };
         entries::local_meta(&pool, &keys, favorite, hlc(7)).await?;
-        assert!(state::history_item_ids(&pool, true, true, true)
+        assert!(state::history_item_ids(&pool, true, true, true, false)
             .await?
             .is_empty());
         Ok(())
@@ -373,6 +375,74 @@ fn history_off_takes_only_records_captured_after_joining() {
     });
 }
 
+#[test]
+fn legacy_images_are_rechecked_only_for_the_origin_and_selected_scope() {
+    on_core(|core| async move {
+        let pool = core.0.db.pool().await;
+        let item = core
+            .build_item(&crate::clipboard::ClipboardPayload::Image(
+                crate::clipboard::ImagePayload {
+                    bytes: crate::testing::sample_png(2, 2),
+                    width: 2,
+                    height: 2,
+                },
+            ))?
+            .unwrap();
+        core.store_item(item.clone(), None).await?;
+        let key = state::key_of(&item);
+        let row = RemoteStateRow {
+            entry_id: keys().item_id(&key),
+            item_key: Some(key.clone()),
+            kind: "item".into(),
+            field: String::new(),
+            value: None,
+            hlc: hlc(23),
+        };
+        state::put(&pool, &row).await?;
+        state::recheck_legacy_images(&pool, "other", false).await?;
+        state::recheck_legacy_images(&pool, "peer", true).await?;
+        assert_eq!(state::get(&pool, &row.entry_id).await?.unwrap(), row);
+        state::recheck_legacy_images(&pool, "peer", false).await?;
+        assert_eq!(
+            state::get(&pool, &row.entry_id).await?.unwrap().kind,
+            state::PENDING
+        );
+        entries::note_own_item(&pool, &keys(), &item_plain(&key, "confirmed"), &row.hlc).await?;
+        assert!(state::history_item_ids(&pool, true, true, true, false)
+            .await?
+            .is_empty());
+        Ok(())
+    });
+}
+
+#[test]
+fn metadata_can_replay_after_an_interrupted_write() {
+    on_core(|core| async move {
+        let pool = core.0.db.pool().await;
+        let key = "text:apply-note";
+        receive(&core, &keys(), key, 10).await?;
+        let entry = MetaEntry {
+            item_key: key.into(),
+            field: "note".into(),
+            value: json!("retry me"),
+        };
+        sqlx::query("CREATE TRIGGER deny_note BEFORE UPDATE OF note ON clipboard_items BEGIN SELECT RAISE(ABORT,'test write error'); END")
+            .execute(&pool).await?;
+        assert!(
+            entries::apply_meta(&core.0, &keys(), &hlc(12), entry.clone())
+                .await
+                .is_err()
+        );
+        sqlx::query("DROP TRIGGER deny_note").execute(&pool).await?;
+        assert!(entries::apply_meta(&core.0, &keys(), &hlc(12), entry).await?);
+        assert_eq!(
+            find(&core, key).await?.unwrap().note.as_deref(),
+            Some("retry me")
+        );
+        Ok(())
+    });
+}
+
 /// 远程同步先收到的记录（压缩图片的指纹变了，来源指纹在 `sync_key`）不会被局域网补齐再插一遍。
 #[test]
 fn lan_catch_up_skips_records_received_remotely() {
@@ -385,6 +455,7 @@ fn lan_catch_up_skips_records_received_remotely() {
         );
         receive(&core, &keys, &key, 10).await?;
         let wire = WireItem {
+            selection: None,
             kind: ClipboardKind::Text,
             sub_kind: None,
             content: original.into(),
@@ -402,6 +473,7 @@ fn lan_catch_up_skips_records_received_remotely() {
             Vec::new(),
             false,
             ReceiveOptions {
+                remote_key: None,
                 text: true,
                 image: true,
                 write_clipboard: false,

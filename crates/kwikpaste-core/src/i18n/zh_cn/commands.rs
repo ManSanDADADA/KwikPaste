@@ -62,6 +62,7 @@ pub fn label(key: Key) -> &'static str {
         }
         Key::RemoteUnreachable => "连不上同步服务器，请检查网络和服务器地址",
         Key::RemoteServerError => "同步服务器出错了，请稍后再试",
+        Key::RemoteLocalStorageError => "无法读写本机同步数据，请检查磁盘空间和文件占用后重试",
         Key::RemoteServerToken => "服务器令牌不正确",
         Key::RemoteRevoked => "本机已不在同步组里",
         Key::RemoteCodeInvalid => "配对码无效或已过期",

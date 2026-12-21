@@ -15,6 +15,104 @@ use crate::presenter::ClipboardItemView;
 use crate::settings::Language;
 use crate::testing::{block_on, sample_png, Fixture};
 
+mod remote_server;
+
+fn new_group(core: &Core, name: &str) -> String {
+    block_on(core.create_group(crate::ops::ClipboardGroupInput {
+        name: name.into(),
+        icon: String::new(),
+        is_hidden: false,
+    }))
+    .unwrap()
+    .id
+}
+
+/// 按范围筛选的通道只发送主动选中的记录，补发不覆盖对端剪贴板。
+fn check_selection(a: &Device, b: &Device) {
+    let before = b.fixture.clipboard.snapshot().text;
+    let ignored = store(&a.core, text("ordinary"));
+    block_on(a.core.toggle_pinned(&ignored)).unwrap();
+    let favorite = store(&a.core, text("favorite"));
+    block_on(a.core.toggle_favorite(&favorite)).unwrap();
+    let grouped = store(&a.core, text("for work"));
+    let group = new_group(&a.core, "工作");
+    block_on(a.core.set_item_group(&grouped, &group)).unwrap();
+    wait_until("favorite and group", || {
+        find_text(&b.core, "favorite").is_some_and(|v| v.item.is_favorite)
+            && find_text(&b.core, "for work").is_some_and(|v| v.item.group_id.is_some())
+    });
+    assert!(find_text(&b.core, "ordinary").is_none());
+    assert_eq!(before, b.fixture.clipboard.snapshot().text);
+    let groups = block_on(b.core.list_groups()).unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].name, "工作");
+    block_on(a.core.update_group(
+        &group,
+        crate::ops::ClipboardGroupInput {
+            name: "工作资料".into(),
+            icon: String::new(),
+            is_hidden: false,
+        },
+    ))
+    .unwrap();
+    wait_until("rename synced group", || {
+        block_on(b.core.list_groups())
+            .unwrap()
+            .iter()
+            .any(|g| g.id == group && g.name == "工作资料")
+    });
+    assert_eq!(
+        find_text(&b.core, "for work")
+            .unwrap()
+            .item
+            .group_id
+            .as_deref(),
+        Some(groups[0].id.as_str())
+    );
+    let existing = new_group(&b.core, "已有");
+    let target = new_group(&a.core, "已有");
+    block_on(a.core.set_item_group(&grouped, &target)).unwrap();
+    wait_until("move reuses local group", || {
+        find_text(&b.core, "for work")
+            .is_some_and(|v| v.item.group_id.as_deref() == Some(&existing))
+    });
+    assert_eq!(block_on(b.core.list_groups()).unwrap().len(), 2);
+    assert_eq!(store(&a.core, text("for work")), grouped);
+    wait_until("recopy selected item", || {
+        b.fixture.clipboard.snapshot().text.as_deref() == Some("for work")
+    });
+    assert_eq!(views(&b.core).len(), 2);
+}
+
+#[test]
+fn lan_shares_favorites_and_groups_without_changing_the_peers_clipboard_on_move() {
+    let a = device_with("A", json!({"onlyFavoritesOrGrouped":true}), None);
+    let b = device("B");
+    pair(&a, &b);
+    check_selection(&a, &b);
+    shutdown(&[&a, &b]);
+}
+
+#[test]
+fn lan_catch_up_filters_before_paging_and_creates_the_group() {
+    let a = device_with("A", json!({"onlyFavoritesOrGrouped":true}), None);
+    let group = new_group(&a.core, "常用");
+    let chosen = store(&a.core, text("chosen"));
+    block_on(a.core.set_item_group(&chosen, &group)).unwrap();
+    store(&a.core, text("unselected"));
+    let b = device("B");
+    let (id, _) = pair(&a, &b);
+    wait_until("filtered history", || watermark(&b.core, &id) >= 3);
+    assert_eq!(views(&b.core).len(), 1);
+    assert!(find_text(&b.core, "chosen")
+        .unwrap()
+        .item
+        .group_id
+        .is_some());
+    assert_eq!(block_on(b.core.list_groups()).unwrap()[0].name, "常用");
+    shutdown(&[&a, &b]);
+}
+
 struct Device {
     fixture: Fixture,
     core: Core,

@@ -225,11 +225,7 @@ impl Preferences {
         } else {
             key("setup.settingsOn")
         };
-        let upload = if scope.history && remote.full_history {
-            key("setup.upload")
-        } else {
-            key("setup.noUpload")
-        };
+        let upload = scope.upload_note(remote);
         let submit = Button::new(
             "remote-submit",
             if joining {

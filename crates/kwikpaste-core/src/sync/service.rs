@@ -2198,12 +2198,15 @@ mod tests {
             let sender = tokio::spawn(super::super::send_captures(shared.clone(), capture_rx));
             shared
                 .captures
-                .try_send((Some(1), Some(image), u64::MAX))
+                .try_send((Some(1), Some(image), u64::MAX, true))
                 .unwrap();
-            shared.captures.try_send((Some(2), None, u64::MAX)).unwrap();
             shared
                 .captures
-                .try_send((Some(3), Some(text), u64::MAX))
+                .try_send((Some(2), None, u64::MAX, true))
+                .unwrap();
+            shared
+                .captures
+                .try_send((Some(3), Some(text), u64::MAX, true))
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(50)).await;
             let overtook_image = messages.try_recv().is_ok();
@@ -2245,6 +2248,7 @@ mod tests {
                 let (mut sender, mut receiver) = secure_pair().await;
                 let push = Message::Push {
                     item: super::super::protocol::WireItem {
+                        selection: None,
                         kind: crate::db::models::ClipboardKind::Text,
                         sub_kind: None,
                         content: "received while storage is unavailable".to_owned(),

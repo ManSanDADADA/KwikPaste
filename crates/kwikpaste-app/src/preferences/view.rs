@@ -727,6 +727,9 @@ impl Preferences {
                     if matches!(event, CoreEvent::RemoteSyncChanged) {
                         this.refresh_remote_state(window, cx);
                     }
+                    if let CoreEvent::RemotePairingEnded { device_id } = event {
+                        this.remote_pairing_ended(device_id.as_deref(), window, cx);
+                    }
                     if matches!(event, CoreEvent::WeTypeChanged) && this.tab == TabId::Extensions {
                         cx.notify();
                     }

@@ -65,7 +65,8 @@ B 字节：体（密文）
 {
   "protocol": { "min": 1, "max": 1 },
   "mode": "official",
-  "serverVersion": "1.0.0",
+  "serverVersion": "1.4.0",
+  "capabilities": { "snapshot": true, "invitationId": true },
   "policy": {
     "history": false,
     "meta": false,
@@ -75,11 +76,14 @@ B 字节：体（密文）
     "imageMaxBytes": 2097152,
     "imageCompress": { "maxSide": 1920, "quality": 70 },
     "maxEntryBytes": 1048576,
-    "maxDevices": 10
+    "maxDevices": 10,
+    "maxBatchFrames": 1200
   }
 }
 ```
 
+- `capabilities` 及其字段可选，缺省视为不支持。`snapshot` 启用一次性设置快照，`invitationId` 启用邀请状态通知与精确撤销。
+- `policy.maxBatchFrames` 可选，当前等于设备 10 分钟上传额度。客户端按此上限拆分批次，自部署默认省略。
 - `images`：`"off"` 不收图片；`"live"` 只转发给在线设备、不存储；`"stored"` 存储，可补齐。
 - `imageCompress` 非空时客户端**必须**按它压缩（§6.3）；为空时按用户自己的选择。
 - `textRetentionHours` 为 `null` 时永久保留；`history` / `meta` 为假时客户端不提供对应选项。
@@ -94,9 +98,9 @@ B 字节：体（密文）
 
 ### 4.3 配对码
 
-- `POST /v1/pairing`（成员）→ `{"code": "12345678", "expiresAt": "<RFC3339>"}`：8 位数字，5 分钟有效、最多尝试 5 次；
+- `POST /v1/pairing`（成员）→ `{"code": "12345678", "expiresAt": "<RFC3339>", "invitationId": "<uuid>"}`。8 位数字，5 分钟有效、最多尝试 5 次。
   每组同一时间只有一个有效码，新申请替换旧的。服务器记下是哪台设备申请的（邀请方）。
-- `DELETE /v1/pairing`（成员）：作废当前配对码。
+- `DELETE /v1/pairing?invitationId=<uuid>` 只撤销当前成员自己申请且 ID 匹配的邀请，未匹配也返回成功。旧客户端省略 ID 时只撤销当前成员自己的邀请。被撤销或替换的邀请不能继续配对。旧服务器不返回邀请 ID。
 
 ### 4.4 加入 `POST /v1/join`
 
@@ -158,6 +162,8 @@ B 字节：体（密文）
 结果中（额度带 `retryAt`）；官方服务器整个请求超过 8 MiB 回 413，帧截断回 400（之前的帧已经处理）。自部署不限帧数，只限单帧。
 上传方断开不会让已经写入的条目漏发：存储和转发在服务器上一起做完。
 
+支持可选请求头 `X-KwikPaste-Frame-Count`，值为本次请求的帧数。带此头时服务器先为整批预留频率额度，余额不足则在处理首帧之前返回 429 和 `Retry-After`，避免重复投递实时图片。声明值超过 `maxBatchFrames` 返回 413。声明与实际数量不符返回 400，不回滚已处理的帧。省略此头时保留逐帧计数行为。
+
 转发出去的条目沿用上传方的 `live`（缺省为真），所以补传历史必须带 `live: false`，只有刚采集的记录才是 `live: true`。
 图片额度只按至少有一台设备收到的图片计一次；额度和按 IP 的限制存在内存里，服务器重启后清零。
 
@@ -170,12 +176,14 @@ B 字节：体（密文）
    `items=none` 时跳过 `kind = item | meta`，只发设置（第一次连接、不同步历史时用）。
 2. `{"type": "synced", "seq": <当前最大 seq>}`：补齐结束，客户端把游标推进到这里。
 3. **实时**：新条目 `{"type": "entry", ..., "live": true, "seq": 13 | null}`（不存储的图片 `seq` 为 null）。
-4. `{"type": "pairRequest", "session", "deviceId", "spake"}`：有设备用本机申请的配对码加入（§4.4）。
-5. `{"type": "devices"}`：成员或在线状态变了，客户端重新拉 `GET /v1/devices`。
+4. `{"type": "pairRequest", "session", "deviceId", "spake", "invitationId"}` 表示有设备用本机申请的配对码加入（§4.4）。邀请 ID 可选。
+5. `{"type": "devices"}` 表示成员或在线状态变化，客户端重新拉 `GET /v1/devices`。邀请被替换时只通知原邀请方，附带 `invitationId` 和 `invitationStatus: "replaced"`。加入成功时通知组内设备，附带 `invitationId`、`invitationStatus: "consumed"` 和加入方的 `deviceId`。邀请方仅在 ID 匹配时清除本机显示的配对码，已登记设备重新加入时同样处理。
 6. `{"type": "ping"}`：每 240 秒一次。客户端 300 秒没收到任何字节就断开重连。
 7. `{"type": "revoked"}`：本机被移除，之后服务器关闭连接。
 
 - 每台设备只保留一条事件流，新的替换旧的。
+- 支持 `snapshot` 时，客户端预拉设置可用 `GET /v1/events?after=0&items=none&snapshot=true`。服务器补齐后发出 `synced` 并结束，不登记在线、不接收实时帧、不替代已有的实时流。客户端不据此更新普通同步游标。
+- 补齐中读取密文文件失败时，服务器重新核对该版本是否仍需投递。仍有效或无法确认时中断流，不发后续条目和 `synced`。客户端从最后成功处理的序号重连。
 - `after` 大于服务器当前最大 `seq`（服务器数据重置过）时按 0 处理。
 - 补齐按 `seq` 从小到大发，实时条目要等 `synced` 之后才发：`seq` 非空的条目（补齐和实时）客户端处理完就把游标推进到它，
   补齐被打断时从游标接着补。
@@ -206,12 +214,20 @@ JSON `{"item": <WireItem，同 PROTOCOL.md §4>, "itemKey": "...", "capturedAt":
 二进制是图片字节。`class` 按 `item.kind` 取 `text` / `image`。只发本机能同步的记录：文本 / 图片、不是敏感内容、不是文件，
 并且对应的「同步文本 / 同步图片」开着。
 
+开启「只同步收藏和分组」后，只发送本机已收藏或已归入分组且满足上述条件的记录。`WireItem` 增加可选字段 `selection`，随正文一起加密，旧客户端可忽略。字段示例如下。
+
+```json
+{"selection":{"favorite":true,"group":{"id":"<uuid>","name":"工作","updatedAt":"<RFC3339>"}}}
+```
+
+`group` 可省略。接收方可复用同名分组，或按 UUID 创建、更新对应分组。手动收藏、归组触发的补发使用 `live: false`，不写入接收方系统剪贴板。不发送分组图标、显示顺序、显隐状态或自动分组规则。服务器继续按已有 `item` 规则存转，官方模式不新增独立的元数据条目。
+
 ### 6.2 元数据（`kind = meta`，只在自部署 + 同步全部历史时）
 
 每个字段一个条目：`{"itemKey", "field": "favorite" | "pinned" | "note" | "deleted", "value": true | false | "备注" | null}`。
 
 - 用户手动收藏 / 取消、置顶 / 取消、改备注、删除单条记录时上传。自动清理和「清空历史」只在本机生效，不上传。
-  手动排序（`pin_order` / `favorite_order`）和分组不同步。
+  手动排序（`pin_order` / `favorite_order`）不同步。分组信息只通过 §6.1 的可选字段传输。
 - 接收方按 itemKey（`COALESCE(sync_key, kind || ':' || content_hash)`）找行，HLC 比本地记录的新才应用。
   还没收到对应记录时先存进 `remote_sync_state`，记录到了再补上。
 - `deleted = true` 且它的 HLC 比这条记录最后一次的 HLC 新时删除本地行；之后又收到更新的记录条目（有人再次复制）就重新插入。
@@ -250,7 +266,10 @@ JSON `{"item": <WireItem，同 PROTOCOL.md §4>, "itemKey": "...", "capturedAt":
   （`remote_sync_state` 里 `kind = pending`），断网、退出也不丢；每次补齐结束后重发待发的元数据，并上传服务器还没收下的记录。
   收到的记录（没有 `sync_seq`）不再上传。上传串行执行，排队的条目合并进下一个请求；历史每页最多 50 条、约一个请求的体积，
   页与页之间先发排队的实时内容。
+- **发送范围**由本机选择。旧配置默认关闭 `onlyFavoritesOrGrouped`，局域网和远程各自独立。范围限制同样覆盖历史、备注、收藏、置顶和待发重试。
+  记录版本的 `value` 为 `true` 表示已随记录发送过 `selection`，旧记录仍为 NULL。初次启用筛选并同步历史时给旧的本机记录补发一次对应分组。
 - **何时补齐**：从游标开始（第一次是 0），第一次补齐完成之前 `items` 按「同步全部历史」取 `all` / `none`，之后都用 `items=all`。
+  本机写入暂时失败时从上一条成功记录重连。补齐期间在内存中逐条推进，每 50 条或约 250 毫秒合并保存进度并刷新列表，收到 `synced` 或关闭连接时保存剩余进度。
 - **收到记录**：`live = true` 的按局域网实时推送处理（入库、按设置写剪贴板、60 秒回声过滤）；`live = false` 只在本机没有同内容时插入，
   不同步全部历史的设备只收加入同步组之后采集的。
   局域网和远程同时开时同一条会到两次：本机已有同一内容且更新时间不早于 `capturedAt` 就跳过；`skip` 只列局域网真会送到的设备。

@@ -70,7 +70,7 @@ pub(crate) struct CoreInner {
     /// 远程同步：本机凭据随 core 读入，网络部分由宿主启用。
     pub(crate) remote: crate::sync::remote::RemoteService,
     pub(crate) watcher_pause: WatcherPause,
-    /// 去重入库串行执行，见 [`clipboard::persist::store_and_emit`]。
+    /// 去重入库串行执行，见 [`clipboard::persist::store`]。
     pub(crate) upsert_lock: tokio::sync::Mutex<()>,
     /// 快速粘贴进行中：上一次还没粘完时新的触发直接忽略，避免连按叠出多次粘贴。
     pub(crate) quick_paste_running: AtomicBool,

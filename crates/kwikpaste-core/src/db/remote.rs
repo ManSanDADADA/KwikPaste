@@ -10,12 +10,14 @@ use sqlx::SqlitePool;
 
 use crate::db::models::{ClipboardItem, ClipboardKind};
 use crate::error::Result;
+use crate::settings::RemoteSync;
 
 /// 本机改的记录与元数据、服务器还没收下时行的 `kind`；收下后改回 `item` / `meta`（[`confirm`]）。
 pub const PENDING: &str = "pending";
 
 /// `remote_sync_state` 的一行。`kind` 是 `item` / `meta` / `settings` / [`PENDING`]：记录行的 `field`
-/// 为空串、没有 `value`；设置行没有 `item_key`，`field` 是 JSON 指针。`value` 是 JSON 文本。
+/// 为空串，`value` 记录是否携带收藏和分组，旧版保持 NULL；
+/// 设置行没有 `item_key`，`field` 是 JSON 指针。`value` 是 JSON 文本。
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 pub struct RemoteStateRow {
     pub entry_id: String,
@@ -86,6 +88,29 @@ pub async fn confirm(pool: &SqlitePool, entry_id: &str, kind: &str, hlc: &str) -
     .execute(pool)
     .await
     .context("failed to confirm remote sync state")?;
+    Ok(())
+}
+
+/// 旧版把本机跳过的超限图片也记作已上传。只在用户主动扩大图片范围、从头补齐之前复查：
+/// 仅将本机的旧版图片标记为待核对，同一版本确实在服务器上时，补齐会直接确认，不重新上传。
+pub(crate) async fn recheck_legacy_images(
+    pool: &SqlitePool,
+    device_id: &str,
+    selected_only: bool,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE remote_sync_state SET kind = 'pending', value = 'false', updated_at = ? \
+         WHERE kind = 'item' AND value IS NULL AND field = '' AND substr(hlc, 18) = ? \
+         AND item_key IN (SELECT COALESCE(sync_key, 'image:' || content_hash) FROM clipboard_items \
+           WHERE kind = 'image' AND is_sensitive = 0 AND origin_device_id IS NULL \
+           AND (NOT ? OR is_favorite = 1 OR group_id IS NOT NULL))",
+    )
+    .bind(Utc::now())
+    .bind(device_id)
+    .bind(selected_only)
+    .execute(pool)
+    .await
+    .context("failed to recheck legacy image upload state")?;
     Ok(())
 }
 
@@ -177,6 +202,46 @@ pub async fn item_key(pool: &SqlitePool, id: &str) -> Result<Option<String>> {
     .context("failed to read clipboard item sync key")?)
 }
 
+/// 元数据与删除沿用正文的发送范围。删除前取键，删除后不再依赖剪贴板行。
+pub(crate) async fn shareable_key(
+    pool: &SqlitePool,
+    id: &str,
+    remote: &RemoteSync,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(sync_key, kind || ':' || content_hash) FROM clipboard_items \
+         WHERE id = ? AND is_sensitive = 0 AND ((kind = 'text' AND ?) OR (kind = 'image' AND ?)) \
+         AND (NOT ? OR is_favorite = 1 OR group_id IS NOT NULL)",
+    )
+    .bind(id)
+    .bind(remote.text)
+    .bind(remote.image)
+    .bind(remote.only_favorites_or_grouped)
+    .fetch_optional(pool)
+    .await
+    .context("failed to check sync eligibility")?)
+}
+
+/// 按来源键复查待发的记录，覆盖排队期间新增的敏感标记、移出分组与取消收藏。
+pub(crate) async fn shareable(pool: &SqlitePool, key: &str, remote: &RemoteSync) -> Result<bool> {
+    let (kind, hash) = key.split_once(':').unwrap_or_default();
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM clipboard_items \
+         WHERE (sync_key = ? OR (sync_key IS NULL AND content_hash = ? AND kind = ?)) \
+         AND is_sensitive = 0 AND ((kind = 'text' AND ?) OR (kind = 'image' AND ?)) \
+         AND (NOT ? OR is_favorite = 1 OR group_id IS NOT NULL))",
+    )
+    .bind(key)
+    .bind(hash)
+    .bind(kind)
+    .bind(remote.text)
+    .bind(remote.image)
+    .bind(remote.only_favorites_or_grouped)
+    .fetch_one(pool)
+    .await
+    .context("failed to recheck sync eligibility")?)
+}
+
 /// 收到的记录记下来源设备的 itemKey；与自己的 `kind:content_hash` 相同或已经记过时不动。
 pub async fn set_sync_key(pool: &SqlitePool, id: &str, item_key: &str) -> Result<()> {
     sqlx::query(
@@ -199,24 +264,32 @@ pub async fn history_item_ids(
     text: bool,
     image: bool,
     meta: bool,
+    only_favorites_or_grouped: bool,
 ) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "WITH c AS (SELECT id, updated_at, is_favorite, is_pinned, note, \
+        "WITH c AS (SELECT id, updated_at, is_favorite, is_pinned, note, origin_device_id, sync_seq, \
              COALESCE(sync_key, kind || ':' || content_hash) AS item_key FROM clipboard_items \
-             WHERE ((kind = 'text' AND ?) OR (kind = 'image' AND ?)) AND is_sensitive = 0) \
+             WHERE ((kind = 'text' AND ?) OR (kind = 'image' AND ?)) AND is_sensitive = 0 \
+             AND (NOT ? OR is_favorite = 1 OR group_id IS NOT NULL)) \
          SELECT id FROM c \
-         WHERE NOT EXISTS (SELECT 1 FROM remote_sync_state AS s \
-             WHERE s.kind = 'item' AND s.item_key = c.item_key) \
+         WHERE (c.origin_device_id IS NULL OR c.sync_seq IS NOT NULL OR EXISTS (\
+             SELECT 1 FROM remote_sync_state AS local \
+             WHERE local.item_key = c.item_key AND local.field = '' AND local.kind IN ('pending','item'))) \
+         AND (NOT EXISTS (SELECT 1 FROM remote_sync_state AS s \
+             WHERE s.kind = 'item' AND s.item_key = c.item_key \
+               AND (NOT ? OR c.origin_device_id IS NOT NULL OR s.value = 'true')) \
          OR (? AND ((c.is_favorite AND NOT EXISTS (SELECT 1 FROM remote_sync_state AS s \
                  WHERE s.item_key = c.item_key AND s.field = 'favorite')) \
              OR (c.is_pinned AND NOT EXISTS (SELECT 1 FROM remote_sync_state AS s \
                  WHERE s.item_key = c.item_key AND s.field = 'pinned')) \
              OR (c.note IS NOT NULL AND NOT EXISTS (SELECT 1 FROM remote_sync_state AS s \
-                 WHERE s.item_key = c.item_key AND s.field = 'note')))) \
+                 WHERE s.item_key = c.item_key AND s.field = 'note'))))) \
          ORDER BY updated_at ASC",
     )
     .bind(text)
     .bind(image)
+    .bind(only_favorites_or_grouped)
+    .bind(only_favorites_or_grouped)
     .bind(meta)
     .fetch_all(pool)
     .await

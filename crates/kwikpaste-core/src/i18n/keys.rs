@@ -74,6 +74,7 @@ pub enum CommandKey {
     RemoteInvalidUrl,
     RemoteUnreachable,
     RemoteServerError,
+    RemoteLocalStorageError,
     RemoteServerToken,
     RemoteRevoked,
     RemoteCodeInvalid,

@@ -812,6 +812,9 @@ impl Core {
         self.hop(async move {
             let pool = core.0.db.pool().await;
             let favorite = toggle_item_favorite(&pool, &id).await?;
+            if favorite {
+                crate::sync::on_selected(&core.0, &pool, &id).await;
+            }
             remote::meta_changed(&core.0, &pool, &id, MetaChange::Favorite(favorite)).await;
             Ok(favorite)
         })
@@ -856,15 +859,15 @@ impl Core {
             let pool = core.0.db.pool().await;
             let normalized = normalize_note(note.as_deref());
             update_item_note(&pool, &id, normalized).await?;
-            let change = MetaChange::Note(normalized.map(str::to_owned));
-            remote::meta_changed(&core.0, &pool, &id, change).await;
-
             let mut auto_favorited = false;
             if normalized.is_some() && core.0.settings.snapshot().clipboard.content.auto_favorite {
                 mark_item_favorite(&pool, &id).await?;
+                crate::sync::on_selected(&core.0, &pool, &id).await;
                 remote::meta_changed(&core.0, &pool, &id, MetaChange::Favorite(true)).await;
                 auto_favorited = true;
             }
+            let change = MetaChange::Note(normalized.map(str::to_owned));
+            remote::meta_changed(&core.0, &pool, &id, change).await;
             Ok(UpdateNoteResult {
                 note: normalized.map(str::to_owned),
                 auto_favorited,
@@ -932,7 +935,9 @@ impl Core {
                 return Err(AppError::Clipboard("分组不存在".to_owned()));
             }
 
-            update_item_group(&pool, &id, Some(&group_id)).await
+            update_item_group(&pool, &id, Some(&group_id)).await?;
+            crate::sync::on_selected(&core.0, &pool, &id).await;
+            Ok(())
         })
         .await
     }
@@ -952,7 +957,8 @@ impl Core {
         let id = id.to_owned();
         self.hop(async move {
             let item_key = if remote::tracks_meta(&core.0) {
-                crate::db::remote::item_key(&core.0.db.pool().await, &id).await?
+                let remote = core.settings().sync.remote;
+                crate::db::remote::shareable_key(&core.0.db.pool().await, &id, &remote).await?
             } else {
                 None
             };

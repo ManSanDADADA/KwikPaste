@@ -75,6 +75,10 @@ pub enum CoreEvent {
     /// 远程同步状态变了（启停、连接状态、设备、配对码、额度、历史上传进度、最近同步时间），
     /// 偏好页需要时用 [`crate::Core::remote_sync_state`] 重新取。
     RemoteSyncChanged,
+    /// 服务器已消费或替换本机显示的邀请。消费时携带加入方的设备 id，包含同一台设备重新配对。
+    RemotePairingEnded {
+        device_id: Option<String>,
+    },
     /// 本机被组里另一台设备移出同步组，远程同步已停：偏好页没开着时用户也要知道。
     RemoteSyncRevoked,
     /// 别的设备用本机配对码配对成功（1.x `sync://lan-paired`）。

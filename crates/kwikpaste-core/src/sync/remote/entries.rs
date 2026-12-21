@@ -59,6 +59,8 @@ pub(super) struct MetaEntry {
 /// 一个待上传的帧。帧头里的 `live` 在发出时才定（见 [`LIVE_WINDOW`]）。
 pub(super) struct Outgoing {
     pub entry_id: String,
+    /// 仅用于发出前本机复查，不写入明文帧头。
+    pub item_key: Option<String>,
     pub kind: &'static str,
     pub class: &'static str,
     pub hlc: String,
@@ -66,6 +68,34 @@ pub(super) struct Outgoing {
     pub live_since: Option<Instant>,
     pub skip: Vec<String>,
     pub body: Vec<u8>,
+}
+
+/// 准备图片和等待退避期间用户可能改变同步范围。重发旧待发元数据时也必须复查。
+pub(super) async fn allow_send(core: &CoreInner, frame: &Outgoing) -> anyhow::Result<bool> {
+    let remote = core.settings.snapshot().sync.remote;
+    if core.offline() || !remote.enabled {
+        return Ok(false);
+    }
+    let Some(item_key) = &frame.item_key else {
+        return Ok(remote.settings);
+    };
+    let pool = core.db.pool().await;
+    if frame.kind == META {
+        if !remote.full_history {
+            return Ok(false);
+        }
+        let Some(row) = state::get(&pool, &frame.entry_id).await? else {
+            return Ok(false);
+        };
+        if row.hlc != frame.hlc || row.kind != state::PENDING {
+            return Ok(false);
+        }
+        if row.field == DELETED {
+            // 删除前已按范围筛过，不能要求记录仍然存在。
+            return Ok(true);
+        }
+    }
+    Ok(state::shareable(&pool, item_key, &remote).await?)
 }
 
 impl Outgoing {
@@ -127,9 +157,16 @@ pub(super) async fn item_frame(
     track: bool,
 ) -> anyhow::Result<Option<Outgoing>> {
     let remote = core.settings.snapshot().sync.remote;
+    if !engine::is_syncable_types(item, remote.text, remote.image)
+        || !engine::in_scope(item, remote.only_favorites_or_grouped)
+    {
+        return Ok(None);
+    }
     let (compress, image_limit) =
         image_plan(policy, remote.image_quality, remote.max_image_bytes());
-    let Some((mut wire, mut bytes)) = engine::wire_from_item(core, item, u64::MAX).await? else {
+    let Some((mut wire, mut bytes)) =
+        engine::wire_for_scope(core, item, u64::MAX, remote.only_favorites_or_grouped).await?
+    else {
         return Ok(None);
     };
 
@@ -181,10 +218,19 @@ pub(super) async fn item_frame(
     }
 
     if track {
-        note_item(&core.db.pool().await, keys, &item_key, &hlc, state::PENDING).await?;
+        note_item(
+            &core.db.pool().await,
+            keys,
+            &item_key,
+            &hlc,
+            state::PENDING,
+            entry.item.selection.is_some(),
+        )
+        .await?;
     }
     Ok(Some(Outgoing {
         entry_id,
+        item_key: Some(item_key),
         kind: ITEM,
         class: if item.kind == ClipboardKind::Image {
             "image"
@@ -212,6 +258,7 @@ pub(super) fn meta_frame(
     )?;
     Ok(Outgoing {
         entry_id,
+        item_key: Some(entry.item_key.clone()),
         kind: META,
         class: "none",
         hlc,
@@ -279,12 +326,13 @@ async fn record_meta(
 
 /// 记下一条记录最后一次的 HLC（只往新的走）。`kind` 是 [`ITEM`]（服务器上已经有这一版），
 /// 或本机刚采集、还没被服务器收下的 [`state::PENDING`]。
-async fn note_item(
+pub(super) async fn note_item(
     pool: &SqlitePool,
     keys: &GroupKeys,
     item_key: &str,
     hlc: &str,
     kind: &str,
+    selected: bool,
 ) -> crate::error::Result<()> {
     let entry_id = keys.item_id(item_key);
     if let Some(row) = state::get(pool, &entry_id).await? {
@@ -299,7 +347,7 @@ async fn note_item(
             kind: kind.to_owned(),
             item_key: Some(item_key.to_owned()),
             field: String::new(),
-            value: None,
+            value: Some(selected.to_string()),
             hlc: hlc.to_owned(),
         },
     )
@@ -318,13 +366,26 @@ pub(super) async fn note_own_item(
     #[serde(rename_all = "camelCase")]
     struct Key {
         item_key: String,
+        item: Flags,
+    }
+    #[derive(Deserialize)]
+    struct Flags {
+        selection: Option<serde::de::IgnoredAny>,
     }
 
     let (json, _) = unpack(plain)?;
     let key: Key = serde_json::from_slice(json).context("invalid record entry")?;
     // 上传其实成功了、只是没等到响应（退出、断网）时，本机这一版还记着待发。
     state::confirm(pool, &keys.item_id(&key.item_key), ITEM, hlc).await?;
-    note_item(pool, keys, &key.item_key, hlc, ITEM).await?;
+    note_item(
+        pool,
+        keys,
+        &key.item_key,
+        hlc,
+        ITEM,
+        key.item.selection.is_some(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -340,7 +401,7 @@ pub(super) struct Incoming<'a> {
 /// 入库一条收到的记录。`live` 的按实时推送处理（写剪贴板、回声过滤），补齐的只在本机还没有时插入；
 /// 本机已有同一记录且更新时间不早于 `capturedAt`（局域网先送到了）时跳过。`meta` 打开时比它新的
 /// 删除墓碑挡住它，入库后补上先到的元数据；`track`（服务器存储历史）时记下它的 HLC。
-/// 返回本机记录的元数据是否变了。
+/// 返回是否需要合并刷新列表（补齐插入或元数据变化）。
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn receive_item(
     core: &Arc<CoreInner>,
@@ -354,7 +415,7 @@ pub(super) async fn receive_item(
     meta: bool,
 ) -> anyhow::Result<bool> {
     let (json, binary) = unpack(plain)?;
-    let entry: ItemEntry = serde_json::from_slice(json).context("invalid record entry")?;
+    let mut entry: ItemEntry = serde_json::from_slice(json).context("invalid record entry")?;
     if !incoming.live
         && incoming
             .since
@@ -363,6 +424,11 @@ pub(super) async fn receive_item(
         return Ok(false);
     }
     let pool = core.db.pool().await;
+    if !matches!(entry.item.kind, ClipboardKind::Text if options.text)
+        && !matches!(entry.item.kind, ClipboardKind::Image if options.image && binary.len() as u64 <= options.max_image_bytes)
+    {
+        return Ok(false);
+    }
     if meta {
         let tombstone = state::get(&pool, &keys.meta_id(DELETED, &entry.item_key)).await?;
         if tombstone.is_some_and(|row| {
@@ -380,10 +446,21 @@ pub(super) async fn receive_item(
     } else {
         !existing.is_empty()
     };
+    let selection = entry.item.selection.take();
+    let selected = selection.is_some();
+    if known && (track || meta) {
+        if let Some(previous) = state::get(&pool, &keys.item_id(&entry.item_key)).await? {
+            if !hlc_newer(incoming.hlc, &previous.hlc) {
+                return Ok(false);
+            }
+        }
+    }
     let mut changed = false;
-    if !known {
+    let target = if known {
+        existing.first().map(|(id, _)| id.clone())
+    } else {
         options.captured_at = (!incoming.live).then(|| entry.captured_at.min(Utc::now()));
-        let item_key = entry.item_key.clone();
+        options.remote_key = Some(entry.item_key.clone());
         let stored = engine::receive_with_options(
             core,
             echo,
@@ -395,20 +472,28 @@ pub(super) async fn receive_item(
             options,
         )
         .await?;
-        if let Some(id) = stored {
-            state::set_sync_key(&pool, &id, &item_key).await?;
-            if meta {
-                for row in state::meta_rows(&pool, &item_key).await? {
-                    let value = row.value.as_deref().map_or(Value::Null, |text| {
-                        serde_json::from_str(text).unwrap_or(Value::Null)
-                    });
-                    changed |= apply_field(&pool, &id, &row.field, &value).await?;
-                }
+        if let Some(id) = &stored {
+            state::set_sync_key(&pool, id, &entry.item_key).await?;
+            changed = !incoming.live;
+        }
+        stored
+    };
+    // 上次可能在写完正文后中断。命中已有记录也要补完分组和先到的元数据，再确认版本。
+    if let Some(id) = target {
+        if let Some(selection) = selection {
+            changed |= crate::sync::selection::apply(core, &id, &selection).await?;
+        }
+        if meta {
+            for row in state::meta_rows(&pool, &entry.item_key).await? {
+                let value = row.value.as_deref().map_or(Value::Null, |text| {
+                    serde_json::from_str(text).unwrap_or(Value::Null)
+                });
+                changed |= apply_field(&pool, &id, &row.field, &value).await?;
             }
         }
     }
     if track || meta {
-        note_item(&pool, keys, &entry.item_key, incoming.hlc, ITEM).await?;
+        note_item(&pool, keys, &entry.item_key, incoming.hlc, ITEM, selected).await?;
     }
     Ok(changed)
 }
@@ -431,8 +516,7 @@ pub(super) async fn apply_meta(
             return Ok(false);
         }
     }
-    record_meta(&pool, keys, &entry, hlc, META).await?;
-
+    // 先完成可重放的业务更新再记版本，避免写库失败时相同 HLC 的重试被挡住。
     let rows = state::find_by_item_key(&pool, &entry.item_key).await?;
     if entry.field == DELETED {
         if entry.value != Value::Bool(true) {
@@ -441,6 +525,7 @@ pub(super) async fn apply_meta(
         let item = state::get(&pool, &keys.item_id(&entry.item_key)).await?;
         if item.as_ref().is_some_and(|row| !hlc_newer(hlc, &row.hlc)) {
             // 删除之后又有人复制了这条记录。
+            record_meta(&pool, keys, &entry, hlc, META).await?;
             return Ok(false);
         }
         // 本机还没记过这条记录的 HLC（加入同步组之前复制、还没传上去的）：只删比这次删除早的，
@@ -455,6 +540,7 @@ pub(super) async fn apply_meta(
                 removed = true;
             }
         }
+        record_meta(&pool, keys, &entry, hlc, META).await?;
         return Ok(removed);
     }
     let ids: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
@@ -463,6 +549,7 @@ pub(super) async fn apply_meta(
     for id in &ids {
         changed |= apply_field(&pool, id, &entry.field, &entry.value).await?;
     }
+    record_meta(&pool, keys, &entry, hlc, META).await?;
     Ok(changed)
 }
 
@@ -484,7 +571,7 @@ async fn apply_field(
 }
 
 /// 历史上传的一条记录：服务器还没收下的记录条目，加上本机的收藏 / 置顶 / 备注里组里还没有的。
-/// 按本机规则发不了的记录（超过上限、原图没了）也记下 HLC，之后的历史上传不再一遍遍重试它。
+/// 本机暂时发不了的记录不标为服务器已接收，下一轮调整大小上限或恢复原图后仍能补发。
 pub(super) async fn history_frames(
     core: &Arc<CoreInner>,
     keys: &GroupKeys,
@@ -496,9 +583,19 @@ pub(super) async fn history_frames(
     let pool = core.db.pool().await;
     let item_key = state::key_of(item);
     let mut frames = Vec::new();
+    // 首次启用筛选时，先前已上传的本机记录还没有携带分组；补发一次即可。
+    let need_selection = core
+        .settings
+        .snapshot()
+        .sync
+        .remote
+        .only_favorites_or_grouped
+        && item.origin_device_id.is_none();
     let uploaded = state::get(&pool, &keys.item_id(&item_key))
         .await?
-        .is_some_and(|row| row.kind == ITEM);
+        .is_some_and(|row| {
+            row.kind == ITEM && (!need_selection || row.value.as_deref() == Some("true"))
+        });
     if !uploaded {
         let hlc = tick();
         match item_frame(
@@ -514,7 +611,7 @@ pub(super) async fn history_frames(
         .await?
         {
             Some(frame) => frames.push(frame),
-            None => note_item(&pool, keys, &item_key, &hlc, ITEM).await?,
+            None => return Ok(frames),
         }
     }
     if !meta {

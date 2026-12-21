@@ -21,6 +21,7 @@ mod pairing;
 mod peers;
 pub(crate) mod protocol;
 pub(crate) mod remote;
+pub(crate) mod selection;
 mod service;
 mod transport;
 
@@ -33,7 +34,7 @@ use crate::root::{Core, CoreInner};
 use crate::settings::LanSync;
 use protocol::Message;
 
-type LocalCapture = (Option<u64>, Option<ClipboardItem>, u64);
+type LocalCapture = (Option<u64>, Option<ClipboardItem>, u64, bool);
 
 pub(crate) use peers::PeerStore;
 pub use remote::{
@@ -136,21 +137,67 @@ pub(crate) async fn shutdown(core: &CoreInner) {
 /// `seq` 是这次采集分到的本机序号；不需要推送的采集也要报给在线设备的检查点，对方的水位线才能越过它。
 /// 回声过滤对两条路只判断一次：同一次复制不会因为先判过一次而被另一条路当成回声。
 pub(crate) fn on_local_capture(core: &CoreInner, item: &ClipboardItem, seq: Option<i64>) {
+    dispatch(core, item, seq, true);
+}
+
+/// 主动收藏、自动收藏和归组发生在复制之后。只给限制范围的通道补一条，不覆盖对方剪贴板。
+pub(crate) async fn on_selected(core: &CoreInner, pool: &sqlx::SqlitePool, id: &str) {
+    let sync = core.settings.snapshot().sync;
+    let lan = sync.lan.enabled && sync.lan.only_favorites_or_grouped;
+    let remote =
+        sync.remote.only_favorites_or_grouped && (sync.remote.enabled || remote::tracks_meta(core));
+    if !lan && !remote {
+        return;
+    }
+    let mut item = match crate::db::items::find_item_by_id(pool, id).await {
+        Ok(Some(item)) if engine::in_scope(&item, true) && !item.is_sensitive => item,
+        Ok(_) => return,
+        Err(err) => {
+            log::warn!("cannot read selected sync item: {err}");
+            return;
+        }
+    };
+    let seq = if lan && engine::is_syncable(&item, &sync.lan) {
+        match crate::db::sync::assign_sync_seq(pool, id).await {
+            Ok(seq) => seq,
+            Err(err) => {
+                log::warn!("cannot assign selected sync item sequence: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if remote && engine::is_syncable_types(&item, sync.remote.text, sync.remote.image) {
+        remote::selection_changed(core, pool, &item).await;
+    }
+    // 只改线上时间。加入同步组之前的旧记录在本次主动分享后也应被对方接收。
+    item.updated_at = chrono::Utc::now();
+    dispatch(core, &item, seq, false);
+}
+
+/// 只有实时复制才使用共享回声过滤。主动分享的同一内容可能刚从别的分组移来。
+fn dispatch(core: &CoreInner, item: &ClipboardItem, seq: Option<i64>, live: bool) {
+    let sync = core.settings.snapshot().sync;
+    let lan = sync.lan;
     let lan_shared = core.sync.shared().filter(|shared| shared.has_connections());
-    let remote = remote::accepts_capture(core, item);
+    let remote =
+        (live || sync.remote.only_favorites_or_grouped) && remote::accepts_capture(core, item);
     if lan_shared.is_none() && !remote {
         return;
     }
 
-    let lan = core.settings.snapshot().sync.lan;
-    let lan_wants = lan_shared.is_some() && engine::is_syncable(item, &lan);
-    let fresh = (lan_wants || remote)
-        && core
-            .sync
-            .echo()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .should_send(&item.content_hash);
+    let lan_wants = (live || lan.only_favorites_or_grouped)
+        && lan_shared.is_some()
+        && engine::is_syncable(item, &lan);
+    let fresh = !live
+        || (lan_wants || remote)
+            && core
+                .sync
+                .echo()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .should_send(&item.content_hash);
     if remote && fresh {
         // 只有局域网真会送到的设备才让服务器跳过：局域网要这条，对方收文本、图片也放得下本机和对方的上限。
         let attachment = match item.kind {
@@ -158,14 +205,26 @@ pub(crate) fn on_local_capture(core: &CoreInner, item: &ClipboardItem, seq: Opti
             _ => 0,
         };
         let skip = match &lan_shared {
-            Some(shared) if lan_wants && attachment <= lan.max_image_bytes() => {
+            Some(shared)
+                if lan_wants
+                    && attachment <= lan.max_image_bytes()
+                    && (!sync.remote.only_favorites_or_grouped
+                        || lan.only_favorites_or_grouped) =>
+            {
                 shared.connected_ids(item.kind == ClipboardKind::Text, attachment)
             }
             _ => Vec::new(),
         };
-        remote::capture(core, item, skip);
+        if live {
+            remote::capture(core, item, skip);
+        } else {
+            remote::share_selected(core, item, skip);
+        }
     }
 
+    if !live && !lan_wants {
+        return;
+    }
     let Some(shared) = lan_shared else {
         return;
     };
@@ -173,7 +232,7 @@ pub(crate) fn on_local_capture(core: &CoreInner, item: &ClipboardItem, seq: Opti
     let item = (lan_wants && fresh).then(|| item.clone());
     if shared
         .captures
-        .try_send((seq, item, lan.max_image_bytes()))
+        .try_send((seq, item, lan.max_image_bytes(), live))
         .is_err()
     {
         log::warn!("lan sync capture queue is full, dropping an item");
@@ -186,7 +245,7 @@ async fn send_captures(
     shared: Arc<service::Shared>,
     mut rx: tokio::sync::mpsc::Receiver<LocalCapture>,
 ) {
-    while let Some((seq, item, limit)) = rx.recv().await {
+    while let Some((seq, item, limit, live)) = rx.recv().await {
         let Some(item) = item else {
             shared.deliver(seq, None);
             continue;
@@ -197,10 +256,7 @@ async fn send_captures(
         // 本机上限先挡一次，各设备自己申报的上限在推送时再按设备挡。
         match engine::wire_from_item(&owner, &item, limit).await {
             Ok(Some((wire, attachment))) => {
-                let push = Message::Push {
-                    item: wire,
-                    live: true,
-                };
+                let push = Message::Push { item: wire, live };
                 shared.deliver(seq, Some((push, Arc::new(attachment))));
             }
             Ok(None) => shared.deliver(seq, None),

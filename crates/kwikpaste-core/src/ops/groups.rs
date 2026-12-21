@@ -35,7 +35,7 @@ pub struct ClipboardGroupLayoutInput {
 }
 
 /// 归一化分组名称，保证持久化前去除首尾空白并限制长度。
-fn normalize_group_name(name: &str) -> Result<String> {
+pub(crate) fn normalize_group_name(name: &str) -> Result<String> {
     let normalized = name.trim();
     if normalized.is_empty() {
         return Err(AppError::Clipboard("分组名称不能为空".to_owned()));
@@ -125,8 +125,29 @@ impl Core {
             let name = normalize_group_name(&input.name)?;
             let icon = normalize_group_icon(&input.icon)?;
 
+            let sync = core.settings().sync;
+            let lan = sync.lan.enabled && sync.lan.only_favorites_or_grouped;
+            let remote = sync.remote.enabled && sync.remote.only_favorites_or_grouped;
+            let renamed = (lan || remote)
+                && groups::sync_group(&pool, &id)
+                    .await?
+                    .is_some_and(|g| g.name != name);
             groups::update_group(&pool, &id, &name, &icon, input.is_hidden).await?;
             core.0.events.emit(CoreEvent::GroupsUpdated);
+            if renamed {
+                match groups::sync_representative(
+                    &pool,
+                    &id,
+                    lan && sync.lan.text || remote && sync.remote.text,
+                    lan && sync.lan.image || remote && sync.remote.image,
+                )
+                .await
+                {
+                    Ok(Some(item)) => crate::sync::on_selected(&core.0, &pool, &item).await,
+                    Ok(None) => {}
+                    Err(err) => log::warn!("group rename sync skipped: {err}"),
+                }
+            }
             Ok(())
         })
         .await

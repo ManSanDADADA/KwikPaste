@@ -1099,6 +1099,8 @@ pub struct LanSync {
     pub write_clipboard: bool,
     pub text: bool,
     pub image: bool,
+    /// 仅发送本机已收藏或已加入自定义分组的记录。
+    pub only_favorites_or_grouped: bool,
     /// 单张图片超过这个大小就不发送也不接收。
     pub max_image_mb: u32,
 }
@@ -1111,6 +1113,7 @@ impl Default for LanSync {
             write_clipboard: true,
             text: true,
             image: true,
+            only_favorites_or_grouped: false,
             max_image_mb: 20,
         }
     }
@@ -1134,6 +1137,8 @@ pub struct RemoteSync {
     pub enabled: bool,
     pub text: bool,
     pub image: bool,
+    /// 限制本机实时发送和历史上传，不影响接收与独立的设置同步。
+    pub only_favorites_or_grouped: bool,
     pub settings: bool,
     pub write_clipboard: bool,
     pub image_quality: RemoteImageQuality,
@@ -1147,6 +1152,7 @@ impl Default for RemoteSync {
             enabled: false,
             text: true,
             image: true,
+            only_favorites_or_grouped: false,
             settings: true,
             write_clipboard: true,
             image_quality: RemoteImageQuality::High,

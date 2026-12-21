@@ -1,7 +1,7 @@
 //! 设置同步（REMOTE.md §6.4）：设置 JSON 按叶子展开，每个叶子一个条目。
 //!
-//! 本机改设置后对比 `remote_sync_state` 里「上次同步的值」，只上传变了的叶子；收到的叶子先记下
-//! 同步值再写进设置，写入引起的差异检查因此不会把它传回去。
+//! 本机改设置后对比 `remote_sync_state` 里「上次同步的值」，只上传变了的叶子。
+//! 接收到的设置持久化成功后再记录版本。差异检查与接收在同一个事件循环中串行执行。
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -207,10 +207,13 @@ pub(super) async fn apply_incoming(
     };
 
     if *local != entry.value {
-        // 先记同步值：写入设置会触发差异检查，看到的已经是这个值。
-        record(&pool, entry_id, &entry.path, &entry.value, hlc, KIND).await?;
         let patch = patch_for(&entry.path, &entry.value, Some(local));
         if let Err(err) = Core(core.clone()).update_settings(patch).await {
+            // 磁盘故障可重试，不得先记版本导致重放时把它当成旧值。无法识别的设置仍按本机值确认。
+            if matches!(&err, crate::error::AppError::Other(cause) if cause.is::<std::io::Error>())
+            {
+                return Err(err);
+            }
             log::warn!("remote sync skips setting {}: {err}", entry.path);
         }
     }
@@ -245,6 +248,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_settings_write_does_not_consume_the_version() {
+        use crate::settings::Theme;
+        use crate::testing::{block_on, Fixture};
+
+        let fixture = Fixture::new();
+        let core = fixture.start();
+        let tmp = fixture
+            .paths
+            .config_dir()
+            .unwrap()
+            .join("settings.json.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let inner = core.0.clone();
+        block_on(core.hop(async move {
+            let id = "test-theme-id";
+            let hlc = "0000000000000001-peer";
+            let entry = SettingsEntry {
+                path: "/appearance/theme".into(),
+                scope: "all".into(),
+                value: json!("dark"),
+            };
+            assert!(apply_incoming(&inner, id, hlc, entry.clone())
+                .await
+                .is_err());
+            assert!(state::get(&inner.db.pool().await, id).await?.is_none());
+            std::fs::remove_dir(&tmp).unwrap();
+            assert!(apply_incoming(&inner, id, hlc, entry).await?);
+            assert_eq!(inner.settings.snapshot().appearance.theme, Theme::Dark);
+            Ok(())
+        }))
+        .unwrap();
+        block_on(core.shutdown()).unwrap();
+    }
+
+    #[test]
     fn flatten_keeps_arrays_and_maps_whole() {
         let leaves = flatten(&json!({
             "appearance": {"theme": "dark"},
@@ -266,6 +304,7 @@ mod tests {
         for excluded in [
             "/general/autoStart",
             "/general/runAsAdmin",
+            "/general/trayIconStyle",
             "/general/offlineMode",
             "/onboarding/completed",
             "/update/lastCheckedAt",

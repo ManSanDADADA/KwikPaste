@@ -75,7 +75,12 @@ impl EchoFilter {
 
 /// 这条记录按当前设置是否参与同步。文件和敏感内容不同步。
 pub fn is_syncable(item: &ClipboardItem, lan: &LanSync) -> bool {
-    is_syncable_types(item, lan.text, lan.image)
+    is_syncable_types(item, lan.text, lan.image) && in_scope(item, lan.only_favorites_or_grouped)
+}
+
+/// 收藏和自定义分组取并集，单独置顶不在范围内。
+pub(crate) fn in_scope(item: &ClipboardItem, selected_only: bool) -> bool {
+    !selected_only || item.is_favorite || item.group_id.is_some()
 }
 
 /// 各传输共用的类型与敏感内容规则，不依赖 LAN 设置模型。
@@ -98,6 +103,28 @@ pub async fn wire_from_item(
     item: &ClipboardItem,
     attachment_limit: u64,
 ) -> anyhow::Result<Option<(WireItem, Vec<u8>)>> {
+    let lan = core.settings.snapshot().sync.lan;
+    if !is_syncable(item, &lan) {
+        return Ok(None);
+    }
+    wire_for_scope(core, item, attachment_limit, lan.only_favorites_or_grouped).await
+}
+
+/// 两条同步通道分别选择是否携带分组和收藏，不能把局域网的配置套在远程上传上。
+pub(super) async fn wire_for_scope(
+    core: &CoreInner,
+    item: &ClipboardItem,
+    attachment_limit: u64,
+    selected_only: bool,
+) -> anyhow::Result<Option<(WireItem, Vec<u8>)>> {
+    let selection = if selected_only {
+        let Some(selection) = super::selection::describe(&core.db.pool().await, item).await? else {
+            return Ok(None);
+        };
+        Some(selection)
+    } else {
+        None
+    };
     match item.kind {
         ClipboardKind::Text => {
             // 接收方（含已发布的各版本）纯文本只用 content、摘要自己重算：
@@ -107,6 +134,7 @@ pub async fn wire_from_item(
                 Some(ClipboardSubKind::Html | ClipboardSubKind::Rtf)
             );
             let wire = WireItem {
+                selection,
                 kind: item.kind,
                 sub_kind: item.sub_kind,
                 content: item.content.clone(),
@@ -154,6 +182,7 @@ pub async fn wire_from_item(
 
             Ok(Some((
                 WireItem {
+                    selection,
                     kind: item.kind,
                     sub_kind: None,
                     content: String::new(),
@@ -182,7 +211,7 @@ pub struct CatchUpPage {
     pub epoch: String,
 }
 
-/// 对方请求本机序号大于 `after` 的记录：最近 7 天、最新的 500 条以内，按序号从小到大分页。
+/// 对方请求本机序号大于 `after` 的记录。按序号取最新的 500 条，普通模式还限制最近 7 天。
 /// 对方的水位线属于另一代序号（本机数据库重建过）或还没有水位线时从头发。
 /// 最后一页的 `until` 是本机当前的计数器，不参与同步的记录（敏感、文件）也一并跳过。
 pub async fn collect_catch_up(
@@ -203,9 +232,15 @@ pub async fn collect_catch_up(
     let counter = crate::db::sync::sync_counter(&pool).await?.max(0) as u64;
     let cutoff = Utc::now() - chrono::Duration::days(CATCH_UP_DAYS);
     let after_signed = i64::try_from(after).unwrap_or(i64::MAX);
-    let (rows, more) =
-        crate::db::sync::catch_up_page(&pool, after_signed, cutoff, CATCH_UP_TOTAL, CATCH_UP_PAGE)
-            .await?;
+    let (rows, more) = crate::db::sync::catch_up_page(
+        &pool,
+        after_signed,
+        cutoff,
+        CATCH_UP_TOTAL,
+        CATCH_UP_PAGE,
+        lan.only_favorites_or_grouped,
+    )
+    .await?;
 
     let last = rows.last().map_or(after, |(_, seq)| (*seq).max(0) as u64);
     let until = if more { last } else { counter.max(last) };
@@ -249,6 +284,7 @@ pub async fn receive(
         attachment,
         live,
         ReceiveOptions {
+            remote_key: None,
             text: lan.text,
             image: lan.image,
             write_clipboard: lan.write_clipboard,
@@ -263,8 +299,10 @@ pub async fn receive(
 }
 
 /// 接收策略独立于传输；LAN、远程同步与 WeType 共用构建、入库、回声和剪贴板写回。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ReceiveOptions {
+    /// 远程来源键随记录一起入库，避免压缩图片的记录写入后、来源键写入前中断。
+    pub remote_key: Option<String>,
     pub text: bool,
     pub image: bool,
     pub write_clipboard: bool,
@@ -348,31 +386,50 @@ pub(crate) async fn receive_with_options(
         item.updated_at = at;
     }
 
+    let remote = options.remote_key.is_some();
+    let native_key = crate::db::remote::key_of(&item);
     if !live {
         // 远程同步先收到的压缩图片指纹不同，来源指纹记在 `sync_key` 里。
         let pool = core.db.pool().await;
-        if crate::db::items::find_item_by_content_hash(&pool, &item.content_hash)
-            .await?
-            .is_some()
-            || !crate::db::remote::find_by_item_key(&pool, &crate::db::remote::key_of(&item))
-                .await?
-                .is_empty()
-        {
-            return Ok(None);
+        let existing =
+            match crate::db::items::find_item_by_content_hash(&pool, &item.content_hash).await? {
+                Some(id) => Some(id),
+                None => crate::db::remote::find_by_item_key(&pool, &native_key)
+                    .await?
+                    .into_iter()
+                    .next()
+                    .map(|(id, _)| id),
+            };
+        if let Some(id) = existing {
+            if let Some(selection) = &wire.selection {
+                if super::selection::apply(core, &id, selection).await? {
+                    core.events
+                        .emit(crate::events::CoreEvent::ClipboardReloaded);
+                }
+            }
+            return Ok(remote.then_some(id));
         }
     } else if item.kind == ClipboardKind::Image {
         // 远程同步先送到的同一张图压缩过、指纹不同：局域网 / 微信输入法再送来原图时当作再次收到那一行。
         let pool = core.db.pool().await;
-        let key = crate::db::remote::key_of(&item);
-        if let Some(copy) = crate::db::remote::find_item_by_sync_key(&pool, &key).await? {
+        if let Some(copy) = crate::db::remote::find_item_by_sync_key(&pool, &native_key).await? {
             item = copy;
         }
     }
 
     // 补齐的是历史记录，不代表对方剪贴板的现状，不参与回声判断，也不写剪贴板。
     // 实时记录先记回声再写剪贴板：写回被本机监听到时要能认出来。
-    let stored = crate::clipboard::persist::store_and_emit(core, &item).await?;
+    if let Some(key) = options.remote_key.filter(|key| *key != native_key) {
+        item.sync_key = Some(key);
+    }
+    let stored = crate::clipboard::persist::store(core, &item, !remote || live).await?;
     drop(publication);
+    if let Some(selection) = &wire.selection {
+        if super::selection::apply(core, &stored.id, selection).await? {
+            core.events
+                .emit(crate::events::CoreEvent::ClipboardReloaded);
+        }
+    }
 
     let fresh = live
         && echo
@@ -583,6 +640,7 @@ mod tests {
                         attachment,
                         false,
                         ReceiveOptions {
+                            remote_key: None,
                             text: true,
                             image: true,
                             write_clipboard: false,
@@ -684,6 +742,7 @@ mod tests {
                     original,
                     true,
                     ReceiveOptions {
+                        remote_key: None,
                         text: true,
                         image: true,
                         write_clipboard: false,
@@ -710,6 +769,7 @@ mod tests {
 
     fn wire(sub_kind: Option<ClipboardSubKind>, content: &str, search: Option<&str>) -> WireItem {
         WireItem {
+            selection: None,
             kind: ClipboardKind::Text,
             sub_kind,
             content: content.to_owned(),
