@@ -3,14 +3,17 @@
 
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
+use chrono::{Datelike as _, NaiveDate, Weekday};
 use gpui::{
-    Anchor, AnyElement, App, Context, DismissEvent, Div, ElementId, Entity, Focusable as _,
-    ImageSource, InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement,
-    Pixels, Rems, RenderImage, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, div, img, prelude::FluentBuilder as _, px,
+    Anchor, AnyElement, App, AppContext as _, Context, DismissEvent, Div, ElementId, Entity,
+    Focusable as _, ImageSource, InteractiveElement, Interactivity, IntoElement, MouseButton,
+    ParentElement, Pixels, Rems, RenderImage, SharedString, Stateful, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_base::Selectable;
 use gpui_component::{
+    Sizable as _,
+    calendar::{Calendar, CalendarEvent, CalendarState, Matcher},
     menu::{ContextMenuExt as _, DropdownMenu, PopupMenu, PopupMenuItem},
     popover::Popover,
     scroll::{Scrollbar, ScrollbarMode},
@@ -147,11 +150,43 @@ impl Submenu {
     }
 }
 
+type DateHandler = Rc<dyn Fn(NaiveDate, &mut Window, &mut App)>;
+
+/// 嵌在菜单里的日历：点一天调用 `on_select`，然后关掉整个菜单。`latest` 之后的日子不可选。
+#[derive(Clone)]
+pub struct MenuCalendar {
+    selected: Option<NaiveDate>,
+    latest: NaiveDate,
+    first_day_of_week: Weekday,
+    on_select: DateHandler,
+}
+
+impl MenuCalendar {
+    pub fn new(
+        selected: Option<NaiveDate>,
+        latest: NaiveDate,
+        on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            selected,
+            latest,
+            first_day_of_week: Weekday::Sun,
+            on_select: Rc::new(on_select),
+        }
+    }
+
+    pub fn first_day_of_week(mut self, day: Weekday) -> Self {
+        self.first_day_of_week = day;
+        self
+    }
+}
+
 /// 菜单里的一行。
 #[derive(Clone)]
 pub enum MenuEntry {
     Item(MenuItem),
     Submenu(Submenu),
+    Calendar(MenuCalendar),
     Separator,
 }
 
@@ -164,6 +199,12 @@ impl From<MenuItem> for MenuEntry {
 impl From<Submenu> for MenuEntry {
     fn from(submenu: Submenu) -> Self {
         Self::Submenu(submenu)
+    }
+}
+
+impl From<MenuCalendar> for MenuEntry {
+    fn from(calendar: MenuCalendar) -> Self {
+        Self::Calendar(calendar)
     }
 }
 
@@ -182,6 +223,15 @@ fn build_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let menu = menu.scrollable(true);
+    // 日历按月份是 5 或 6 周，半窗高的默认限高会把第 6 周藏进滚动里。
+    let menu = if entries
+        .iter()
+        .any(|entry| matches!(entry, MenuEntry::Calendar(_)))
+    {
+        menu.max_h(window_max_height(window))
+    } else {
+        menu
+    };
     // 菜单项按顺序渲染。第一条普通项驱动刷新，所有行共用该帧的进度。
     let mut entrance = (!cx.reduce_motion()).then(|| crate::motion::Entrance::start(cx));
     let progress = entrance.map(|_| Rc::new(Cell::new([1.; 2])));
@@ -220,7 +270,58 @@ fn build_menu(
             progress.clone().map(|phase| (entrance.take(), phase)),
             cx,
         )),
+        MenuEntry::Calendar(calendar) => menu.item(menu_calendar(calendar, window, cx)),
     })
+}
+
+/// 日历年份视图一页的年数（gpui-base 按 20 年分页）：只放到 `latest` 那年，一页放下。
+const CALENDAR_YEARS: i32 = 20;
+
+/// 日历是禁用的菜单项：菜单不给它悬停底色、不响应点击，↑/↓ 也跳过它，点日子由日历自己处理。
+fn menu_calendar(
+    calendar: MenuCalendar,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenuItem {
+    let MenuCalendar {
+        selected,
+        latest,
+        first_day_of_week,
+        on_select,
+    } = calendar;
+    let state = cx.new(|cx| {
+        let mut state = CalendarState::new(window, cx)
+            .year_range((latest.year() - CALENDAR_YEARS + 1, latest.year() + 1))
+            .disabled_matcher(Matcher::interval(None, Some(latest)));
+        if let Some(day) = selected {
+            state.apply_date(day.into());
+        }
+        state
+    });
+    cx.subscribe_in(&state, window, move |_, _, event, window, cx| {
+        let CalendarEvent::Selected(date) = event;
+        if let Some(day) = date.start() {
+            on_select(day, window, cx);
+        }
+        dismiss_menu(window, cx);
+    })
+    .detach();
+
+    // 禁用项的文字是禁用色，日历里的日子要跟普通菜单项一个颜色。
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .py(space(1.))
+            .text_color(theme::components(cx).menu_item.foreground)
+            .child(
+                Calendar::new(&state)
+                    .small()
+                    .first_day_of_week(first_day_of_week)
+                    .w(space(7. * 7.))
+                    .p_0()
+                    .border_0(),
+            )
+    })
+    .disabled(true)
 }
 
 type MenuEntrance = (Option<crate::motion::Entrance>, Rc<Cell<[f32; 2]>>);
@@ -324,6 +425,13 @@ fn menu_item(
     })
 }
 
+/// 菜单最高占满窗口，四周留出贴窗边距。
+fn window_max_height(window: &Window) -> Pixels {
+    let margin = CONTEXT_MENU_MARGIN + window.client_inset().unwrap_or_default();
+
+    (window.viewport_size().height - margin * 2.).max(Pixels::ZERO)
+}
+
 /// 右键菜单溢出时始终提示还有内容；只收窄滑块，不缩小轨道的拖动热区。
 fn context_menu_scrollbar(bar: Scrollbar) -> Scrollbar {
     bar.mode(ScrollbarMode::Always)
@@ -345,10 +453,8 @@ where
         .context_menu(move |menu, window, cx| {
             let entries = build(window, cx);
             // 靠近底部时 ContextMenu 会把整个菜单上移，无需沿用 PopupMenu 的半窗限高。
-            let margin = CONTEXT_MENU_MARGIN + window.client_inset().unwrap_or_default();
-            let max_height = (window.viewport_size().height - margin * 2.).max(Pixels::ZERO);
             let menu = menu
-                .max_h(max_height)
+                .max_h(window_max_height(window))
                 .scrollbar_style(context_menu_scrollbar);
             let menu = build_menu(menu, entries, None, window, cx);
             if !menu.is_empty() {

@@ -966,6 +966,10 @@ fn push_filter_clauses(
         qb.push(" AND clipboard_items.created_at >= ")
             .push_bind(since);
     }
+    if let Some(before) = q.created_before {
+        qb.push(" AND clipboard_items.created_at < ")
+            .push_bind(before);
+    }
 }
 
 /// OCR 匹配作为非相关子查询，FTS 一次求命中集合后用 item_id 主键关联。
@@ -1431,6 +1435,16 @@ mod tests {
             })
             .await,
             "mail"
+        );
+        assert_eq!(
+            query(ClipboardItemQuery {
+                source_app_ids: vec!["app-a".to_owned(), "app-b".to_owned()],
+                created_before: Some(new),
+                ..Default::default()
+            })
+            .await,
+            "link",
+            "the end is exclusive"
         );
         assert_eq!(
             query(ClipboardItemQuery {

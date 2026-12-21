@@ -10,6 +10,7 @@
 
 use std::{f32::consts::FRAC_PI_4, sync::Arc, time::Duration};
 
+use chrono::{Datelike as _, Local, Weekday};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ImageSource,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -19,8 +20,9 @@ use gpui::{
 };
 use kwikpaste_core::settings::PanelAction;
 use kwikpaste_ui::{
-    Glyph, Icon, IconButtonLook as Look, IconName, Input, KpStyled as _, MenuEntry, MenuItem,
-    MenuTrigger, Submenu, TextInput, TextInputEvent, TooltipExt as _, icon_button, motion,
+    Glyph, Icon, IconButtonLook as Look, IconName, Input, KpStyled as _, MenuCalendar, MenuEntry,
+    MenuItem, MenuTrigger, Submenu, TextInput, TextInputEvent, TooltipExt as _, icon_button,
+    motion,
     theme::{self, TextSize, space},
 };
 
@@ -30,7 +32,7 @@ use super::{
     image_cache::{ImageKey, ImageState, KpImageCache, ResizeMode, path_of},
 };
 use crate::{
-    clipboard::model::filter::{SearchFilters, Since, SourceApp, TextKind},
+    clipboard::model::filter::{Period, SearchFilters, SourceApp, TextKind},
     i18n::{self, t, t_args},
     platform::{EditTrigger, updater, window_drag::WindowDragArea as _},
 };
@@ -66,7 +68,7 @@ pub enum HeaderEvent {
 /// 搜索框里的一个筛选标签。
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Chip {
-    Since(Since),
+    Period(Period),
     App(SourceApp),
     Kind(TextKind),
 }
@@ -74,7 +76,7 @@ enum Chip {
 impl Chip {
     fn label(&self) -> SharedString {
         match self {
-            Self::Since(since) => since_label(*since),
+            Self::Period(period) => period_label(*period),
             Self::App(app) => SharedString::from(app.name.to_string()),
             Self::Kind(kind) => kind_label(*kind),
         }
@@ -82,7 +84,7 @@ impl Chip {
 
     fn remove_from(&self, filters: &mut SearchFilters) {
         match self {
-            Self::Since(_) => filters.since = None,
+            Self::Period(_) => filters.period = None,
             Self::App(app) => filters.toggle_app(app.clone()),
             Self::Kind(kind) => filters.toggle_kind(*kind),
         }
@@ -92,20 +94,31 @@ impl Chip {
 /// 标签按时间、应用、类型的顺序排列。
 fn chips(filters: &SearchFilters) -> Vec<Chip> {
     filters
-        .since
-        .map(Chip::Since)
+        .period
+        .map(Chip::Period)
         .into_iter()
         .chain(filters.apps.iter().cloned().map(Chip::App))
         .chain(filters.kinds.iter().copied().map(Chip::Kind))
         .collect()
 }
 
-fn since_label(since: Since) -> SharedString {
-    t(match since {
-        Since::Today => "clipboard:filter.since.today",
-        Since::Week => "clipboard:filter.since.week",
-        Since::Month => "clipboard:filter.since.month",
-    })
+/// 指定的某天按偏好页概览的日期写法：今年的只写月日。
+fn period_label(period: Period) -> SharedString {
+    let key = match period {
+        Period::Today => "clipboard:filter.since.today",
+        Period::Week => "clipboard:filter.since.week",
+        Period::Month => "clipboard:filter.since.month",
+        Period::Day(day) => {
+            let format = if day.year() == Local::now().year() {
+                "%m/%d"
+            } else {
+                "%Y-%m-%d"
+            };
+            return day.format(format).to_string().into();
+        }
+    };
+
+    t(key)
 }
 
 fn kind_label(kind: TextKind) -> SharedString {
@@ -135,6 +148,47 @@ fn filter_item(
     .checked(checked)
 }
 
+/// 时间子菜单：最近几天的预设，下面是指定某一天的日历（今天以后不可选），都是单选。
+fn time_menu(header: &WeakEntity<Header>, period: Option<Period>) -> Vec<MenuEntry> {
+    let day = match period {
+        Some(Period::Day(day)) => Some(day),
+        _ => None,
+    };
+    let first_day_of_week = match i18n::language() {
+        i18n::Language::ZhCn => Weekday::Mon,
+        i18n::Language::EnUs => Weekday::Sun,
+    };
+    let pick_day = {
+        let header = header.clone();
+        move |day, _: &mut Window, cx: &mut App| {
+            header
+                .update(cx, |header, cx| {
+                    header.change_filters(|filters| filters.toggle_period(Period::Day(day)), cx)
+                })
+                .ok();
+        }
+    };
+
+    Period::PRESETS
+        .iter()
+        .map(|&preset| {
+            filter_item(
+                header,
+                period_label(preset),
+                period == Some(preset),
+                move |filters| filters.toggle_period(preset),
+            )
+            .into()
+        })
+        .chain([
+            MenuEntry::Separator,
+            MenuCalendar::new(day, Local::now().date_naive(), pick_day)
+                .first_day_of_week(first_day_of_week)
+                .into(),
+        ])
+        .collect()
+}
+
 /// 筛选菜单：时间（单选）、来源应用和类型（多选）三个子菜单，加清除筛选。
 fn filter_menu(header: &WeakEntity<Header>, window: &mut Window, cx: &mut App) -> Vec<MenuEntry> {
     let Some(entity) = header.upgrade() else {
@@ -149,20 +203,7 @@ fn filter_menu(header: &WeakEntity<Header>, window: &mut Window, cx: &mut App) -
         )
     };
 
-    let times = Since::ALL
-        .iter()
-        .map(|&since| {
-            filter_item(
-                header,
-                since_label(since),
-                filters.since == Some(since),
-                move |filters| {
-                    filters.since = (filters.since != Some(since)).then_some(since);
-                },
-            )
-            .into()
-        })
-        .collect();
+    let times = time_menu(header, filters.period);
     let apps: Vec<MenuEntry> = if apps.is_empty() {
         vec![
             MenuItem::new(t("clipboard:filter.noApps"), |_, _| {})
@@ -220,7 +261,7 @@ fn filter_menu(header: &WeakEntity<Header>, window: &mut Window, cx: &mut App) -
 
     vec![
         Submenu::new(
-            with_value("clipboard:filter.time", filters.since.map(since_label)),
+            with_value("clipboard:filter.time", filters.period.map(period_label)),
             times,
         )
         .icon(IconName::Clock)

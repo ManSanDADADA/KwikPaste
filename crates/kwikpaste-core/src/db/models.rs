@@ -161,6 +161,8 @@ pub struct ClipboardItemQuery {
     pub sub_kinds: Vec<ClipboardSubKind>,
     /// 只要这个时间及之后创建的记录。
     pub created_since: Option<DateTime<Utc>>,
+    /// 只要这个时间之前（不含）创建的记录。
+    pub created_before: Option<DateTime<Utc>>,
     pub sort: ClipboardItemSort,
     pub limit: i64,
     pub offset: i64,
@@ -192,6 +194,7 @@ impl Default for ClipboardItemQuery {
             source_app_ids: Vec::new(),
             sub_kinds: Vec::new(),
             created_since: None,
+            created_before: None,
             sort: ClipboardItemSort::UpdatedAt,
             limit: 20,
             offset: 0,

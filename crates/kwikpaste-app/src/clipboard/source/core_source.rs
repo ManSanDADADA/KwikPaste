@@ -68,6 +68,10 @@ pub fn item_query(query: &ListQuery) -> ClipboardItemQuery {
         keyword,
         search,
     } = &query.filter;
+    let (created_since, created_before) = search
+        .period
+        .map(|period| period.bounds(chrono::Local::now()))
+        .unzip();
 
     ClipboardItemQuery {
         kind: category.map(|category| match category.kind() {
@@ -99,7 +103,8 @@ pub fn item_query(query: &ListQuery) -> ClipboardItemQuery {
             .iter()
             .flat_map(|kind| kind.sub_kinds().iter().map(|sub| core_sub_kind(*sub)))
             .collect(),
-        created_since: search.since.map(|since| since.start(chrono::Local::now())),
+        created_since,
+        created_before: created_before.flatten(),
         sort: query.sort,
         limit: i64::try_from(query.limit).unwrap_or(i64::MAX),
         offset: i64::try_from(query.offset).unwrap_or(i64::MAX),

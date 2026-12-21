@@ -50,7 +50,8 @@ pub use input::{
 };
 pub use kinsoku::{kinsoku_wrap, wrap_mono_rows, wrap_rows};
 pub use menu::{
-    MenuEntry, MenuIcon, MenuItem, MenuTrigger, Submenu, context_menu, dismiss_menu, menu_open,
+    MenuCalendar, MenuEntry, MenuIcon, MenuItem, MenuTrigger, Submenu, context_menu, dismiss_menu,
+    menu_open,
 };
 pub use number_input::{NumberInput, NumberInputState};
 pub use scroll_area::ScrollArea;
