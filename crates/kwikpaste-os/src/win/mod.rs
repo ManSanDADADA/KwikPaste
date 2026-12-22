@@ -24,7 +24,9 @@ pub mod win_v;
 use std::{ffi::c_void, io, mem::size_of};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAK, DWMWA_CLOAKED, DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, IsWindow, SetForegroundWindow,
     SetWindowLongPtrW, WS_EX_NOACTIVATE,
@@ -70,6 +72,20 @@ pub fn set_window_cloaked(hwnd: isize, cloaked: bool) -> io::Result<()> {
         )
     }
     .map_err(|error| io::Error::other(error.to_string()))
+}
+
+/// 窗口是不是被 DWM 隐藏着（自己隐藏的，或在别的虚拟桌面上）。
+fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    cloaked != 0
 }
 
 /// 把本进程的工作集交还给系统。页面进待机 / 修改列表，物理内存不会马上被别人拿走，

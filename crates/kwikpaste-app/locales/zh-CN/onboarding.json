@@ -1,73 +1,43 @@
 {
   "actions": {
-    "close": "关闭引导",
+    "back": "上一步",
+    "choose": "选择…",
+    "done": "完成",
     "finish": "开始使用",
-    "next": "下一步",
-    "previous": "上一步",
-    "skip": "跳过",
-    "start": "开始设置"
+    "next": "继续",
+    "skip": "跳过引导",
+    "start": "开始"
   },
-  "done": {
-    "cards": {
-      "open": {
-        "description": "用快捷键随时唤起剪贴板窗口。",
-        "descriptionWithShortcut": "按 {{shortcut}} 随时唤起剪贴板窗口。",
-        "title": "快速打开"
-      },
-      "preferences": {
-        "description": "之后仍可在偏好设置里调整快捷键、忽略应用和窗口行为。",
-        "title": "随时调整"
-      },
-      "search": {
-        "description": "复制内容后，可按关键词、类型或来源快速定位。",
-        "title": "立即搜索"
-      }
-    },
-    "description": "关键设置已经准备好，接下来就可以开始记录、搜索和复用复制过的内容。",
-    "logoAlt": "快贴图标",
-    "title": "开始使用快贴"
-  },
-  "ignoreApps": {
-    "description": "勾选的应用里复制的内容不会被记录，适合密码管理器、密钥工具等。",
-    "manage": "在偏好设置中管理",
-    "title": "设置忽略应用"
+  "habits": {
+    "autostart": "开机启动",
+    "autostartDescription": "重启电脑后继续记录。",
+    "description": "以后都能在偏好设置里改。",
+    "ignored": "不记录的应用",
+    "ignoredCount": "已选 {{count}} 个。",
+    "ignoredDescription": "适合密码管理器、网银。",
+    "title": "按你的习惯来"
   },
   "permissions": {
-    "description": {
-      "macos": "如果系统询问是否允许快贴从其他 App 粘贴，请允许以记录剪贴板历史。你也可以跳过自动粘贴，复制历史记录后手动按 ⌘V。",
-      "windows": "快贴在 Windows 上需要管理员权限启动来完成部分系统级工作流。"
-    },
-    "macosTitle": "设置剪贴板权限",
-    "title": "开启必要权限"
+    "description": "如果系统询问是否允许快贴从其他 App 粘贴，请允许以记录剪贴板历史。你也可以跳过自动粘贴，复制历史记录后手动按 ⌘V。",
+    "title": "设置剪贴板权限"
   },
-  "shortcuts": {
-    "description": "设置常用快捷键，之后也可以在偏好设置中随时修改。",
-    "title": "设置快捷键"
-  },
-  "steps": {
-    "done": "完成",
-    "ignoreApps": "忽略应用",
-    "permissions": "权限",
-    "shortcuts": "快捷键",
-    "welcome": "欢迎"
+  "shortcut": {
+    "description": "在任何软件里按下，再按一次收起。",
+    "doubleTap": "双击 {{key}}",
+    "mouse": "鼠标侧键",
+    "mouseBack": "后退键",
+    "mouseDescription": "按键原来的功能会停用。",
+    "mouseForward": "前进键",
+    "record": "快捷键",
+    "title": "随时呼出剪贴板",
+    "tried": "成功了，以后就这样打开。",
+    "try": "现在按一下 {{shortcut}} 试试",
+    "winV": "Win + V",
+    "winVDescription": "替代 Windows 自带的剪贴板。"
   },
   "welcome": {
-    "description": "跨平台剪贴板管理器，帮你更快搜索、整理和复用复制过的内容。",
-    "features": {
-      "capture": {
-        "description": "自动收录文本、图片和文件记录，重要内容不用再反复复制。",
-        "title": "自动记录"
-      },
-      "reuse": {
-        "description": "通过快捷键、预览和快速操作，把常用内容直接送回当前工作流。",
-        "title": "高效复用"
-      },
-      "search": {
-        "description": "按关键词、类型和来源快速定位历史记录。",
-        "title": "即时搜索"
-      }
-    },
-    "logoAlt": "快贴图标",
+    "description": "复制过的文字、图片和文件都会留在这里，随时找回来。",
+    "language": "语言",
     "title": "欢迎使用快贴"
   }
 }

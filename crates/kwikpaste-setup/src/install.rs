@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
-use crate::cli::Options;
+use crate::cli::{self, Options};
 use crate::detect::{self, Installed};
-use crate::manifest::{MANIFEST_FILE, Manifest, STUB_FILE, UNINSTALLER, relative_path};
+use crate::manifest::{
+    ERROR_FILE, Identity, MANIFEST_FILE, Manifest, PLAN_FILE, STUB_FILE, UNINSTALLER, relative_path,
+};
 use crate::plan::{Plan, registry_entries};
 use crate::registry::{Registry, SystemRegistry};
 use crate::{payload, process, shortcut};
@@ -39,6 +41,38 @@ pub fn unattended(
     let installed = detect::detect(identity, &SystemRegistry);
     let plan = Plan::unattended(identity, options, installed.as_ref());
     install(source, &plan, &SystemRegistry, installed.as_ref(), progress)
+}
+
+/// 弹 UAC，让解压目录里的外壳提权后照 `plan` 安装，等它结束。用户拒绝 UAC 返回 [`crate::Cancelled`]，
+/// 没装成返回外壳写下的原因。
+pub fn elevated(source: &Source, plan: &Plan) -> anyhow::Result<()> {
+    let plan_file = source.dir.join(PLAN_FILE);
+    let error_file = source.dir.join(ERROR_FILE);
+    fs::write(&plan_file, serde_json::to_vec(plan)?)?;
+    let _ = fs::remove_file(&error_file);
+
+    let parameters = format!(
+        "--extracted {} --plan {}",
+        cli::quote(&source.dir.display().to_string()),
+        cli::quote(&plan_file.display().to_string())
+    );
+    let code = process::run_elevated(&source.dir.join(STUB_FILE), &parameters, true)?;
+    if code == Some(0) {
+        return Ok(());
+    }
+    match fs::read_to_string(&error_file) {
+        Ok(reason) => anyhow::bail!(reason),
+        Err(_) => anyhow::bail!("exit code {}", code.unwrap_or(crate::EXIT_FAILED)),
+    }
+}
+
+/// 启动装好的快贴，返回进程号。`parameters` 是 `/ARGS` 之后的原文。
+pub fn launch(identity: &Identity, parameters: &str) -> anyhow::Result<u32> {
+    let installed =
+        detect::detect(identity, &SystemRegistry).context("the new installation was not found")?;
+    let exe = installed.dir.join(identity.exe_name());
+    log::info!("starting {exe:?} {parameters}");
+    process::spawn(&exe, parameters)
 }
 
 /// 按计划安装。`progress` 收到 0–1 的进度。

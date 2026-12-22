@@ -20,13 +20,13 @@ use super::{motion, segment_fill, segment_label};
 use crate::i18n;
 
 /// 选中后的回调，参数是选项的存储值。
-pub(in crate::preferences) type OnSelect = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(crate) type OnSelect = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 /// 磁贴等分整行，只定高度：扁一点省空间。
 const TILE_HEIGHT: f32 = 4.;
 
 /// 分段控件：与导出对话框的分段同一个样子，放在设置行右侧。
-pub(in crate::preferences) fn segmented(
+pub(crate) fn segmented(
     id: &'static str,
     label: SharedString,
     options: Vec<(SharedString, SharedString)>,

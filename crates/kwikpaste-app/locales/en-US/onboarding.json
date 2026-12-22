@@ -1,73 +1,43 @@
 {
   "actions": {
-    "close": "Close onboarding",
-    "finish": "Start using",
-    "next": "Next",
-    "previous": "Previous",
+    "back": "Back",
+    "choose": "Choose…",
+    "done": "Done",
+    "finish": "Start using KwikPaste",
+    "next": "Continue",
     "skip": "Skip",
-    "start": "Start setup"
+    "start": "Get started"
   },
-  "done": {
-    "cards": {
-      "open": {
-        "description": "Use your shortcut to open the clipboard window anytime.",
-        "descriptionWithShortcut": "Press {{shortcut}} to open the clipboard window anytime.",
-        "title": "Quick Open"
-      },
-      "preferences": {
-        "description": "Adjust shortcuts, ignored apps, and window behavior later in Preferences.",
-        "title": "Adjust Anytime"
-      },
-      "search": {
-        "description": "After copying, find content quickly by keyword, type, or source app.",
-        "title": "Instant Search"
-      }
-    },
-    "description": "The key setup is ready. You can start recording, searching, and reusing copied content.",
-    "logoAlt": "KwikPaste icon",
-    "title": "Start Using KwikPaste"
-  },
-  "ignoreApps": {
-    "description": "Content copied in the checked apps is not recorded. Good for password managers and key tools.",
-    "manage": "Manage in Preferences",
-    "title": "Set Ignored Apps"
+  "habits": {
+    "autostart": "Open at startup",
+    "autostartDescription": "Keeps recording after a restart.",
+    "description": "You can change these in Preferences anytime.",
+    "ignored": "Apps to skip",
+    "ignoredCount": "{{count}} selected.",
+    "ignoredDescription": "Such as password managers.",
+    "title": "Make it yours"
   },
   "permissions": {
-    "description": {
-      "macos": "If prompted, allow KwikPaste to paste from other apps to save clipboard history. You can skip automatic paste and press ⌘V after copying a history item.",
-      "windows": "On Windows, KwikPaste needs administrator launch for some system-level workflows."
-    },
-    "macosTitle": "Set Up Clipboard Access",
-    "title": "Enable Permissions"
+    "description": "If prompted, allow KwikPaste to paste from other apps to save clipboard history. You can skip automatic paste and press ⌘V after copying a history item.",
+    "title": "Set up clipboard access"
   },
-  "shortcuts": {
-    "description": "Set common shortcuts. You can change them in Preferences at any time.",
-    "title": "Set Shortcuts"
-  },
-  "steps": {
-    "done": "Done",
-    "ignoreApps": "Ignored Apps",
-    "permissions": "Permissions",
-    "shortcuts": "Shortcuts",
-    "welcome": "Welcome"
+  "shortcut": {
+    "description": "Press it in any app. Press again to hide.",
+    "doubleTap": "Double-tap {{key}}",
+    "mouse": "Mouse side button",
+    "mouseBack": "Back",
+    "mouseDescription": "Replaces what the button did before.",
+    "mouseForward": "Forward",
+    "record": "Shortcut",
+    "title": "Open your clipboard anywhere",
+    "tried": "That's it. Open it like this anytime.",
+    "try": "Try it now: press {{shortcut}}",
+    "winV": "Win + V",
+    "winVDescription": "Replaces the Windows clipboard."
   },
   "welcome": {
-    "description": "A cross-platform clipboard manager that helps you search, organize, and reuse copied content faster.",
-    "features": {
-      "capture": {
-        "description": "Automatically records text, images, and files so important content does not need to be copied again.",
-        "title": "Auto Capture"
-      },
-      "reuse": {
-        "description": "Use shortcuts, previews, and quick actions to send common content back into your workflow.",
-        "title": "Fast Reuse"
-      },
-      "search": {
-        "description": "Find history quickly by keyword, type, and source app.",
-        "title": "Instant Search"
-      }
-    },
-    "logoAlt": "KwikPaste icon",
+    "description": "Text, images, and files you copy stay here, ready when you need them.",
+    "language": "Language",
     "title": "Welcome to KwikPaste"
   }
 }

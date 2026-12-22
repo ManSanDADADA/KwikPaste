@@ -1,7 +1,8 @@
 //! 外壳的流程（设计稿第 1 节「进程关系与权限」、第 5 节「卸载」）。
 //!
-//! 安装：最初启动的外壳始终是父进程并以普通权限收尾——解压、按需提权运行安装界面或静默安装、
-//! 成功后以普通权限启动快贴、删临时目录。卸载：拷到临时目录再运行，确认后调用引擎。
+//! 安装：最初启动的外壳始终是父进程——解压、运行安装界面或静默安装、删临时目录。安装界面以普通
+//! 权限运行，需要管理员时由它弹 UAC、让外壳提权重跑一次只写文件，再以普通权限启动快贴。
+//! 卸载：拷到临时目录再运行，确认后调用引擎。
 
 mod dialogs;
 mod strings;
@@ -14,13 +15,13 @@ use std::time::Duration;
 use kwikpaste_setup::cli::{self, Options};
 use kwikpaste_setup::detect;
 use kwikpaste_setup::install::{self, Source};
-use kwikpaste_setup::manifest::{Identity, Manifest, PLAN_FILE, STUB_FILE};
+use kwikpaste_setup::manifest::{ERROR_FILE, Identity, Manifest, STUB_FILE};
 use kwikpaste_setup::payload::{self, Corrupt, Embedded};
 use kwikpaste_setup::plan::Plan;
 use kwikpaste_setup::registry::{Scope, SystemRegistry};
 use kwikpaste_setup::{
-    Cancelled, EXIT_CANCELLED, EXIT_ELEVATION_REQUIRED, EXIT_FAILED, EXIT_OLD_WINDOWS,
-    StillRunning, logger, process, uninstall,
+    Cancelled, EXIT_CANCELLED, EXIT_FAILED, EXIT_OLD_WINDOWS, StillRunning, logger, process,
+    uninstall,
 };
 use windows::Win32::System::Environment::GetCommandLineW;
 
@@ -37,9 +38,9 @@ pub fn run() -> i32 {
         return EXIT_FAILED;
     };
 
-    // 提权重跑的静默安装：临时目录里的光外壳，文件已经解压好。
+    // 提权重跑的安装：临时目录里的光外壳，文件已经解压好。
     if let Some(dir) = options.extracted.clone() {
-        return elevated_silent(&dir, &options);
+        return elevated_install(&dir, &options, &text);
     }
     match payload::inspect(&me) {
         Ok(Embedded::Setup { stub_len, data_len }) => {
@@ -144,6 +145,12 @@ fn setup(me: &Path, stub_len: u64, data_len: u64, options: &Options, text: &Text
 
 fn install_from(temp: &Path, manifest: &Manifest, options: &Options) -> i32 {
     let identity = &manifest.identity;
+    let child = temp.join(identity.exe_name());
+    let parameters = format!("--setup {}", cli::passthrough(options));
+    if !options.silent {
+        return run_and_wait(&child, &parameters);
+    }
+
     let installed = detect::detect(identity, &SystemRegistry);
     let target = Plan::unattended(identity, options, installed.as_ref());
     let needs_admin = !process::is_elevated()
@@ -154,40 +161,27 @@ fn install_from(temp: &Path, manifest: &Manifest, options: &Options) -> i32 {
         target.scope
     );
 
-    let child = temp.join(identity.exe_name());
-    let parameters = format!("--setup {}", cli::passthrough(options));
-    let code = if options.silent {
-        if needs_admin {
-            let parameters = format!(
-                "{} --extracted {}",
-                cli::passthrough(options),
-                cli::quote(&temp.display().to_string())
-            );
-            run_elevated(&temp.join(STUB_FILE), &parameters)
-        } else if options.update {
-            // 后台静默更新交给新版主程序装：它在右下角接着画进度条（前台全屏时不画）。
-            run_and_wait(&child, &parameters)
-        } else {
-            install_silently(temp, options)
-        }
+    let code = if needs_admin {
+        let parameters = format!(
+            "{} --extracted {}",
+            cli::passthrough(options),
+            cli::quote(&temp.display().to_string())
+        );
+        run_elevated(&temp.join(STUB_FILE), &parameters)
+    } else if options.update {
+        // 后台静默更新交给新版主程序装：它在右下角接着画进度条（前台全屏时不画）。
+        run_and_wait(&child, &parameters)
     } else {
-        let mut code = if needs_admin {
-            run_elevated(&child, &parameters)
-        } else {
-            run_and_wait(&child, &parameters)
-        };
-        if code == EXIT_ELEVATION_REQUIRED {
-            let parameters = format!(
-                "--setup --plan {} {}",
-                cli::quote(&temp.join(PLAN_FILE).display().to_string()),
-                cli::passthrough(options)
-            );
-            code = run_elevated(&child, &parameters);
-        }
-        code
+        exit_code(
+            Source::load(temp)
+                .and_then(|source| install::unattended(&source, options, &mut |_| {})),
+        )
     };
-    if code == 0 {
-        launch_installed(identity, options);
+    if code == 0
+        && options.restart
+        && let Err(error) = install::launch(identity, options.args.as_deref().unwrap_or_default())
+    {
+        log::error!("{error:#}");
     }
     code
 }
@@ -213,8 +207,8 @@ fn run_elevated(program: &Path, parameters: &str) -> i32 {
     }
 }
 
-fn install_silently(dir: &Path, options: &Options) -> i32 {
-    match Source::load(dir).and_then(|source| install::unattended(&source, options, &mut |_| {})) {
+fn exit_code(installed: anyhow::Result<()>) -> i32 {
+    match installed {
         Ok(()) => 0,
         Err(error) => {
             log::error!("installing failed: {error:#}");
@@ -223,29 +217,29 @@ fn install_silently(dir: &Path, options: &Options) -> i32 {
     }
 }
 
-fn elevated_silent(dir: &Path, options: &Options) -> i32 {
-    if let Ok(manifest) = Manifest::load(&dir.join(kwikpaste_setup::manifest::MANIFEST_FILE)) {
-        logger::init(&manifest.identity.identifier);
+/// 提权后只写文件，不显示界面：有计划（安装界面里选的）照计划装，没有就按 `/S` 的规则装。
+/// 没装成时把原因写给等着的安装界面。
+fn elevated_install(dir: &Path, options: &Options, text: &Text) -> i32 {
+    let result = Source::load(dir).and_then(|source| {
+        logger::init(&source.manifest.identity.identifier);
+        log::info!("elevated install from {dir:?}");
+        let Some(path) = &options.plan else {
+            return install::unattended(&source, options, &mut |_| {});
+        };
+        let plan: Plan = serde_json::from_slice(&fs::read(path)?)?;
+        let installed = detect::detect(&source.manifest.identity, &SystemRegistry);
+        install::install(
+            &source,
+            &plan,
+            &SystemRegistry,
+            installed.as_ref(),
+            &mut |_| {},
+        )
+    });
+    if let Err(error) = &result {
+        let _ = fs::write(dir.join(ERROR_FILE), reason(error, text));
     }
-    log::info!("elevated silent install from {dir:?}");
-    install_silently(dir, options)
-}
-
-/// 以普通权限启动装好的快贴：`/S`、`/P` 只在带 `/R` 时启动（带上 `/ARGS`），交互安装完成总会启动。
-fn launch_installed(identity: &Identity, options: &Options) {
-    if !options.interactive() && !options.restart {
-        return;
-    }
-    let Some(installed) = detect::detect(identity, &SystemRegistry) else {
-        log::warn!("the new installation was not found; not starting it");
-        return;
-    };
-    let exe = installed.dir.join(identity.exe_name());
-    let parameters = options.args.clone().unwrap_or_default();
-    log::info!("starting {exe:?} {parameters}");
-    if let Err(error) = process::spawn(&exe, &parameters) {
-        log::error!("{error:#}");
-    }
+    exit_code(result)
 }
 
 fn uninstall_entry(me: &Path, manifest: &Manifest, options: &Options, text: &Text) -> i32 {
@@ -287,7 +281,7 @@ fn uninstall_entry(me: &Path, manifest: &Manifest, options: &Options, text: &Tex
     let started = if scope == Scope::AllUsers && !process::is_elevated() {
         process::run_elevated(&copy, &parameters, false).map(|_| ())
     } else {
-        process::spawn(&copy, &parameters)
+        process::spawn(&copy, &parameters).map(|_| ())
     };
     match started {
         Ok(()) => 0,

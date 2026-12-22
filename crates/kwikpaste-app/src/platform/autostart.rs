@@ -7,8 +7,8 @@
 //! - [`elevate_if_configured`]：启动最早期、单实例判重之前（与 1.x 相同），设置要求以管理员运行而
 //!   当前没提权时拉起提权的进程，调用方退出；已提权时按需（重）建计划任务。便携版、自测跳过。
 //! - [`sync_at_startup`]：core 起来之后，自启按设置写或删；便携版反过来以本机启动项为准、改设置
-//!   （设置随文件夹带到别的电脑时不应自动注册）。首次运行（引导未完成）设置为关时也以本机为准，
-//!   不删 1.x 留下的启动项。
+//!   （设置随文件夹带到别的电脑时不应自动注册）。引导未完成而设置为关时也以本机为准，不删 1.x
+//!   留下的启动项。自测不同步：新设置默认开启自启，不能给测试程序注册启动项。
 //! - [`apply`]：设置变更时跟随 `general.autoStart` 与 `general.runAsAdmin`。
 //!
 //! # UI 怎么接（偏好设置）
@@ -20,9 +20,7 @@ use gpui::App;
 use kwikpaste_core::settings::{Settings, SettingsDelta};
 use kwikpaste_os::autostart::Autostart;
 
-#[cfg(target_os = "windows")]
-use crate::selftest;
-use crate::{core_host, identity};
+use crate::{core_host, identity, selftest};
 
 /// 1.x 的启动项名（`productName`）与计划任务名。
 const OFFICIAL_ENTRY: &str = "KwikPaste";
@@ -75,6 +73,9 @@ pub fn autostart_registered() -> anyhow::Result<bool> {
 
 /// core 起来之后调用一次：让系统启动项与设置一致。
 pub fn sync_at_startup(cx: &mut App) {
+    if selftest::active() {
+        return;
+    }
     let Some(core) = core_host::core(cx).cloned() else {
         return;
     };
@@ -86,7 +87,7 @@ pub fn sync_at_startup(cx: &mut App) {
         }
     };
     let wanted = core.settings().general.auto_start;
-    // 首次运行（引导未完成）的设置是刚建的默认值：已有的启动项（1.x 留下、安装包保住的）不删，
+    // 引导还没走完、设置却是关的（早期 2.x 的默认值）：已有的启动项（1.x 留下、安装包保住的）不删，
     // 和便携版一样以本机为准。
     let follow_system = portable() || (!wanted && !core.settings().onboarding.completed);
 

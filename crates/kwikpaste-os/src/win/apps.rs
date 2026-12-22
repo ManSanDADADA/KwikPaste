@@ -117,6 +117,27 @@ pub fn running_apps() -> Vec<ScannedApp> {
         .collect()
 }
 
+/// 进程 `pid` 有没有真正显示在屏幕上的带标题窗口：先藏着画首帧的（被 DWM 隐藏）不算。
+pub fn window_on_screen(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+
+    unsafe extern "system" fn visit(window: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        search.found = window_process(window) == Some(search.pid)
+            && unsafe { IsWindowVisible(window).as_bool() && GetWindowTextLengthW(window) > 0 }
+            && !super::is_cloaked(window);
+        (!search.found).into()
+    }
+
+    let mut search = Search { pid, found: false };
+    // 找到就停，这时枚举会返回错误。
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut search as isize)) };
+    search.found
+}
+
 /// 用户手动选择的应用：只接受 `.exe`，id 用规范化路径。调用方已确认路径存在。
 pub fn app_from_path(path: &Path) -> Result<ScannedApp> {
     let extension = path

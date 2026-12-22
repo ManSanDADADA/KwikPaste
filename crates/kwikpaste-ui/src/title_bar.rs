@@ -33,6 +33,7 @@ pub fn titlebar_options(title: SharedString) -> TitlebarOptions {
 #[derive(IntoElement, Default)]
 pub struct TitleBar {
     title: Option<SharedString>,
+    fixed_size: bool,
 }
 
 impl TitleBar {
@@ -42,6 +43,12 @@ impl TitleBar {
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// 窗口大小固定，不画最大化按钮。
+    pub fn fixed_size(mut self) -> Self {
+        self.fixed_size = true;
         self
     }
 }
@@ -93,13 +100,15 @@ impl RenderOnce for TitleBar {
                 foreground,
                 cx,
             ))
-            .child(caption_button(
-                "title-bar-maximize",
-                maximize,
-                WindowControlArea::Max,
-                foreground,
-                cx,
-            ))
+            .when(!self.fixed_size, |bar| {
+                bar.child(caption_button(
+                    "title-bar-maximize",
+                    maximize,
+                    WindowControlArea::Max,
+                    foreground,
+                    cx,
+                ))
+            })
             .child(caption_button(
                 "title-bar-close",
                 IconName::WindowClose,

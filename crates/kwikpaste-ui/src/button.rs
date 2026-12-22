@@ -47,6 +47,8 @@ pub enum ButtonSize {
     /// 32 px：antd 默认（`controlHeight`）。
     #[default]
     Medium,
+    /// 40 px：安装和引导窗口的主操作。
+    Large,
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -63,6 +65,7 @@ pub struct Button {
     size: ButtonSize,
     loading: bool,
     disabled: bool,
+    full_width: bool,
     selected: Option<bool>,
     tooltip: Option<SharedString>,
     on_click: Option<ClickHandler>,
@@ -82,6 +85,7 @@ impl Button {
             size: ButtonSize::Medium,
             loading: false,
             disabled: false,
+            full_width: false,
             selected: None,
             tooltip: None,
             on_click: None,
@@ -144,6 +148,12 @@ impl Button {
         self.size(ButtonSize::XSmall)
     }
 
+    /// 占满所在容器的宽度。
+    pub fn full_width(mut self) -> Self {
+        self.full_width = true;
+        self
+    }
+
     /// 加载中：显示转圈并忽略点击，外观保持原样。
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
@@ -203,10 +213,11 @@ impl Button {
             ButtonSize::XSmall => (control_height::XS, rems(0.25)),
             ButtonSize::Small => (control_height::SM, rems(0.4375)),
             ButtonSize::Medium => (control_height::MD, rems(0.9375)),
+            ButtonSize::Large => (control_height::LG, rems(1.25)),
         };
         let text_size = match self.size {
             ButtonSize::XSmall => TextSize::Xs,
-            ButtonSize::Small | ButtonSize::Medium => TextSize::Sm,
+            ButtonSize::Small | ButtonSize::Medium | ButtonSize::Large => TextSize::Sm,
         };
         let on_click = self.on_click;
         let button = div()
@@ -221,7 +232,7 @@ impl Button {
             .h(height)
             .px(padding)
             .rounded(match self.size {
-                ButtonSize::Medium => radius::MD,
+                ButtonSize::Medium | ButtonSize::Large => radius::MD,
                 _ => radius::SM,
             })
             .border_1()
@@ -292,7 +303,9 @@ impl RenderOnce for Button {
                         button.px(rems(0.9375))
                     }
                 }),
+                ButtonSize::Large => button.small().h(control_height::LG).px(rems(1.25)),
             })
+            .when(self.full_width, |button| button.w_full())
             .when_some(self.icon, |button, icon| button.icon(icon.kit_icon()))
             // 转圈图标替换的是按钮自己的图标，纯文字按钮加载时要先给一个占位图标。
             .when(self.loading && self.icon.is_none(), |button| {

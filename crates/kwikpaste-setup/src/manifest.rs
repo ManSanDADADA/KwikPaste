@@ -12,8 +12,10 @@ pub const MANIFEST_FILE: &str = "setup.json";
 pub const STUB_FILE: &str = "kwikpaste-setup.exe";
 /// 安装目录里的卸载程序。已发布的更新器也靠它认出安装版。
 pub const UNINSTALLER: &str = "uninstall.exe";
-/// 安装界面要求提权时写进解压目录的安装计划。
+/// 需要管理员权限时，安装界面写进解压目录的安装计划，提权的外壳照它安装。
 pub const PLAN_FILE: &str = "plan.json";
+/// 提权的外壳没装成时写下的原因，由安装界面显示。
+pub const ERROR_FILE: &str = "error.txt";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

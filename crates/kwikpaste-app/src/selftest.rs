@@ -591,7 +591,7 @@ fn onboarding(cx: &mut App) {
         // 留出 PrintWindow/CI 截图时间；窗口仍由自测进程自动关闭。
         cx.background_executor().timer(Duration::from_secs(3)).await;
         let completed = if let Some(core) = core {
-            core.update_settings(json!({ "onboarding": { "completed": true, "lastStep": 4 } }))
+            core.update_settings(json!({ "onboarding": { "completed": true } }))
                 .await
                 .is_ok()
         } else {

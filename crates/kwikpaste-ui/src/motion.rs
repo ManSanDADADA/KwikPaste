@@ -7,8 +7,9 @@ use std::{
 };
 
 use gpui::{
-    App, Axis, Bounds, Div, ElementId, Hsla, ParentElement as _, Pixels, Rgba, Styled as _, Window,
-    canvas, div, point,
+    AnyElement, App, Axis, Bounds, Div, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, Point, Rgba,
+    Styled as _, Window, canvas, div, point,
 };
 use gpui_base::animation::cubic_bezier;
 
@@ -181,6 +182,244 @@ pub fn ease_out(t: f32) -> f32 {
     cubic_bezier(x1, y1, x2, y2)(t)
 }
 
+/// 弹簧的响应时间（秒，越小越快）和阻尼比（1 不回弹，小于 1 会略微越过终点再回来）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feel {
+    pub response: f32,
+    pub damping: f32,
+}
+
+impl Feel {
+    pub const fn new(response: f32, damping: f32) -> Self {
+        Self { response, damping }
+    }
+
+    /// 从偏移 `x0`、速度 `v0` 开始，`t` 秒后的偏移和速度（目标为 0）。按时间解析求值，
+    /// 掉帧或刷新率不同都落在同一条曲线上。
+    fn displacement(self, x0: f32, v0: f32, t: f32) -> (f32, f32) {
+        let omega = std::f32::consts::TAU / self.response;
+        if self.damping >= 1. {
+            let slope = v0 + omega * x0;
+            let decay = (-omega * t).exp();
+            return (decay * (x0 + slope * t), decay * (v0 - omega * slope * t));
+        }
+        let rate = self.damping * omega;
+        let swing = omega * (1. - self.damping * self.damping).sqrt();
+        let b = (v0 + rate * x0) / swing;
+        let (sin, cos) = (swing * t).sin_cos();
+        let decay = (-rate * t).exp();
+        (
+            decay * (x0 * cos + b * sin),
+            decay * ((swing * b - rate * x0) * cos - (rate * b + swing * x0) * sin),
+        )
+    }
+}
+
+/// 离终点这么近、也几乎不动了，就当作到了，不再请求帧。
+fn at_rest((offset, velocity): (f32, f32)) -> bool {
+    offset.abs() < 0.001 && velocity.abs() < 0.02
+}
+
+/// 0–1 上的弹簧。中途改目标时从当前位置带着当前速度接着走，连点、反向都不会跳。
+#[derive(Clone, Copy, Debug)]
+pub struct Spring {
+    feel: Feel,
+    target: f32,
+    /// 上次改目标那一刻相对目标的偏移和速度。
+    offset: f32,
+    velocity: f32,
+    /// 静止时为 `None`；带延迟的起点在将来。
+    start: Option<Instant>,
+}
+
+impl Spring {
+    /// 静止在 `value`。
+    pub fn at(value: f32, feel: Feel) -> Self {
+        Self {
+            feel,
+            target: value,
+            offset: 0.,
+            velocity: 0.,
+            start: None,
+        }
+    }
+
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// 朝新目标走；开启“减少动画”时直接到位。
+    pub fn to(&mut self, target: f32, cx: &App) {
+        self.to_after(target, Duration::ZERO, cx);
+    }
+
+    /// 等 `delay` 再动身。
+    pub fn to_after(&mut self, target: f32, delay: Duration, cx: &App) {
+        if cx.reduce_motion() {
+            *self = Self::at(target, self.feel);
+        } else {
+            self.retarget(target, Instant::now(), delay);
+        }
+    }
+
+    fn retarget(&mut self, target: f32, now: Instant, delay: Duration) {
+        if target == self.target {
+            return;
+        }
+        let (offset, velocity) = self.state(now);
+        self.offset = self.target + offset - target;
+        self.velocity = velocity;
+        self.target = target;
+        self.start = Some(now + delay);
+    }
+
+    fn state(&self, now: Instant) -> (f32, f32) {
+        self.start.map_or((0., 0.), |start| {
+            let t = now.saturating_duration_since(start).as_secs_f32();
+            self.feel.displacement(self.offset, self.velocity, t)
+        })
+    }
+
+    /// 这一帧的值；还在动就请求下一帧。
+    pub fn sample(&mut self, window: &Window) -> f32 {
+        let state = self.state(Instant::now());
+        if self.start.is_none() || at_rest(state) {
+            self.start = None;
+            return self.target;
+        }
+        window.request_animation_frame();
+        self.target + state.0
+    }
+}
+
+/// 一组内容依次入场：每一项走同一条弹簧，后一项晚一点动身。
+#[derive(Clone, Copy, Debug)]
+pub struct Cascade {
+    feel: Feel,
+    step: Duration,
+    state: CascadeState,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CascadeState {
+    Hidden,
+    Playing(Instant),
+    Shown,
+}
+
+impl Cascade {
+    /// 还没入场。
+    pub fn hidden(feel: Feel, step: Duration) -> Self {
+        Self {
+            feel,
+            step,
+            state: CascadeState::Hidden,
+        }
+    }
+
+    /// 从头播放。
+    pub fn play(&mut self, delay: Duration, cx: &App) {
+        self.state = if cx.reduce_motion() {
+            CascadeState::Shown
+        } else {
+            CascadeState::Playing(Instant::now() + delay)
+        };
+    }
+
+    /// 第 `index` 项这一帧的入场进度，0 是还没出现。
+    pub fn sample(&self, index: usize, window: &Window) -> f32 {
+        let start = match self.state {
+            CascadeState::Hidden => return 0.,
+            CascadeState::Shown => return 1.,
+            CascadeState::Playing(start) => start + self.step * index as u32,
+        };
+        let t = Instant::now()
+            .saturating_duration_since(start)
+            .as_secs_f32();
+        let state = self.feel.displacement(-1., 0., t);
+        if at_rest(state) {
+            return 1.;
+        }
+        window.request_animation_frame();
+        1. + state.0
+    }
+}
+
+/// 只在绘制时整体挪动子元素：不重新排版，按整像素移动，里面的文字和边线不会各自抖动。
+pub struct Shift {
+    child: AnyElement,
+    offset: Point<Pixels>,
+}
+
+pub fn shift(child: impl IntoElement, offset: Point<Pixels>) -> Shift {
+    Shift {
+        child: child.into_any_element(),
+        offset,
+    }
+}
+
+impl IntoElement for Shift {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Shift {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let offset = point(
+            window.pixel_snap(self.offset.x),
+            window.pixel_snap(self.offset.y),
+        );
+        window.with_element_offset(offset, |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 /// 直接插值 sRGB 通道，避免中性色与彩色之间沿色相环绕行。
 pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
     if t <= 0. {
@@ -318,6 +557,46 @@ mod tests {
             Glide::follow(Some(a), 0, next, Axis::Vertical, mid).position(mid),
             next
         );
+    }
+
+    #[test]
+    fn spring_keeps_position_and_speed_when_the_target_changes() {
+        let start = Instant::now();
+        let mut spring = Spring::at(0., Feel::new(0.5, 0.8));
+        spring.retarget(1., start, Duration::ZERO);
+        assert_eq!(spring.target + spring.state(start).0, 0.);
+
+        let turn = start + Duration::from_millis(120);
+        let (offset, velocity) = spring.state(turn);
+        let value = spring.target + offset;
+        assert!(value > 0. && value < 1. && velocity > 0.);
+        spring.retarget(0., turn, Duration::ZERO);
+        let after = spring.state(turn);
+        assert!((spring.target + after.0 - value).abs() < 1e-5);
+        assert!((after.1 - velocity).abs() < 1e-3);
+        assert!(at_rest(spring.state(turn + Duration::from_secs(3))));
+    }
+
+    #[test]
+    fn spring_velocity_matches_the_curve() {
+        for feel in [Feel::new(0.5, 1.), Feel::new(0.6, 0.8)] {
+            let h = 0.001;
+            for t in [0.02, 0.1, 0.3] {
+                let (before, _) = feel.displacement(-1., 2., t - h);
+                let (after, _) = feel.displacement(-1., 2., t + h);
+                let (_, velocity) = feel.displacement(-1., 2., t);
+                assert!((velocity - (after - before) / (2. * h)).abs() < 0.05);
+            }
+        }
+    }
+
+    #[test]
+    fn delayed_spring_waits_in_place() {
+        let start = Instant::now();
+        let mut spring = Spring::at(0., Feel::new(0.4, 1.));
+        spring.retarget(1., start, Duration::from_millis(200));
+        assert_eq!(spring.state(start + Duration::from_millis(200)), (-1., 0.));
+        assert!(spring.state(start + Duration::from_millis(260)).0 > -1.);
     }
 
     #[test]

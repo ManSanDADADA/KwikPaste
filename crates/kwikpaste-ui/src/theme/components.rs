@@ -58,10 +58,13 @@ pub struct ReorderTokens {
     pub ghost_opacity: f32,
 }
 
-/// 引导完成状态的图标背景。
+/// 引导里「试一下」的底色：等待时和成功后。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OnboardingTokens {
+    pub try_background: Hsla,
     pub done_background: Hsla,
+    /// 演示窗口背后那个文档窗口的不透明度。
+    pub document_opacity: f32,
 }
 
 /// 偏好设置的内容底色、导航状态、分段控件和材质示意图。
@@ -279,6 +282,8 @@ pub struct AppearancePreviewTokens {
     pub mica: Hsla,
     pub frosted: Hsla,
     pub border: Hsla,
+    pub key: Hsla,
+    pub key_edge: Hsla,
 }
 
 /// 跟随实际生效的窗口明暗，系统主题变化时一并更新模拟桌面。
@@ -296,6 +301,8 @@ fn appearance_preview(light: bool) -> AppearancePreviewTokens {
         mica: panel.opacity(0.82),
         frosted: panel.opacity(0.59),
         border: p.border.hsla(),
+        key: p.key.hsla(),
+        key_edge: p.key_edge.hsla(),
     }
 }
 
@@ -364,7 +371,9 @@ impl ComponentTokens {
                 ghost_opacity: 0.96,
             },
             onboarding: OnboardingTokens {
+                try_background: s.accent.subtle,
                 done_background: s.status.success.solid.opacity(0.12),
+                document_opacity: 0.5,
             },
             preferences: PreferencesTokens {
                 content_background,

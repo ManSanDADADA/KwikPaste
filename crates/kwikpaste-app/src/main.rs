@@ -7,6 +7,7 @@ mod gallery;
 mod health;
 mod i18n;
 mod identity;
+mod intro;
 #[cfg(target_os = "windows")]
 mod ocr_memory;
 mod platform;

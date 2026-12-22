@@ -107,17 +107,17 @@ pub fn run_and_wait(program: &Path, parameters: &str) -> anyhow::Result<i32> {
     Ok(status.code().unwrap_or(crate::EXIT_FAILED))
 }
 
-/// 以当前权限启动，不等。
-pub fn spawn(program: &Path, parameters: &str) -> anyhow::Result<()> {
+/// 以当前权限启动，不等，返回进程号。
+pub fn spawn(program: &Path, parameters: &str) -> anyhow::Result<u32> {
     let mut command = Command::new(program);
     command.raw_arg(parameters);
     if let Some(dir) = program.parent() {
         command.current_dir(dir);
     }
-    command
+    let child = command
         .spawn()
         .with_context(|| format!("failed to start {program:?}"))?;
-    Ok(())
+    Ok(child.id())
 }
 
 fn normalize(path: &Path) -> String {

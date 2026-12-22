@@ -30,8 +30,6 @@ pub mod uninstall;
 pub const EXIT_CANCELLED: i32 = 1602;
 /// 退出码：系统版本过低（`ERROR_OLD_WIN_VERSION`），与原 NSIS 钩子相同。
 pub const EXIT_OLD_WINDOWS: i32 = 1150;
-/// 退出码：安装界面要求提权（`ERROR_ELEVATION_REQUIRED`），计划已写进解压目录的 `plan.json`。
-pub const EXIT_ELEVATION_REQUIRED: i32 = 740;
 /// 退出码：其他失败。
 pub const EXIT_FAILED: i32 = 1;
 

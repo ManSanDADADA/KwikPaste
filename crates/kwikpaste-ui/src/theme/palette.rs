@@ -194,6 +194,9 @@ pub(super) struct PreviewPalette {
     pub zoom: Color,
     pub panel: Color,
     pub border: Color,
+    /// 引导里演示按键的键帽和它的侧面。
+    pub key: Color,
+    pub key_edge: Color,
 }
 
 pub(super) const LIGHT_PREVIEW: PreviewPalette = PreviewPalette {
@@ -204,6 +207,8 @@ pub(super) const LIGHT_PREVIEW: PreviewPalette = PreviewPalette {
     zoom: rgba(0xffffff, 0.5),
     panel: hex(0xffffff),
     border: rgba(0xffffff, 0.74),
+    key: hex(0xffffff),
+    key_edge: hex(0xc9d3e6),
 };
 
 pub(super) const DARK_PREVIEW: PreviewPalette = PreviewPalette {
@@ -214,6 +219,8 @@ pub(super) const DARK_PREVIEW: PreviewPalette = PreviewPalette {
     zoom: rgba(0x151b32, 0.33),
     panel: hex(0x19191c),
     border: rgba(0xffffff, 0.055),
+    key: hex(0x2a2c3a),
+    key_edge: hex(0x161823),
 };
 
 const LIGHT_EXTRAS: ExtraHues = ExtraHues {

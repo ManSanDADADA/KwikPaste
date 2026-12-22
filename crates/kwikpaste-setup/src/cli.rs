@@ -30,7 +30,7 @@ pub struct Options {
     pub setup: bool,
     /// `--extracted <目录>`：提权重跑的外壳从这里取已解压的文件。
     pub extracted: Option<PathBuf>,
-    /// `--plan <文件>`：提权后的安装界面直接按计划安装。
+    /// `--plan <文件>`：提权重跑的外壳照这份计划安装。
     pub plan: Option<PathBuf>,
     /// `--from-temp <目录>`：卸载程序拷到临时目录后的那次运行。
     pub from_temp: Option<PathBuf>,

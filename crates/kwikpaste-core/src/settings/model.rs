@@ -29,6 +29,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct General {
+    /// 开机自启。完整设置首次启动即落盘，默认值只影响新装与恢复默认。
     pub auto_start: bool,
     /// Windows: persist the user's intent to run KwikPaste with administrator privileges.
     pub run_as_admin: bool,
@@ -47,7 +48,7 @@ pub struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
-            auto_start: false,
+            auto_start: true,
             run_as_admin: false,
             tray_icon: true,
             tray_click: TrayClick::Clipboard,

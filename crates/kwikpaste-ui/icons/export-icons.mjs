@@ -76,6 +76,8 @@ const ICONS = [
   "lucide:play",
   "lucide:pause",
   "ph:square-fill",
+  // 安装界面的管理员权限标记。
+  "lucide:shield",
   // 贴到屏幕。
   "lucide:picture-in-picture-2",
   // 主窗口头部与分组栏。

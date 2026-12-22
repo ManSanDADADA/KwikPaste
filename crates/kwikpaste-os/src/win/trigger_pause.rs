@@ -5,14 +5,12 @@
 //! 便宜的事件可用（`EVENT_OBJECT_LOCATIONCHANGE` 连光标移动都报，每条都要跨进程投递），改由每秒一次
 //! 的重查兜住；钩子收到唤起按键时再按窗口几何即时重查一次，所以按键本身不受这一秒的影响。
 
-use std::ffi::c_void;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 
 use kwikpaste_core::app_ids::contains_app;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
@@ -287,15 +285,6 @@ fn is_fullscreen(window: HWND) -> bool {
     if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
         return false;
     }
-    let mut cloaked = 0u32;
-    let _ = unsafe {
-        DwmGetWindowAttribute(
-            window,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast::<c_void>(),
-            size_of::<u32>() as u32,
-        )
-    };
     let style = unsafe { GetWindowLongPtrW(window, GWL_STYLE) } as u32;
 
     judge_fullscreen(WindowFacts {
@@ -303,7 +292,7 @@ fn is_fullscreen(window: HWND) -> bool {
         monitor: info.rcMonitor,
         visible: unsafe { IsWindowVisible(window) }.as_bool(),
         minimized: unsafe { IsIconic(window) }.as_bool(),
-        cloaked: cloaked != 0,
+        cloaked: super::is_cloaked(window),
         shell: is_shell_window(window),
         maximized: unsafe { IsZoomed(window) }.as_bool(),
         captioned: style & WS_CAPTION.0 == WS_CAPTION.0,

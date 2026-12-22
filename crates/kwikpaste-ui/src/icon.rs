@@ -114,6 +114,8 @@ pub enum IconName {
     SettingLine,
     /// `lucide:shapes`：搜索框筛选的类型。
     Shapes,
+    /// `lucide:shield`：需要管理员权限。
+    Shield,
     /// `lucide:shrink`：大图预览适应窗口。
     Shrink,
     /// 1.x `i-lucide:square-arrow-out-up-right`：打开链接。
@@ -177,6 +179,7 @@ impl IconName {
             Self::Link => "lucide-link.svg",
             Self::ListFilter => "lucide-list-filter.svg",
             Self::Shapes => "lucide-shapes.svg",
+            Self::Shield => "lucide-shield.svg",
             Self::Type => "lucide-type.svg",
             Self::CircleCheck => "lucide-circle-check.svg",
             Self::ClipboardPaste => "lucide-clipboard-paste.svg",

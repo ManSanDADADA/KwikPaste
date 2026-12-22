@@ -177,7 +177,7 @@
     }
   },
   "general": {
-    "autoStart": true,
+    "autoStart": false,
     "dockIcon": true,
     "runAsAdmin": true,
     "trayClick": "preference",

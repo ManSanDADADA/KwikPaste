@@ -2,7 +2,7 @@
 //!
 //! 外壳把安装包解压到临时目录后运行这里的主程序：`setup.json`、外壳本体都在 exe 旁边。
 //! 这里不碰日志、单实例、数据库、托盘和热键，只建平台、主题和语言，画窗口，调用
-//! `kwikpaste_setup` 的引擎安装；结果经退出码交回外壳，快贴由外壳以普通权限启动。
+//! `kwikpaste_setup` 的引擎安装，装好后启动快贴；结果经退出码交回外壳。界面始终以普通权限运行。
 //! 后台静默更新（`/S /UPDATE`）不开安装窗口，只在右下角接着画更新进度条（见 [`silent`]）。
 
 mod silent;
@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use kwikpaste_setup::cli::{self, Options};
 use kwikpaste_setup::detect::{self, Installed, Relation};
 use kwikpaste_setup::install::Source;
-use kwikpaste_setup::manifest::{FORMAT, Identity, Manifest, PLAN_FILE};
-use kwikpaste_setup::plan::Plan;
+use kwikpaste_setup::manifest::{FORMAT, Identity, Manifest};
 use kwikpaste_setup::registry::SystemRegistry;
 use kwikpaste_setup::{EXIT_FAILED, logger};
 
@@ -48,8 +47,6 @@ struct Setup {
     source: Option<Arc<Source>>,
     installed: Option<Installed>,
     kind: Kind,
-    /// 外壳提权后带来的计划：直接开始安装。
-    plan: Option<Plan>,
     selftest_state: Option<String>,
 }
 
@@ -72,22 +69,14 @@ impl Setup {
         let manifest = source.manifest.clone();
         logger::init(&manifest.identity.identifier);
         let installed = detect::detect(&manifest.identity, &SystemRegistry);
-        let plan = match &options.plan {
-            Some(path) => Some(serde_json::from_slice(&std::fs::read(path)?)?),
-            None => None,
-        };
         let kind = kind_of(installed.as_ref(), &manifest.version);
-        log::info!(
-            "setup window for {} ({kind:?}), plan {plan:?}",
-            manifest.version
-        );
+        log::info!("setup window for {} ({kind:?})", manifest.version);
         Ok(Self {
             options,
             manifest,
             source: Some(Arc::new(source)),
             installed,
             kind,
-            plan,
             selftest_state: None,
         })
     }
@@ -128,19 +117,8 @@ impl Setup {
             source: None,
             installed,
             kind,
-            plan: None,
             selftest_state: Some(state),
         }
-    }
-
-    /// 写下安装计划，外壳提权后带 `--plan` 重新打开安装界面。
-    fn write_plan(&self, plan: &Plan) -> anyhow::Result<()> {
-        let source = self
-            .source
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("no setup source"))?;
-        std::fs::write(source.dir.join(PLAN_FILE), serde_json::to_vec(plan)?)?;
-        Ok(())
     }
 }
 
@@ -201,7 +179,14 @@ fn wide_to_string(pointer: *const u16) -> String {
 
 fn run(setup: Setup) -> i32 {
     let setup = Rc::new(setup);
-    let code = match run_app(move |cx| view::open(setup, cx)) {
+    let code = match run_app(move |cx| {
+        let text_scale = kwikpaste_os::win::system::read().text_scale;
+        kwikpaste_ui::theme::set_text_scale(text_scale as f32, cx);
+        if setup.selftest_state.is_some() {
+            crate::gallery::apply_env_overrides(cx);
+        }
+        view::open(setup, cx);
+    }) {
         Ok(code) => code,
         Err(error) => {
             log::error!("platform init failed: {error:#}");

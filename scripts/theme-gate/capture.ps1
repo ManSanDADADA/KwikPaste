@@ -60,7 +60,7 @@ foreach ($tab in 'general','shortcuts','appearance','window','paste','capture','
 foreach ($demo in 'rule','export','apps') {
     $states += @{ Name="preferences-dialog-$demo"; Flag='preferences'; Vars=@{ KP_PREFERENCES_TAB='data'; KP_PREFERENCES_DEMO=$demo } }
 }
-foreach ($step in 0..4) {
+foreach ($step in 0..2) {
     $states += @{ Name="onboarding-$step"; Flag='onboarding'; Vars=@{ KP_ONBOARDING_STEP="$step" } }
 }
 $records = [Collections.Generic.List[object]]::new()

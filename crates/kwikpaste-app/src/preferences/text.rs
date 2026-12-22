@@ -169,17 +169,22 @@ pub fn format_bytes(bytes: u64) -> String {
 
 /// 快捷键字面量（`Control+Shift+V`）按平台显示：Windows 用 `+` 连接 `Ctrl` `Win` 等，macOS 用符号不加分隔。
 pub fn format_shortcut(value: &str) -> String {
-    let keys: Vec<String> = value
-        .split('+')
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(key_display)
-        .collect();
+    let keys = shortcut_keys(value);
     if cfg!(target_os = "macos") {
         keys.concat()
     } else {
         keys.join("+")
     }
+}
+
+/// 组合键里每个键显示的样子。
+pub fn shortcut_keys(value: &str) -> Vec<String> {
+    value
+        .split('+')
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(key_display)
+        .collect()
 }
 
 fn key_display(key: &str) -> String {

@@ -57,7 +57,7 @@ use crate::{
 
 mod appearance_preview;
 mod auto_group;
-pub(super) mod choices;
+pub(crate) mod choices;
 mod cleanup;
 mod custom_rules;
 mod extensions;
@@ -5316,7 +5316,7 @@ fn quick_paste_accelerator(settings: &Settings, offset: i64) -> String {
 }
 
 /// 这些快捷键设置的标题不分平台，与设置行显示的 i18n 标题相同。
-fn shortcut_conflict_message(other: &str) -> gpui::SharedString {
+pub(super) fn shortcut_conflict_message(other: &str) -> gpui::SharedString {
     let title = i18n::t(&format!("preferences:schema.settings.{other}.title"));
     i18n::t_args("preferences:controls.shortcutConflict", &[("name", &title)])
 }
@@ -5433,7 +5433,7 @@ fn normalize_recorded_key(key: &str) -> Option<(String, bool)> {
 }
 
 /// 录制按钮的提示和行内提示共用原因；自身冲突优先于系统注册失败。
-fn shortcut_recorder_problem(
+pub(super) fn shortcut_recorder_problem(
     id: &str,
     current: &str,
     settings: &Settings,
