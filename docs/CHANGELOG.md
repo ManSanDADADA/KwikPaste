@@ -2,6 +2,22 @@
 
 All notable changes to KwikPaste are documented here.
 
+## 2.1.2 - 2026-12-22
+
+- New Quick Switch (Preferences → Shortcuts, off by default): use shortcuts to replace the clipboard with the previous or next item in your history without opening the window, then paste as usual. The selected item appears on screen for a moment; you can choose where and for how long.
+- The time filter has a calendar, so you can show the items from one specific day.
+- Copies marked as not to be recorded, for example by password managers and private browser windows, stay out of history and sync. You can turn off Skip Confidential Content under Preferences → Capture & Privacy.
+- LAN sync and remote sync can each be limited with Sync Only Favorites or Grouped Items: other devices keep the favorites and place grouped items in the group with the same name. Remote sync recovers more reliably after a lost connection, explains when a device was removed from the group or a pairing code expired or was replaced, and lets devices in the group pair again.
+- The system tray icon has styles: Default, White, Black, or an image of your own.
+- The Windows installer and the first-run guide share a new two-pane design.
+- New installations launch at login by default. On Windows, installing for everyone on the PC also turns on Run as Administrator by default, and Windows asks once when KwikPaste first opens. You can turn off both under Preferences → General; existing users keep their settings.
+- Transitions in the clipboard window and Preferences are smoother, and are skipped when the system is set to reduce motion.
+- Offline Mode has moved under More options in Preferences → General.
+- With several displays, Preferences, the update window and dialogs open on the display with the mouse pointer.
+- After clicking the group bar, keys such as the arrows and Space to preview still act on the list, and clicking All clears both the type and the group.
+- Fixed images copied from QQ chats being recorded as files.
+- Uninstalling KwikPaste on Windows also deletes the scheduled task used to run it as administrator.
+
 ## 2.1.1 - 2026-12-17
 
 - On Windows, KwikPaste has its own installer: one click on Install Now sets it up, with the install location, Only me or Everyone on this PC, and the desktop shortcut tucked under Customize. Uninstalling asks in a system dialog where you can also delete history and settings. Manual updates show only a small progress window and relaunch KwikPaste when done.
