@@ -1576,6 +1576,10 @@
         "redactSecrets": {
           "description": "Show saved sensitive content with only the first and last characters visible, replacing the middle with *.",
           "title": "Redacted Display"
+        },
+        "skipMarked": {
+          "description": "Password managers, private browser windows and some other apps mark what they copy as not to be recorded. It stays out of history and sync.",
+          "title": "Skip Confidential Content"
         }
       },
       "shortcuts": {

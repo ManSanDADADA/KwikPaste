@@ -385,6 +385,8 @@ pub struct Capture {
     pub order: Vec<CaptureKind>,
     /// 从这些应用复制的文字入库时合并段落内的换行（PDF 阅读器的硬折行）。
     pub merge_lines_app_ids: Vec<String>,
+    /// 跳过源应用标记为「不要记录」的复制（密码管理器、浏览器无痕窗口等）。
+    pub skip_marked: bool,
 }
 
 impl Default for Capture {
@@ -399,6 +401,7 @@ impl Default for Capture {
             max_image_mb: 100,
             order: CaptureKind::default_order(),
             merge_lines_app_ids: Vec::new(),
+            skip_marked: true,
         }
     }
 }

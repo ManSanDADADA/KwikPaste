@@ -39,7 +39,12 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
     /// 读取当前剪贴板，按用户配置的内容类型顺序归类为单一载荷。
     ///
     /// 同一次复制可能同时存在文件、图片、HTML、RTF、纯文本表示；这里只返回第一个启用且可读取的类型。
+    /// 源应用声明不要记录的内容（见 [`ClipboardBackend::is_excluded`]）按设置跳过，返回 `None`。
     pub fn read_with_capture(&self, capture: &Capture) -> Result<Option<ClipboardPayload>> {
+        if capture.skip_marked && self.backend.is_excluded()? {
+            return Ok(None);
+        }
+
         let mut text_payload: Option<Option<TextPayload>> = None;
         // 文件读取失败不能丢掉同一次复制里的图片和文本：先记下，其余类型都没有载荷时再报出，交外层重试。
         let mut files_error = None;

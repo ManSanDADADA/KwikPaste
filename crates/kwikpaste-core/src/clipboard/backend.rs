@@ -48,6 +48,8 @@ pub struct DecodedImage {
 /// 每次 `set*` 都先清空剪贴板，再写入这一次给出的全部表示。
 pub trait ClipboardBackend {
     fn has(&self, format: ClipboardFormat) -> bool;
+    /// 源应用是否用系统通用的标记声明了「不要记录这次复制」（密码管理器、浏览器无痕窗口等）。
+    fn is_excluded(&self) -> Result<bool>;
     fn get_text(&self) -> Result<String>;
     fn get_html(&self) -> Result<String>;
     fn get_rich_text(&self) -> Result<String>;
@@ -87,6 +89,10 @@ pub trait ClipboardBackend {
 impl<T: ClipboardBackend + ?Sized> ClipboardBackend for &T {
     fn has(&self, format: ClipboardFormat) -> bool {
         (**self).has(format)
+    }
+
+    fn is_excluded(&self) -> Result<bool> {
+        (**self).is_excluded()
     }
 
     fn get_text(&self) -> Result<String> {
@@ -196,6 +202,34 @@ impl ClipboardBackend for SystemClipboard {
             ClipboardFormat::Png => ContentFormat::Other(PNG_FORMAT.to_owned()),
             ClipboardFormat::Files => ContentFormat::Files,
         })
+    }
+
+    /// 微软约定的两种注册格式：前一种存在即排除，后一种是 DWORD，0 表示不进历史、1 表示可以进。
+    /// <https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats>
+    #[cfg(target_os = "windows")]
+    fn is_excluded(&self) -> Result<bool> {
+        const EXCLUDE: &str = "ExcludeClipboardContentFromMonitorProcessing";
+        const CAN_INCLUDE: &str = "CanIncludeInClipboardHistory";
+
+        if self.ctx.has(ContentFormat::Other(EXCLUDE.to_owned())) {
+            return Ok(true);
+        }
+        if !self.ctx.has(ContentFormat::Other(CAN_INCLUDE.to_owned())) {
+            return Ok(false);
+        }
+        let value = self.ctx.get_buffer(CAN_INCLUDE).map_err(clip_err)?;
+        Ok(value.starts_with(&0u32.to_le_bytes()))
+    }
+
+    /// <https://nspasteboard.org> 约定的机密、临时标记，存在即排除。
+    #[cfg(target_os = "macos")]
+    fn is_excluded(&self) -> Result<bool> {
+        Ok([
+            "org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType",
+        ]
+        .into_iter()
+        .any(|marker| self.ctx.has(ContentFormat::Other(marker.to_owned()))))
     }
 
     fn get_text(&self) -> Result<String> {
@@ -806,6 +840,8 @@ pub struct MemoryState {
     pub formats: Vec<PrivateFormat>,
     /// 剪贴板声明有文件格式，但读取时报错（模拟被占用或格式损坏）。
     pub files_unreadable: bool,
+    /// 源应用声明不要记录，见 [`ClipboardBackend::is_excluded`]。
+    pub excluded: bool,
     /// 模拟的系统临时目录，见 [`ClipboardBackend::temp_dir`]。
     pub temp_dir: Option<PathBuf>,
 }
@@ -848,6 +884,10 @@ impl ClipboardBackend for MemoryClipboard {
             ClipboardFormat::Image | ClipboardFormat::Png => state.png.is_some(),
             ClipboardFormat::Files => state.files.is_some() || state.files_unreadable,
         }
+    }
+
+    fn is_excluded(&self) -> Result<bool> {
+        Ok(self.lock().excluded)
     }
 
     fn get_text(&self) -> Result<String> {

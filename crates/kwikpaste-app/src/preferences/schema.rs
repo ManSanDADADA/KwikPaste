@@ -1080,6 +1080,16 @@ fn capture_sections() -> Vec<Section> {
                 Setting::new("sensitive.redactSecrets", Control::Switch)
                     .path("clipboard.sensitive.redactSecrets")
                     .keywords(&["token", "key", "secret", "redact", "mask"]),
+                Setting::new("sensitive.skipMarked", Control::Switch)
+                    .path("clipboard.capture.skipMarked")
+                    .keywords(&[
+                        "password",
+                        "incognito",
+                        "private",
+                        "密码",
+                        "无痕",
+                        "隐私窗口",
+                    ]),
                 Setting::new("source.excludedApps", Control::AppExclusion)
                     .path("clipboard.filters.excludedAppIds")
                     .keywords(&["exclude", "ignore", "app", "source", "黑名单", "排除应用"]),

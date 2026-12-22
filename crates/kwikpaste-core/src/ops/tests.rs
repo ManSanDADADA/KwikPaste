@@ -458,6 +458,25 @@ fn capture_skips_excluded_apps_self_writes_and_pauses() {
     assert_eq!(copy_in(&core, state), Some(id));
 }
 
+/// 密码管理器等带「不要记录」标记的复制默认不入库；不带标记、或关掉这个设置时照常收录。
+#[test]
+fn capture_skips_copies_marked_as_excluded() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let marked = MemoryState {
+        excluded: true,
+        ..text("hunter2")
+    };
+
+    assert_eq!(copy_in(&core, marked.clone()), None);
+    let id = copy_in(&core, text("hunter2"));
+    assert!(id.is_some());
+
+    block_on(core.update_settings(json!({"clipboard": {"capture": {"skipMarked": false}}})))
+        .unwrap();
+    assert_eq!(copy_in(&core, marked), id);
+}
+
 #[test]
 fn local_captures_auto_group_by_first_enabled_app_match() {
     let fixture = Fixture::new();

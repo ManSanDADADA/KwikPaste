@@ -1558,6 +1558,10 @@
         "redactSecrets": {
           "description": "对已收录的敏感内容保留头尾字符，中间用 * 显示。",
           "title": "脱敏显示"
+        },
+        "skipMarked": {
+          "description": "密码管理器、浏览器无痕窗口等复制时会标记「不要记录」，这类内容不进历史，也不同步。",
+          "title": "跳过要求保密的内容"
         }
       },
       "shortcuts": {
