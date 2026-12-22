@@ -319,6 +319,7 @@ fn uninstall_here(identity: &Identity, dir: &Path, options: &Options, text: &Tex
         uninstall::Options {
             delete_data,
             update: options.update,
+            silent: options.silent,
         },
         &SystemRegistry,
     );

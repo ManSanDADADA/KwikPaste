@@ -1,4 +1,4 @@
-//! 引擎的卸载（确认框在外壳里）。`update` 时保留快捷方式、开机自启和数据：
+//! 引擎的卸载（确认框在外壳里）。`update` 时保留快捷方式、开机自启、计划任务和数据：
 //! 旧 NSIS 安装包「安装前卸载旧版」会带 `/UPDATE` 调用。
 
 use std::fs;
@@ -14,6 +14,8 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 pub struct Options {
     pub delete_data: bool,
     pub update: bool,
+    /// 静默卸载：不弹 UAC。
+    pub silent: bool,
 }
 
 /// 这个目录是装在哪个范围下的；对不上时按仅我处理。
@@ -87,6 +89,12 @@ pub fn uninstall(
     }
     registry.delete_key_if_empty(scope, &identity.install_key())?;
     registry.delete_key_if_empty(scope, &identity.publisher_key())?;
+    // 放在最后：等 UAC 时别的都已删完，用户拒绝也不算卸载失败。
+    if !options.update
+        && let Err(error) = process::delete_task(&identity.admin_task(), !options.silent)
+    {
+        log::warn!("{error:#}");
+    }
     log::info!("uninstalled");
 
     if options.delete_data && !options.update {

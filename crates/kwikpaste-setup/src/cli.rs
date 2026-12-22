@@ -14,7 +14,7 @@ pub struct Options {
     pub passive: bool,
     /// `/R`：成功后启动快贴。
     pub restart: bool,
-    /// `/UPDATE`：不新建快捷方式；卸载时保留快捷方式和开机自启。
+    /// `/UPDATE`：不新建快捷方式；卸载时保留快捷方式、开机自启和计划任务。
     pub update: bool,
     /// `/NS`
     pub no_shortcuts: bool,

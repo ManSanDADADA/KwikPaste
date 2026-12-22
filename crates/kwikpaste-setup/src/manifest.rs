@@ -93,6 +93,11 @@ impl Identity {
         format!("{}.exe", self.main_binary_name)
     }
 
+    /// 应用为「管理员权限启动」建的计划任务，正式版的名字与应用里的 `OFFICIAL_TASK` 一致。
+    pub fn admin_task(&self) -> String {
+        format!("{}Admin", self.product_name)
+    }
+
     pub fn uninstall_key(&self) -> String {
         format!(
             r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{}",
@@ -174,6 +179,7 @@ mod tests {
     fn production_identity_matches_the_nsis_template() {
         let identity = Identity::production();
         assert_eq!(identity.exe_name(), "KwikPaste.exe");
+        assert_eq!(identity.admin_task(), "KwikPasteAdmin");
         assert_eq!(identity.install_key(), r"Software\fastthree\KwikPaste");
         assert_eq!(
             identity.uninstall_key(),

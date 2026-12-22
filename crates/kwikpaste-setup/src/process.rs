@@ -13,15 +13,16 @@ use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess,
+    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::{Cancelled, StillRunning};
@@ -57,7 +58,8 @@ fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
         .collect()
 }
 
-/// 以管理员身份运行（弹 UAC）。`wait` 时等它结束并返回退出码。拒绝 UAC 返回 [`Cancelled`]。
+/// 以管理员身份运行（弹 UAC）。`wait` 时是没有界面的后台步骤：隐藏窗口，等它结束并返回退出码。
+/// 拒绝 UAC 返回 [`Cancelled`]。
 pub fn run_elevated(program: &Path, parameters: &str, wait: bool) -> anyhow::Result<Option<i32>> {
     let file = wide(program);
     let parameters = wide(parameters);
@@ -67,7 +69,7 @@ pub fn run_elevated(program: &Path, parameters: &str, wait: bool) -> anyhow::Res
         lpVerb: w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(parameters.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        nShow: if wait { SW_HIDE } else { SW_SHOWNORMAL }.0,
         ..Default::default()
     };
     // SAFETY: 字符串缓冲区在调用期间有效，info 大小如实填写。
@@ -246,6 +248,34 @@ pub fn quit_running(exe: &Path, ask_first: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     Err(StillRunning.into())
+}
+
+/// 删掉计划任务 `name`；本来就没有也算成功。应用提权后建的任务普通权限删不掉，`may_prompt` 时为这一步
+/// 弹一次 UAC。
+pub fn delete_task(name: &str, may_prompt: bool) -> anyhow::Result<()> {
+    let mut buffer = [0u16; 260];
+    // SAFETY: 缓冲区在调用期间有效；返回写入的长度。
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    // 卸载程序在临时目录里运行，只认系统目录里的 schtasks。
+    let schtasks = PathBuf::from(String::from_utf16_lossy(&buffer[..len.min(buffer.len())]))
+        .join("schtasks.exe");
+    let run = |parameters: &str| {
+        Command::new(&schtasks)
+            .raw_arg(parameters)
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .output()
+    };
+    if !run(&format!("/Query /TN \"{name}\""))?.status.success() {
+        return Ok(());
+    }
+    let delete = format!("/Delete /TN \"{name}\" /F");
+    if run(&delete)?.status.success()
+        || (may_prompt && run_elevated(&schtasks, &delete, true)? == Some(0))
+    {
+        log::info!("deleted the scheduled task {name}");
+        return Ok(());
+    }
+    anyhow::bail!("the scheduled task {name} needs administrator rights to delete")
 }
 
 /// 不提权能不能写这个目录：目录还不存在时探测最近的已有上级目录。
