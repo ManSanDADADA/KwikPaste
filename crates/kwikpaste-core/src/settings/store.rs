@@ -690,7 +690,7 @@ mod tests {
         }"#;
         let parsed: Settings = serde_json::from_str(partial).unwrap();
         assert!(parsed.general.auto_start);
-        assert!(parsed.general.run_as_admin);
+        assert!(!parsed.general.run_as_admin);
         assert!(parsed.general.tray_icon, "default kept");
         let open_clipboard = if cfg!(target_os = "macos") {
             "Control+Alt+C"

@@ -31,7 +31,8 @@ pub struct Settings {
 pub struct General {
     /// 开机自启。完整设置首次启动即落盘，默认值只影响新装与恢复默认。
     pub auto_start: bool,
-    /// Windows：以管理员身份运行（记的是意图）。默认值同样只影响新装与恢复默认。
+    /// Windows：以管理员身份运行（记的是意图）。默认值同样只影响新装与恢复默认：装在 Program Files 里才默认开，
+    /// 别处的程序文件普通程序也能替换，免 UAC 的计划任务会把管理员权限让给它。
     pub run_as_admin: bool,
     /// macOS 菜单栏 / Windows 系统托盘图标。
     pub tray_icon: bool,
@@ -45,11 +46,18 @@ pub struct General {
     pub offline_mode: bool,
 }
 
+/// 正在运行的程序装在 Program Files 里；macOS 上没有这个环境变量，恒为 `false`。
+fn in_program_files() -> bool {
+    std::env::var_os("ProgramFiles")
+        .zip(std::env::current_exe().ok())
+        .is_some_and(|(dir, exe)| exe.starts_with(dir))
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
             auto_start: true,
-            run_as_admin: true,
+            run_as_admin: in_program_files(),
             tray_icon: true,
             tray_click: TrayClick::Clipboard,
             tray_icon_style: TrayIconStyle::Default,
