@@ -70,7 +70,7 @@ impl Global for OnboardingWindow {}
 /// 打开首次引导窗。窗口不抢焦点，但按偏好窗相同的方式带到前台。
 pub fn open(cx: &mut App) -> anyhow::Result<()> {
     if let Some(handle) = cx.try_global::<OnboardingWindow>().map(|host| host.0) {
-        return handle.update(cx, |_, window, cx| view::bring_window_to_front(window, cx));
+        return handle.update(cx, |_, window, cx| view::recall_window(window, cx));
     }
     let options = intro::window_options(t("onboarding:welcome.title"), cx);
     let (handle, view) = platform::open_window(options, cx, |window, cx| {

@@ -2,6 +2,7 @@
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSScreen;
+use objc2_core_graphics::{CGError, CGEvent, CGGetDisplaysWithPoint};
 
 /// 一块显示器的范围（point，左上角为原点、向下为正，与 `CGDisplayBounds` 相同）与缩放。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,6 +13,16 @@ pub struct ScreenFrame {
     pub height: f64,
     /// `backingScaleFactor`。
     pub scale: f64,
+}
+
+/// 光标所在显示器的 `CGDirectDisplayID`，数值就是 GPUI 的 `DisplayId`。
+pub fn display_at_cursor() -> Option<u32> {
+    let event = CGEvent::new(None)?;
+    let point = CGEvent::location(Some(&event));
+    let (mut display, mut count) = (0, 0);
+    // SAFETY: 两个指针都指向本次调用期间存活的变量，`max_displays` 与缓冲区大小一致。
+    let status = unsafe { CGGetDisplaysWithPoint(point, 1, &mut display, &mut count) };
+    (status == CGError::Success && count > 0).then_some(display)
 }
 
 /// 全部显示器。`NSScreen` 只能在主线程上读；不在主线程时返回空。

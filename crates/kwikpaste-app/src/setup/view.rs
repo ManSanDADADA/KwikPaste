@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, WindowBounds, WindowOptions, div, point,
-    prelude::FluentBuilder as _, px, relative, rems, size,
+    Styled as _, Subscription, Window, WindowBounds, div, point, prelude::FluentBuilder as _, px,
+    relative, rems, size,
 };
 use kwikpaste_setup::plan::{Plan, default_dir};
 use kwikpaste_setup::registry::{Scope, SystemRegistry};
@@ -102,19 +102,19 @@ pub(super) fn open(setup: Rc<Setup>, cx: &mut App) {
     } else {
         t("common:setup.windowTitle")
     };
-    let options = if compact {
+    let mut options = intro::window_options(title, cx);
+    if compact {
         let scale = theme::text_scale(cx);
         let wanted = size(
             px(COMPACT_WIDTH * scale),
             px(COMPACT_HEIGHT * scale) + kwikpaste_ui::TITLE_BAR_HEIGHT,
         );
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx))),
-            ..intro::window_options(title, cx)
-        }
-    } else {
-        intro::window_options(title, cx)
-    };
+        options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
+            options.display_id,
+            wanted,
+            cx,
+        )));
+    }
 
     let opened = crate::platform::open_window(options, cx, move |window, cx| {
         let view = cx.new(|cx| SetupView::new(setup, compact, window, cx));

@@ -2,8 +2,8 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, FocusHandle, Global, Hsla, Image, ImageSource,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Rems,
     Render, Role, ScrollAnchor, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window, WindowBounds, WindowControlArea, WindowOptions,
-    div, img, prelude::FluentBuilder as _, px, rems, size,
+    Styled as _, Subscription, WeakEntity, Window, WindowControlArea, WindowOptions, div, img,
+    prelude::FluentBuilder as _, px, rems, size,
 };
 use kwikpaste_core::{
     CoreEvent, StorageLocation, app_ids,
@@ -141,18 +141,16 @@ pub(super) fn open(cx: &mut App) -> anyhow::Result<()> {
                     this.refresh_image_text(cx);
                 }
             });
-            bring_window_to_front(window, cx);
+            recall_window(window, cx);
         });
         return Ok(());
     }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(window_size(cx), cx)),
         window_min_size: Some(WINDOW_MIN_SIZE),
         titlebar: Some(kwikpaste_ui::titlebar_options(i18n::t(
             "preferences:windowTitle",
         ))),
-        focus: false,
-        ..Default::default()
+        ..crate::platform::centered_window(window_size(cx), cx)
     };
     let (handle, view) = crate::platform::open_window(options, cx, |window, cx| {
         let view = cx.new(|cx| Preferences::new(window, cx));
@@ -211,11 +209,21 @@ pub(super) fn open_import(path: PathBuf, cx: &mut App) -> anyhow::Result<()> {
     })
 }
 
-/// 取前台会同步收到窗口消息；放到任务里，等调用方的 GPUI 借用（窗口 update、托盘 dispatch）结束后再做，
+/// 把窗口留在原处带到前台。
+pub(crate) fn bring_window_to_front(window: &Window, cx: &App) {
+    raise_window(window, false, cx);
+}
+
+/// 再次打开已经开着的窗口：不在光标所在的屏幕就先挪过来，再带到前台。
+pub(crate) fn recall_window(window: &Window, cx: &App) {
+    raise_window(window, true, cx);
+}
+
+/// 挪窗口、取前台会同步收到窗口消息；放到任务里，等调用方的 GPUI 借用（窗口 update、托盘 dispatch）结束后再做，
 /// 否则这些消息回调拿不到 App / 窗口，日志里会是 `RefCell already borrowed` / `window not found`。
 #[cfg(target_os = "windows")]
-pub(crate) fn bring_window_to_front(window: &Window, cx: &App) {
-    use kwikpaste_os::win::foreground::bring_to_front;
+fn raise_window(window: &Window, follow_cursor: bool, cx: &App) {
+    use kwikpaste_os::win::foreground::{bring_to_front, move_to_cursor_monitor};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
@@ -226,13 +234,16 @@ pub(crate) fn bring_window_to_front(window: &Window, cx: &App) {
     };
     let hwnd = handle.hwnd.get();
     cx.spawn(async move |_| {
+        if follow_cursor && let Err(err) = move_to_cursor_monitor(hwnd) {
+            log::warn!("could not move the window to the current monitor: {err}");
+        }
         let _ = bring_to_front(hwnd);
     })
     .detach();
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn bring_window_to_front(window: &Window, cx: &App) {
+fn raise_window(window: &Window, follow_cursor: bool, cx: &App) {
     use kwikpaste_os::mac::window::OrdinaryWindow;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -255,6 +266,9 @@ pub(crate) fn bring_window_to_front(window: &Window, cx: &App) {
         // 窗口在这之前关掉了就不再显示它。
         if handle.update(cx, |_, _, _| ()).is_err() {
             return;
+        }
+        if follow_cursor && let Err(err) = native.move_to_cursor_screen() {
+            log::warn!("could not move the window to the current screen: {err}");
         }
         if let Err(err) = native.bring_to_front() {
             log::warn!("could not bring the preferences window to front: {err}");
@@ -1701,13 +1715,13 @@ impl Preferences {
     }
 
     /// 检查更新：检查中、已是最新、检查失败都写在当前版本那一行，不弹窗；有新版本时由更新窗接手。
-    fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
         use crate::platform::updater::{self, ManualCheck};
 
         if self.update_check == Some(ManualCheck::Checking) {
             return;
         }
-        let Some(task) = updater::check_now(window, cx) else {
+        let Some(task) = updater::check_now(cx) else {
             return;
         };
         self.update_check = Some(ManualCheck::Checking);
@@ -1793,7 +1807,7 @@ impl Preferences {
                             log::warn!("could not reopen onboarding: {error:#}");
                         }
                     }
-                    "about.checkUpdates" => this.check_updates(window, cx),
+                    "about.checkUpdates" => this.check_updates(cx),
                     "control.trayIconImage" => this.pick_tray_icon(window, cx),
                     "about.website" => cx.open_url(text::WEBSITE_URL),
                     "about.github" => cx.open_url(text::REPOSITORY_URL),

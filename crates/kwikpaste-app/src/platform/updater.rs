@@ -214,7 +214,7 @@ pub fn pending_update(cx: &App) -> Option<&UpdateMetadata> {
 }
 
 /// 面板徽标直接展示待更新状态，不重新发起检查；下载、安装状态仍从更新器取得。
-pub fn open_pending_update(window: &Window, cx: &mut App) {
+pub fn open_pending_update(cx: &mut App) {
     let Some(status) = updater(cx).map(Updater::status) else {
         return;
     };
@@ -224,7 +224,7 @@ pub fn open_pending_update(window: &Window, cx: &mut App) {
             cx,
             PanelCommand::Hide(Trigger::now(TriggerSource::OutsideClick)),
         );
-        open_update_window(status, window.display(cx).map(|display| display.id()), cx);
+        open_update_window(status, super::cursor_display(), cx);
     }
 }
 
@@ -313,12 +313,12 @@ pub enum ManualCheck {
 
 /// 手动检查更新（偏好设置的「检查更新」）：已是最新或检查失败只把结果交回偏好页，有新版本才打开更新窗。
 /// 更新窗开着（正在下载、安装或展示新版本）时照旧在窗里检查，不打断，返回 `None`。
-pub fn check_now(window: &Window, cx: &mut App) -> Option<Task<ManualCheck>> {
+pub fn check_now(cx: &mut App) -> Option<Task<ManualCheck>> {
     let Some(updater) = updater(cx).cloned() else {
         log::warn!("the updater is unavailable; the manual update check was skipped");
         return None;
     };
-    let display = window.display(cx).map(|display| display.id());
+    let display = super::cursor_display();
     if let Some(view) = cx
         .try_global::<UpdateWindowHost>()
         .map(|host| host.view.clone())
@@ -776,7 +776,7 @@ fn any_app_window_visible_except(ignored: Option<isize>) -> bool {
         })
 }
 
-/// 手动打开跟随发起窗口。异步结果改变窗高时，沿用更新窗此时所在的屏幕。
+/// 手动打开跟随点击时光标所在的屏幕。异步结果改变窗高时，沿用更新窗此时所在的屏幕。
 fn open_update_window(status: UpdateStatus, requested: Option<DisplayId>, cx: &mut App) {
     if let Some(view) = cx
         .try_global::<UpdateWindowHost>()
@@ -807,7 +807,7 @@ enum UpdatePlacement {
     Center(Option<DisplayId>),
 }
 
-/// 同屏重复点击不挪动用户拖过的窗口。没有发起窗口时，只在首次打开时回退到主屏。
+/// 同屏重复点击不挪动用户拖过的窗口。自动弹出时没有指定屏幕，已经开着就留在原处。
 fn update_placement(
     requested: Option<DisplayId>,
     current: Option<DisplayId>,
@@ -845,6 +845,7 @@ fn show_update_window(
     else {
         return;
     };
+    let display_id = display_id.or_else(super::cursor_display);
     let height = view.read(cx).height;
     let window_size = size(
         px(520.),

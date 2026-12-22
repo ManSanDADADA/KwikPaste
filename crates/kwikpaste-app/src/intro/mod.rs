@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderImage, SharedString, Styled as _, Window, WindowBounds,
-    WindowOptions, div, img, point, px, size,
+    AnyElement, App, Div, FontWeight, ImageSource, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderImage, SharedString, Styled as _, Window, WindowOptions, div, img,
+    point, px, size,
 };
 use kwikpaste_ui::motion::{Cascade, Feel, Shift, Spring, shift};
 use kwikpaste_ui::theme::{self, TextSize, px_rems as unit};
@@ -47,23 +47,15 @@ pub const LIVELY: Feel = Feel::new(0.55, 0.78);
 /// 波纹随换页缓缓流动。
 pub const FLOW: Feel = Feel::new(1.5, 1.);
 
-/// 固定大小、居中的窗口。文字放大时窗口跟着放大，不超过屏幕。
+/// 固定大小、在光标所在屏幕居中的窗口。文字放大时窗口跟着放大，不超过屏幕。
 pub fn window_options(title: SharedString, cx: &App) -> WindowOptions {
     let scale = theme::text_scale(cx);
-    let mut wanted = size(px(WIDTH * scale), px(HEIGHT * scale));
-    if let Some(display) = cx.primary_display() {
-        let available = display.visible_bounds().size;
-        wanted.width = wanted.width.min(available.width);
-        wanted.height = wanted.height.min(available.height);
-    }
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, wanted, cx))),
         titlebar: Some(kwikpaste_ui::titlebar_options(title)),
-        focus: false,
         is_resizable: false,
         // 失去激活（例如弹出 UAC、唤起剪贴板面板）时动画也照样按屏幕刷新率走。
         inactive_frame_interval: None,
-        ..Default::default()
+        ..crate::platform::centered_window(size(px(WIDTH * scale), px(HEIGHT * scale)), cx)
     }
 }
 

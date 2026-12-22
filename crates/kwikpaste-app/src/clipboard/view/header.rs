@@ -783,7 +783,7 @@ impl Render for Header {
                         .hover(|style| style.bg(tokens.accent.hover))
                         .kp_tooltip(label)
                         .child(t("clipboard:header.updateBadge"))
-                        .on_click(|_, window, cx| updater::open_pending_update(window, cx)),
+                        .on_click(|_, _, cx| updater::open_pending_update(cx)),
                 )
             })
             // 留一段空白拖动窗口，搜索框左缘大致对齐分组栏第一条分隔线。可点徽标不属于拖动区域，

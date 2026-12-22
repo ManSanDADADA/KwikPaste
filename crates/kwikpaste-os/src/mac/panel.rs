@@ -605,7 +605,7 @@ fn is_own_window(number: isize) -> bool {
         })
 }
 
-fn contains(rect: NSRect, point: NSPoint) -> bool {
+pub(super) fn contains(rect: NSRect, point: NSPoint) -> bool {
     point.x >= rect.origin.x
         && point.x < rect.origin.x + rect.size.width
         && point.y >= rect.origin.y

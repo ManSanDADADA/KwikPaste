@@ -77,14 +77,14 @@ pub fn open_path(path: &Path) -> std::io::Result<()> {
 mod windows {
     use std::mem::size_of;
 
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, LPARAM, S_OK, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Controls::{
-        TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TDF_ALLOW_DIALOG_CANCELLATION,
-        TDF_USE_HICON_MAIN, TaskDialogIndirect,
+        TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0,
+        TDF_ALLOW_DIALOG_CANCELLATION, TDF_USE_HICON_MAIN, TDN_CREATED, TaskDialogIndirect,
     };
     use windows::Win32::UI::WindowsAndMessaging::{HICON, LoadIconW};
-    use windows::core::PCWSTR;
+    use windows::core::{HRESULT, PCWSTR};
 
     use super::DialogButton;
 
@@ -126,6 +126,7 @@ mod windows {
             cButtons: native_buttons.len() as u32,
             pButtons: native_buttons.as_ptr(),
             nDefaultButton: native_buttons.first().map_or(0, |button| button.nButtonID),
+            pfCallback: Some(follow_cursor),
             ..Default::default()
         };
         let mut result = 0;
@@ -136,6 +137,22 @@ mod windows {
         usize::try_from(result - 1000)
             .ok()
             .filter(|index| *index < buttons.len())
+    }
+
+    /// 没有父窗口的对话框固定开在主屏；显示之前挪到光标所在的屏幕。
+    unsafe extern "system" fn follow_cursor(
+        dialog: HWND,
+        message: TASKDIALOG_NOTIFICATIONS,
+        _: WPARAM,
+        _: LPARAM,
+        _: isize,
+    ) -> HRESULT {
+        if message == TDN_CREATED
+            && let Err(err) = crate::win::foreground::move_to_cursor_monitor(dialog.0 as isize)
+        {
+            log::warn!("dialog could not be moved to the current monitor: {err}");
+        }
+        S_OK
     }
 
     fn wide(value: &str) -> Vec<u16> {

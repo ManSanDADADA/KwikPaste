@@ -43,11 +43,21 @@ impl MonitorInfo {
 /// 进程不在输入桌面上（锁屏、远程会话断开、CI 服务会话）时取不到光标，返回错误，
 /// 调用方改用 [`primary`]。
 pub fn at_cursor() -> io::Result<MonitorInfo> {
+    let (monitor, cursor) = cursor_monitor()?;
+    describe(monitor, cursor)
+}
+
+/// 光标所在显示器的 `HMONITOR`，数值就是 GPUI 的 `DisplayId`。
+pub fn handle_at_cursor() -> io::Result<u64> {
+    cursor_monitor().map(|(monitor, _)| monitor.0 as u64)
+}
+
+fn cursor_monitor() -> io::Result<(HMONITOR, POINT)> {
     let mut cursor = POINT::default();
     unsafe { GetCursorPos(&mut cursor) }.map_err(io::Error::other)?;
 
     let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) };
-    describe(monitor, cursor)
+    Ok((monitor, cursor))
 }
 
 /// 主显示器；`cursor` 取工作区中心。

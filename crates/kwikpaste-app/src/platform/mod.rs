@@ -74,8 +74,8 @@ use std::{
 
 use anyhow::Context as _;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, CursorHideMode, Entity, Platform, QuitMode, Render,
-    Window, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, CursorHideMode, DisplayId, Entity, Pixels,
+    Platform, QuitMode, Render, Size, Window, WindowBounds, WindowOptions,
 };
 use kwikpaste_os::single_instance::{self, Claim, Invocation, PrimaryInstance};
 
@@ -106,6 +106,30 @@ pub fn open_window<V: Render>(
     let (handle, view) = kwikpaste_ui::open_window(options, cx, build)?;
     material::register_window(handle, cx);
     Ok((handle, view))
+}
+
+/// 光标所在的屏幕，也就是用户正在操作的那块；取不到时为 `None`，GPUI 按主屏处理。
+///
+/// 不用 `Window::display`：两块屏缩放不同时，GPUI 在 Windows 上记的可能还是窗口之前所在的屏幕。
+pub fn cursor_display() -> Option<DisplayId> {
+    #[cfg(target_os = "windows")]
+    let id = kwikpaste_os::win::monitor::handle_at_cursor().ok();
+    #[cfg(target_os = "macos")]
+    let id = kwikpaste_os::mac::monitor::display_at_cursor().map(u64::from);
+    id.map(DisplayId::new)
+}
+
+/// 普通窗口的创建参数：在光标所在的屏幕居中（`WindowBounds::centered` 只会用主屏），不抢焦点。
+pub fn centered_window(size: Size<Pixels>, cx: &App) -> WindowOptions {
+    let display_id = cursor_display();
+    WindowOptions {
+        display_id,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display_id, size, cx,
+        ))),
+        focus: false,
+        ..Default::default()
+    }
 }
 
 #[cfg(target_os = "windows")]

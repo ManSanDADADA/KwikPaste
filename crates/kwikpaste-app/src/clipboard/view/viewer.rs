@@ -14,8 +14,8 @@ use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, Entity, FocusHandle,
     Global, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Render, RenderImage,
-    ScrollDelta, ScrollWheelEvent, Styled as _, Subscription, Task, TextRun, Window, WindowBounds,
-    WindowOptions, canvas, div, fill, font, img, point, prelude::FluentBuilder as _, px, size,
+    ScrollDelta, ScrollWheelEvent, Styled as _, Subscription, Task, TextRun, Window, WindowOptions,
+    canvas, div, fill, font, img, point, prelude::FluentBuilder as _, px, size,
 };
 use kwikpaste_core::{CoreEvent, clipboard::ClipboardFragment, ocr::ImageTextLine};
 use kwikpaste_ui::{
@@ -83,7 +83,7 @@ pub fn open(
     {
         return handle.update(cx, |_, window, cx| {
             view.update(cx, |viewer, cx| viewer.show(images, index, window, cx));
-            crate::preferences::view::bring_window_to_front(window, cx);
+            crate::preferences::view::recall_window(window, cx);
         });
     }
 
@@ -99,11 +99,9 @@ pub fn open(
         px((height + chrome + TITLE_BAR_HEIGHT.as_f32()).clamp(MIN_WINDOW.1, MAX_WINDOW.1)),
     );
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(window_size, cx)),
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
         titlebar: Some(kwikpaste_ui::titlebar_options(t("preview:viewer.title"))),
-        focus: false,
-        ..Default::default()
+        ..crate::platform::centered_window(window_size, cx)
     };
     let (handle, view) = crate::platform::open_window(options, cx, |window, cx| {
         let view = cx.new(|cx| ImageViewer::new(source, host, window, cx));

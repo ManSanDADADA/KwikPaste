@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Global, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, Styled as _, Task, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    KeyDownEvent, ParentElement as _, Render, Styled as _, Task, WeakEntity, Window, WindowOptions,
+    div, prelude::FluentBuilder as _, px, size,
 };
 use kwikpaste_core::clipboard::TextTool;
 use kwikpaste_ui::{
@@ -69,17 +69,15 @@ pub fn open(
         .map(|(_, handle)| *handle);
     if let Some(handle) = open {
         return handle.update(cx, |_, window, cx| {
-            crate::preferences::view::bring_window_to_front(window, cx);
+            crate::preferences::view::recall_window(window, cx);
         });
     }
 
     let id = item.id.clone();
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(WINDOW.0), px(WINDOW.1)), cx)),
         window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
         titlebar: Some(kwikpaste_ui::titlebar_options(t(LABEL))),
-        focus: false,
-        ..Default::default()
+        ..crate::platform::centered_window(size(px(WINDOW.0), px(WINDOW.1)), cx)
     };
     let (handle, _) = crate::platform::open_window(options, cx, |window, cx| {
         let view = cx.new(|cx| ContentEditor::new(item, source, list, window, cx));
