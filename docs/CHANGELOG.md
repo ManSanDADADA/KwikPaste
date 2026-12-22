@@ -2,6 +2,10 @@
 
 All notable changes to KwikPaste are documented here.
 
+## 2.1.3 - 2026-12-22
+
+- Fixed the Windows clipboard panel sometimes opening together with KwikPaste when you press Win+V with Take Over Win+V turned on.
+
 ## 2.1.2 - 2026-12-22
 
 - New Quick Switch (Preferences → Shortcuts, off by default): use shortcuts to replace the clipboard with the previous or next item in your history without opening the window, then paste as usual. The selected item appears on screen for a moment; you can choose where and for how long.
