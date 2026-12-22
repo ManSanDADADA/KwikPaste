@@ -255,7 +255,7 @@ fn card(index: usize, cx: &App) -> Div {
             .h(unit(50.))
             .rounded(unit(5.))
             .bg(gradient(118., [s.hues.purple_6, s.hues.cyan_6]))
-            .opacity(0.86),
+            .opacity(theme::components(cx).onboarding.image_opacity),
     };
     div()
         .flex()

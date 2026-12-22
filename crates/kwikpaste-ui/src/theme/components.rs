@@ -65,6 +65,8 @@ pub struct OnboardingTokens {
     pub done_background: Hsla,
     /// 演示窗口背后那个文档窗口的不透明度。
     pub document_opacity: f32,
+    /// 演示面板里图片卡片的不透明度。
+    pub image_opacity: f32,
 }
 
 /// 偏好设置的内容底色、导航状态、分段控件和材质示意图。
@@ -374,6 +376,7 @@ impl ComponentTokens {
                 try_background: s.accent.subtle,
                 done_background: s.status.success.solid.opacity(0.12),
                 document_opacity: 0.5,
+                image_opacity: 0.86,
             },
             preferences: PreferencesTokens {
                 content_background,
