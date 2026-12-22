@@ -1,98 +1,175 @@
-<div align="center">
-  <img src="../public/logo.png" alt="KwikPaste" width="96" height="96" />
+<a href="https://paste.fastthree.com/en/?lang=en">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./assets/readme/en/clipboard-still-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/readme/en/clipboard-still-light.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/clipboard-dark.webp">
+    <img src="./assets/readme/en/clipboard-light.webp" width="100%" alt="KwikPaste demo. Hover over an invitation, then copy just the meeting ID 881 234 5678.">
+  </picture>
+</a>
 
-# KwikPaste · 快贴
+<p align="center">
+  <strong>KwikPaste</strong> · Open-source clipboard manager
+</p>
+<p align="center">
+  <a href="https://github.com/ManSanDADADA/KwikPaste/releases/latest"><strong>Download</strong></a> · <a href="https://paste.fastthree.com/en/?lang=en">Demos</a> · <a href="./CHANGELOG.md">Changelog</a> · <a href="../README.md">简体中文</a>
+</p>
 
-**A fast, local-first clipboard manager for macOS and Windows.**
+Press <kbd>Alt+C</kbd> on Windows or <kbd>⌃⌥C</kbd> on Mac to find text, images and files you copied earlier. Search clips and notes, or filter by source app and content type.
 
-**Website: [paste.fastthree.com](https://paste.fastthree.com/en/)**
+## Pure Rust, GPU-rendered UI
 
-[简体中文](../README.md) | English
+The KwikPaste 2.x desktop app is written entirely in Rust. Clipboard monitoring, SQLite FTS5 search and the UI run in the main process without an embedded WebView. [GPUI](https://www.gpui.rs) renders directly on the GPU using Direct3D 11 on Windows and Metal on macOS.
 
-  <br />
+In our Windows test, **the main process’s private working set fell 88%, from 20.8 MiB to 2.5 MiB**, one minute after we hid the panel.
 
-  <img alt="100% Rust" src="https://img.shields.io/badge/Rust-100%25-b7410e?style=flat-square&logo=rust&logoColor=white" />
-  <img alt="GPUI" src="https://img.shields.io/badge/UI-GPUI-6e56cf?style=flat-square" />
-  <img alt="No WebView" src="https://img.shields.io/badge/WebView-none-2ea44f?style=flat-square" />
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-supported-000000?style=flat-square&logo=apple&logoColor=white" />
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-supported-0078d4?style=flat-square&logo=windows&logoColor=white" />
-  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" />
-</div>
+<picture>
+  <source media="(max-width: 660px) and (prefers-color-scheme: dark)" srcset="./assets/readme/en/memory-narrow-dark.webp">
+  <source media="(max-width: 660px)" srcset="./assets/readme/en/memory-narrow-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/memory-dark.webp">
+  <img src="./assets/readme/en/memory-light.webp" width="100%" alt="Windows x64 test. The private working set dropped about 30 seconds after hiding the panel and reached 2.5 MiB at 60 seconds. The first frame on reopen took 8.0 ms.">
+</picture>
 
-## About
+<sub>KwikPaste 2.1.1 · Windows x64 · 1,000 synthetic clips · Median of three runs</sub>
 
-KwikPaste keeps everything you copy — plain text, rich text, images and files — one shortcut away, and never sends any of it anywhere. History, the search index, cached resources and settings all stay on your machine.
+- **On demand.** The list fetches nearby pages and caches thumbnails at display size, even for 4K originals.
+- **On hide.** KwikPaste cancels pending decodes, removes thumbnails from the GPU atlas and keeps at most the first 30 rows in the list cache.
+- **At idle.** After 30 seconds with all windows hidden, KwikPaste asks Windows to trim its working set. Reopening the panel resets the timer.
 
-KwikPaste 2.0 is rewritten from scratch as a pure Rust native app: the interface is drawn on the GPU with [GPUI](https://www.gpui.rs), with no embedded WebView. Clipboard capture, storage, search, system integration and rendering all run in one native process.
+<details>
+<summary>Method, measurements and memory management code</summary>
 
-- **Tiny memory footprint**: under 15 MB in the background on Windows with the window hidden (measured), versus about 370 MB for 1.x — roughly a twentieth.
-- **Opens instantly**: the window appears the moment you press the shortcut, with no web engine to start.
-- **Native on both platforms**: Direct3D 11 rendering with Mica / frosted glass on Windows, Metal rendering with a native panel on macOS, and it never steals focus from the app you are in.
+We used the portable Windows x64 release build of KwikPaste 2.1.1 with the real list and database. Self-test mode disables system clipboard monitoring. The 1,000 synthetic clips included 111 images, six of them 4K. Each run started a fresh process. We sampled memory two seconds after opening the panel, then once per second after hiding it. We reopened the panel after 60 seconds. Each metric and each point on the chart is the median of three runs.
 
-## Download
+| Main process | Open | Hidden 60 s |
+| --- | ---: | ---: |
+| Private working set | 20.8 MiB | 2.5 MiB |
+| Total working set | 68.0 MiB | 6.3 MiB |
+| Private commit | 176.9 MiB | 90.6 MiB |
 
-Get the latest installer from the [website](https://paste.fastthree.com/en/) or [Releases](https://github.com/ManSanDADADA/KwikPaste/releases):
+The chart shows physical memory resident exclusively in the main process. The total working set includes shared pages. Private commit also counts committed memory that isn’t currently resident.
 
-- **Windows** — the `-setup.exe` installer, for x64 or ARM64.
-- **Windows portable** — the `_portable.zip`, for x64 or ARM64. Unzip it and run `KwikPaste\KwikPaste.exe`. History, settings and logs stay in the `data` folder next to it, so the whole folder can move to another PC or a USB drive. Keep `portable.txt` beside the exe. The portable and installed versions can't run at the same time.
-- **macOS** — the `.dmg` for your chip: `aarch64` for Apple silicon, `x64` for Intel.
+**The first frame appeared in 8.0 ms on reopen.** Timing starts when the running app receives the show command and excludes cold startup. Results vary with hardware, extensions and usage.
 
-On macOS you can also install it with [Homebrew](https://brew.sh), which picks the build for your chip:
+[Samples (CSV)](./assets/readme/windows-x64-2.1.1.csv) · [Paging](../crates/kwikpaste-app/src/clipboard/model/list_model.rs) · [Thumbnail cache](../crates/kwikpaste-app/src/clipboard/view/image_cache.rs) · [Working set](../crates/kwikpaste-app/src/platform/trim.rs) · [Frame timing](../crates/kwikpaste-app/src/platform/panel.rs)
+
+</details>
+
+## Just the meeting ID, please
+
+Hover over the invitation to read it in full. KwikPaste highlights the time, meeting ID, email address and link. Click one to copy or paste it, or switch to **Words** and drag across the exact phrase you need.
+
+<picture>
+  <source media="(max-width: 660px) and (prefers-color-scheme: dark)" srcset="./assets/readme/en/selection-narrow-dark.webp">
+  <source media="(max-width: 660px)" srcset="./assets/readme/en/selection-narrow-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/selection-dark.webp">
+  <img src="./assets/readme/en/selection-light.webp" width="100%" alt="Text preview highlights the time, meeting ID, email and link. In Words mode, you can pick individual words.">
+</picture>
+
+## Recent clips on the left, favorites on the right
+
+Keep the invitation and event poster in a group so they stay handy as new clips arrive. When a teammate needs the brief and the meeting details, select both clips and paste them together.
+
+<picture>
+  <source media="(max-width: 660px) and (prefers-color-scheme: dark)" srcset="./assets/readme/en/library-narrow-dark.webp">
+  <source media="(max-width: 660px)" srcset="./assets/readme/en/library-narrow-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/library-dark.webp">
+  <img src="./assets/readme/en/library-light.webp" width="100%" alt="Split view shows history beside favorites. In multi-select mode, the link and the invitation are ready to paste together.">
+</picture>
+
+<sub>Screenshots show the Windows app with sample data. Animations come from the website demos.</sub>
+
+<details>
+<summary>More ways to work · Plain text, drag and drop, and automatic groups</summary>
+
+- **Paste without formatting.** KwikPaste keeps HTML and RTF. Assign a global shortcut to paste plain text when you want the destination document’s style.
+- **Drag and drop.** Drag an image or file from history into a chat, or reveal the original file in its folder.
+- **Organize automatically.** Route new clips into groups by source app. Pin important items and add searchable notes.
+
+</details>
+
+## Translate a poster and keep the layout
+
+Enable **Text in Images** to search the words in a picture on your device. With **Screenshots** and **Translate**, select the poster and either copy the translated text or save the translated image.
+
+<a href="https://paste.fastthree.com/en/?lang=en#capture">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./assets/readme/en/translate-still-dark.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./assets/readme/en/translate-still-light.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/translate-dark.webp">
+    <img src="./assets/readme/en/translate-light.webp" width="100%" alt="Website demo of a Design Week poster translated from French to English, with the date and entrance details in place.">
+  </picture>
+</a>
+
+**Screenshot translation** requires Windows x64 and a PP-OCRv6 model. Only the text goes to your chosen translation provider. The original image stays on your device. Both Windows and macOS support local text recognition for images copied to the clipboard.
+
+## Choose what to keep and what to share
+
+- **Local history.** KwikPaste stores your clips, search index, cache and preferences on your device. Exclude apps and set retention limits. Detected private keys and tokens are saved but masked by default. You can turn off collection for these matches.
+- **Optional sync.** Pair devices directly on a local network or use remote sync across networks. Either can send just favorites and grouped clips. LAN sync still works in offline mode.
+- **Portable backups.** Back up a single group or export an encrypted `.kwikpastebak` file. You can also export clips to Excel or Markdown.
+
+<details>
+<summary>More screenshots · Appearance and LAN sync</summary>
+
+**Appearance and layout** · Preview the theme, window material and text size.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/appearance-dark.webp">
+  <img src="./assets/readme/en/appearance-light.webp" width="100%" alt="Appearance and layout preferences with a live preview of the theme, window material and text size.">
+</picture>
+
+**LAN sync** · Choose which clips to send and whether incoming clips go straight to your clipboard.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/readme/en/sync-dark.webp">
+  <img src="./assets/readme/en/sync-light.webp" width="100%" alt="LAN sync preferences for sending only favorites and grouped clips, and for writing received items to the clipboard.">
+</picture>
+
+</details>
+
+## Install and get started
+
+Download a build from the [website](https://paste.fastthree.com/en/?lang=en#download-section) or [GitHub Releases](https://github.com/ManSanDADADA/KwikPaste/releases/latest).
+
+- **Windows** · Pick x64 or ARM64, then choose the `-setup.exe` installer or the `_portable.zip` archive.
+- **macOS** · Pick the `aarch64` DMG for Apple silicon or `x64` for Intel. You can also install with [Homebrew](https://github.com/ManSanDADADA/homebrew-tap).
 
 ```bash
-brew install --cask mansandadada/tap/kwikpaste
+brew install --cask \
+  mansandadada/tap/kwikpaste
 ```
 
-See [homebrew-tap](https://github.com/ManSanDADADA/homebrew-tap) for upgrading and uninstalling.
+| Action | Windows | macOS |
+| --- | --- | --- |
+| History | `Alt+C` | `⌃⌥C` |
+| Preferences | `Alt+X` | `⌥X` |
+| Screenshots | `Alt+A` | `⌃⌥A` |
 
-> [!NOTE]
-> The installers are not code-signed by Microsoft or Apple yet, so the first launch may show a security prompt. On Windows choose **More info → Run anyway**. On macOS open **System Settings → Privacy & Security** and click **Open Anyway**.
+These are the defaults for new installations. Upgrades keep your shortcuts. On Mac, `⌃` means Control and `⌥` means Option. On Windows, you can also assign `Win+V` to KwikPaste.
 
-After that, KwikPaste keeps itself up to date. Every update package is signature-checked before it is installed, and downloads are served from a mainland China CDN with GitHub as the fallback.
+<details>
+<summary>First launch, portable builds and upgrading from 1.x</summary>
 
-**Upgrading from 1.x**: 1.x does not update to 2.0 on its own. Download 2.0 and install it over 1.x; your records, groups, settings and images carry over. After the upgrade 1.x can no longer open the same data, so if you may want to go back, choose Export Backup in 1.x first.
+- **First launch.** The installers lack platform code signatures, so your system may show a warning. Verify the download source first. Check **More info** on Windows or **System Settings → Privacy & Security** on macOS. KwikPaste verifies the signature of every in-app update before installing it.
+- **Windows portable.** Unzip and run `KwikPaste\KwikPaste.exe`. Keep `portable.txt` beside the executable. History, preferences and logs live in the adjacent `data` folder. Move the entire folder to switch computers. The installed and portable builds cannot run together.
+- **Upgrading from 1.x.** Export a backup in 1.x first, then download and install 2.x over it. Your history, groups, preferences and images carry over. Version 1.x cannot upgrade to 2.x automatically or read the upgraded data. To roll back, restore your 1.x backup.
 
-## Usage
+</details>
 
-| Shortcut | Action |
-| --- | --- |
-| <kbd>Alt</kbd> + <kbd>C</kbd> (macOS: <kbd>⌥</kbd> + <kbd>C</kbd>) | Open clipboard history |
-| <kbd>Alt</kbd> + <kbd>X</kbd> (macOS: <kbd>⌥</kbd> + <kbd>X</kbd>) | Open preferences |
+<details>
+<summary>Troubleshooting macOS permissions</summary>
 
-Both shortcuts can be changed in preferences. On Windows, KwikPaste can also take over <kbd>Win</kbd> + <kbd>V</kbd> from the built-in clipboard panel.
+On macOS 27.3 or later, copy a line of text in TextEdit, open KwikPaste history and check **System Settings → Privacy & Security**.
 
-### Permissions on macOS 27.3 and later
+- **No new clip.** Check whether **Paste from Other Apps** allows KwikPaste to read the clipboard.
+- **The clip appears but Return doesn’t paste it.** Add KwikPaste under **System & App Protection Override** and select the destination apps. You can also right-click a clip, choose **Copy** and press `⌘V` in the destination app.
 
-Copy a line of plain text in TextEdit and press ⌥C to check your history. Then open System Settings → Privacy & Security.
+Ordinary copy and paste works without Full Disk Access. See [Apple’s guide to app-specific permissions](https://support.apple.com/en-us/149699). The Screenshots extension requires macOS 12.3 or later and Screen Recording permission.
 
-- **No new entry.** If macOS asks to let KwikPaste paste from other apps, allow access to save clipboard history. You can change a previous denial under Paste from Other Apps.
-- **The entry appears but doesn’t paste.** Open System & App Protection Override, click + to add KwikPaste and choose the apps you paste into. If KwikPaste is already listed, click its info button to review the apps. You can also right-click a history item, choose Copy and press ⌘V in the destination app.
-
-Ordinary copy and paste works without Full Disk Access. See [Apple’s guide to choosing specific apps](https://support.apple.com/en-us/149699).
-
-## Features
-
-- Capture clipboard history for plain text, HTML, RTF, images, files, and folders.
-- Search clipboard content and notes with SQLite FTS5.
-- Filter history by source application and content type.
-- Protect sensitive content by skipping high-confidence secrets such as private keys, service tokens, AWS keys, and JWTs.
-- Preview text, images, and files in a dedicated preview window.
-- Paste, copy, copy as plain text, reveal files, open links, add notes, pin, favorite, delete, and drag items out to other apps.
-- Organize history with favorites, pinned items, notes, custom groups, and configurable item actions.
-- Tune capture order, size limits, retention, display density, list sorting, and window behavior.
-- Sync with LAN Sync: pair devices on the same network with a pairing code, and copied text and images reach each other in real time without passing through any server.
-- Paste as plain text with a global shortcut, and pause shortcuts automatically while a full-screen app (such as a game) or a chosen app is in front.
-- Export and import `.kwikpastebak` backups, including encrypted backup containers, or back up only favorites or chosen groups; records can also be exported to Excel or Markdown.
-- Stay up to date with signed in-app updates.
-- Keep clipboard data, resources, and settings local to your machine.
+</details>
 
 ## Contributing
 
-Development setup, architecture notes, quality checks, and contribution
-expectations live in the [contribution guide](./CONTRIBUTING.md).
+[Contributing guide](./CONTRIBUTING.md) · [Report an issue](https://github.com/ManSanDADADA/KwikPaste/issues) · [Apache-2.0 license](../LICENSE)
 
-## License
-
-KwikPaste is licensed under the [Apache License 2.0](../LICENSE).
-
-> KwikPaste is derived from [EcoPaste](https://github.com/EcoPasteHub/EcoPaste) under the Apache-2.0 license.
+KwikPaste 1.x was derived from [EcoPaste](https://github.com/EcoPasteHub/EcoPaste) under Apache-2.0. Version 2.0 was rewritten in Rust.
