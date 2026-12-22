@@ -179,7 +179,7 @@
   "general": {
     "autoStart": false,
     "dockIcon": true,
-    "runAsAdmin": true,
+    "runAsAdmin": false,
     "trayClick": "preference",
     "trayIcon": false
   },

@@ -16,7 +16,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY, TokenElevation, TokenElevationType, TokenElevationTypeLimited,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -31,24 +34,34 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 当前进程是否已提权。
 pub fn is_running_as_admin() -> bool {
+    token_info::<TOKEN_ELEVATION>(TokenElevation)
+        .is_some_and(|elevation| elevation.TokenIsElevated != 0)
+}
+
+/// 当前账户自己是管理员、只是还没提权。标准账户提权要输入别的管理员的密码，换成那个账户运行，
+/// 读写的也是那个账户的数据。
+pub fn can_elevate() -> bool {
+    token_info::<TOKEN_ELEVATION_TYPE>(TokenElevationType) == Some(TokenElevationTypeLimited)
+}
+
+/// 查当前进程令牌的一项定长信息；`T` 必须是 `class` 对应的结构。
+fn token_info<T: Default>(class: TOKEN_INFORMATION_CLASS) -> Option<T> {
     let mut token = HANDLE::default();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
-    let mut elevation = TOKEN_ELEVATION::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.ok()?;
+    let mut info = T::default();
     let mut length = 0u32;
     let queried = unsafe {
         GetTokenInformation(
             token,
-            TokenElevation,
-            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
+            class,
+            Some((&raw mut info).cast()),
+            size_of::<T>() as u32,
             &mut length,
         )
     };
     let _ = unsafe { CloseHandle(token) };
 
-    queried.is_ok() && elevation.TokenIsElevated != 0
+    queried.ok().map(|()| info)
 }
 
 /// 本次启动是否已经是提权重启。

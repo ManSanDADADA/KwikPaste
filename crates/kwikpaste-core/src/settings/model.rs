@@ -31,7 +31,7 @@ pub struct Settings {
 pub struct General {
     /// 开机自启。完整设置首次启动即落盘，默认值只影响新装与恢复默认。
     pub auto_start: bool,
-    /// Windows: persist the user's intent to run KwikPaste with administrator privileges.
+    /// Windows：以管理员身份运行（记的是意图）。默认值同样只影响新装与恢复默认。
     pub run_as_admin: bool,
     /// macOS 菜单栏 / Windows 系统托盘图标。
     pub tray_icon: bool,
@@ -49,7 +49,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             auto_start: true,
-            run_as_admin: false,
+            run_as_admin: true,
             tray_icon: true,
             tray_click: TrayClick::Clipboard,
             tray_icon_style: TrayIconStyle::Default,

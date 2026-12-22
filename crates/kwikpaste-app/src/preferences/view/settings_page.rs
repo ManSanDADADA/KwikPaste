@@ -640,7 +640,7 @@ impl Preferences {
         let tokens = theme::semantic(cx);
         let id = section.id;
         let label = match id {
-            "window" | "capture" | "deleteProtection" => {
+            "startup" | "window" | "capture" | "deleteProtection" => {
                 i18n::t(&format!("preferences:navigation.options.{id}"))
             }
             _ => i18n::t_args(

@@ -5,7 +5,7 @@
 //!   `com.fastthree.kwikpaste.native-dev`、`com.fastthree.kwikpaste.native-dev.admin`），绝不碰本机
 //!   已安装应用的启动项和任务。
 //! - [`elevate_if_configured`]：启动最早期、单实例判重之前（与 1.x 相同），设置要求以管理员运行而
-//!   当前没提权时拉起提权的进程，调用方退出；已提权时按需（重）建计划任务。便携版、自测跳过。
+//!   当前没提权时拉起提权的进程，调用方退出；已提权时按需（重）建计划任务。便携版、自测、标准账户跳过。
 //! - [`sync_at_startup`]：core 起来之后，自启按设置写或删；便携版反过来以本机启动项为准、改设置
 //!   （设置随文件夹带到别的电脑时不应自动注册）。引导未完成而设置为关时也以本机为准，不删 1.x
 //!   留下的启动项。自测不同步：新设置默认开启自启，不能给测试程序注册启动项。
@@ -17,6 +17,8 @@
 //! [`enable_run_as_admin`]。
 
 use gpui::App;
+#[cfg(target_os = "windows")]
+use kwikpaste_core::settings::General;
 use kwikpaste_core::settings::{Settings, SettingsDelta};
 use kwikpaste_os::autostart::Autostart;
 
@@ -187,7 +189,7 @@ pub fn elevate_if_configured() -> bool {
     #[cfg(target_os = "windows")]
     {
         use kwikpaste_os::win::admin::{
-            AdminTask, has_restart_marker, is_running_as_admin, launch_elevated,
+            AdminTask, can_elevate, has_restart_marker, is_running_as_admin, launch_elevated,
         };
 
         if selftest::active()
@@ -209,7 +211,7 @@ pub fn elevate_if_configured() -> bool {
             }
             return false;
         }
-        if has_restart_marker(kwikpaste_os::args()) {
+        if has_restart_marker(kwikpaste_os::args()) || !can_elevate() {
             return false;
         }
         let args: Vec<String> = kwikpaste_os::args().skip(1).collect();
@@ -225,7 +227,8 @@ pub fn elevate_if_configured() -> bool {
     false
 }
 
-/// 启动早期读设置 `general.runAsAdmin`（core 还没起来）。读不到当作没打开。
+/// 启动早期读设置 `general.runAsAdmin`（core 还没起来）。首次启动还没有设置文件，按默认值；
+/// 文件读不懂时当作没打开。
 #[cfg(target_os = "windows")]
 fn configured_run_as_admin() -> bool {
     #[derive(Default, serde::Deserialize)]
@@ -233,22 +236,34 @@ fn configured_run_as_admin() -> bool {
     struct Early {
         general: EarlyGeneral,
     }
-    #[derive(Default, serde::Deserialize)]
+    #[derive(serde::Deserialize)]
     #[serde(default, rename_all = "camelCase")]
     struct EarlyGeneral {
         run_as_admin: bool,
     }
+    impl Default for EarlyGeneral {
+        fn default() -> Self {
+            Self {
+                run_as_admin: General::default().run_as_admin,
+            }
+        }
+    }
 
     let identity = identity::current();
-    let settings: Option<std::path::PathBuf> =
-        kwikpaste_core::CorePaths::for_native(identity.identifier, identity.env)
-            .and_then(|paths| paths.config_dir())
-            .map(|dir| dir.join("settings.json"))
-            .ok();
-    settings
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<Early>(&bytes).ok())
-        .is_some_and(|early| early.general.run_as_admin)
+    let Ok(dir) = kwikpaste_core::CorePaths::for_native(identity.identifier, identity.env)
+        .and_then(|paths| paths.config_dir())
+    else {
+        return false;
+    };
+    match std::fs::read(dir.join("settings.json")) {
+        Ok(bytes) => {
+            serde_json::from_slice::<Early>(&bytes).is_ok_and(|early| early.general.run_as_admin)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            EarlyGeneral::default().run_as_admin
+        }
+        Err(_) => false,
+    }
 }
 
 /// 打开「管理员权限启动」：先把意图写进设置（否则只提权这一次，下次启动又回到普通权限），

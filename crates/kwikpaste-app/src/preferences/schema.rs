@@ -510,19 +510,15 @@ fn general_sections(portable: bool) -> Vec<Section> {
             )
             .path("appearance.language")
             .keywords(&["language", "locale", "english"]),
-        ],
-    }];
-    sections.push(Section {
-        id: "network",
-        settings: vec![
             Setting::new("control.offlineMode", Control::Switch)
                 .path(OFFLINE_MODE)
                 .keywords(&[
                     "offline", "network", "internet", "privacy", "update", "离线", "断网", "联网",
                     "外网", "隐私",
-                ]),
+                ])
+                .advanced(),
         ],
-    });
+    }];
     let mut permissions = vec![
         #[cfg(target_os = "macos")]
         Setting::new(

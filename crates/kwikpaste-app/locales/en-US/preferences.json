@@ -501,6 +501,7 @@
     "options": {
       "capture": "Size limits and line breaks",
       "deleteProtection": "Favorite and pin protection",
+      "startup": "More options",
       "window": "Default scope on open"
     },
     "rules": "{{count}} rules"
@@ -824,7 +825,7 @@
       "connecting": "Connecting to the server",
       "imageQuota": "Image uploads paused until {{time}}. Text sync is unaffected.",
       "offline": "Can't reach the server: {{reason}}",
-      "offlineMode": "Offline mode is on. Turn it off in General to use remote sync.",
+      "offlineMode": "Offline mode is on. Turn it off in General → More options to use remote sync.",
       "paused": "Paused · still in group",
       "rateLimited": "Too many requests. Retrying at {{time}}",
       "revoked": "This device is no longer in the group",
@@ -993,9 +994,6 @@
       },
       "localData": {
         "title": "Data Management"
-      },
-      "network": {
-        "title": "Network"
       },
       "organizeRules": {
         "title": "Organization Rules"
@@ -1509,7 +1507,7 @@
           "title": "Full Disk Access (Optional)"
         },
         "runAsAdministrator": {
-          "description": "Turn on to paste into apps running as administrator. KwikPaste restarts elevated.",
+          "description": "Lets you paste into apps that run as administrator.",
           "statusElevated": "Currently running as administrator.",
           "statusNormal": "Currently not running as administrator.",
           "title": "Run as Administrator"

@@ -493,6 +493,7 @@
     "options": {
       "capture": "收录大小与换行处理",
       "deleteProtection": "收藏与置顶保护",
+      "startup": "更多选项",
       "window": "打开时的默认范围"
     },
     "rules": "{{count}} 条规则"
@@ -811,7 +812,7 @@
       "connecting": "正在连接服务器",
       "imageQuota": "图片发送已暂停，{{time}} 恢复。不影响文本同步。",
       "offline": "连不上服务器：{{reason}}",
-      "offlineMode": "已开启离线模式，请先在「通用」中关闭离线模式。",
+      "offlineMode": "已开启离线模式，请先在「通用」的「更多选项」中关闭离线模式。",
       "paused": "已暂停 · 仍在同步组内",
       "rateLimited": "请求太频繁，{{time}} 后重试",
       "revoked": "本机已不在同步组里",
@@ -975,9 +976,6 @@
       },
       "localData": {
         "title": "数据管理"
-      },
-      "network": {
-        "title": "网络"
       },
       "organizeRules": {
         "title": "自动整理规则"
@@ -1491,7 +1489,7 @@
           "title": "完全磁盘访问权限（可选）"
         },
         "runAsAdministrator": {
-          "description": "需要往以管理员身份运行的程序里粘贴时开启；开启后快贴会以管理员身份重启。",
+          "description": "开启后，在以管理员身份运行的程序里也能粘贴。",
           "statusElevated": "当前：已以管理员身份运行。",
           "statusNormal": "当前：未以管理员身份运行。",
           "title": "管理员权限启动"

@@ -47,7 +47,7 @@ pub fn label(key: Key) -> &'static str {
         Key::StorageTargetHasData => "The target directory already contains KwikPaste data",
         Key::StorageInsideInstallDir => "The data directory can't be inside the KwikPaste install folder; it may be deleted on uninstall or reinstall",
         Key::StorageCustomUnavailable => "The custom data directory is unavailable. Reconnect it and restart KwikPaste before changing directories",
-        Key::OfflineMode => "Offline mode is on. Turn it off in Preferences → General",
+        Key::OfflineMode => "Offline mode is on. Turn it off in Preferences → General → More options",
         Key::SyncNotRunning => "Turn on LAN sync first",
         Key::SyncInvalidCode => "The pairing code is 6 digits",
         Key::RemoteInvalidCode => "The pairing code is 8 digits",
