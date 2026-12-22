@@ -1173,6 +1173,47 @@ fn quick_paste_respects_hidden_favorites_in_all() {
 }
 
 #[test]
+fn switching_walks_the_history_without_reordering_it() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    block_on(core.update_settings(json!({"clipboard": {"content": {
+        "updateOnReuse": true, "sort": "updatedAtDesc"
+    }}})))
+    .unwrap();
+    assert!(block_on(core.switch_clipboard(1, 3)).unwrap().is_none());
+
+    for value in ["one", "two", "three", "four"] {
+        copy_in(&core, text(value)).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let switch = |step| {
+        let outcome = block_on(core.switch_clipboard(step, 3)).unwrap().unwrap();
+        let rows: Vec<_> = outcome
+            .rows
+            .iter()
+            .map(|row| row.item.summary.clone().unwrap())
+            .collect();
+        let written = fixture.clipboard.snapshot().text.unwrap();
+        assert_eq!(rows[outcome.selected], written);
+        (written, rows)
+    };
+
+    assert_eq!(switch(1).0, "three");
+    let (written, rows) = switch(1);
+    assert_eq!(written, "two");
+    assert_eq!(rows, ["three", "two", "one"]);
+    // 到头停住，再往回走一条。
+    assert_eq!(switch(5).0, "one");
+    assert_eq!(switch(-1).0, "two");
+    assert_eq!(switch(-9).0, "four");
+
+    // 新复制的内容重新成为起点。
+    switch(2);
+    copy_in(&core, text("five")).unwrap();
+    assert_eq!(switch(1).0, "four");
+}
+
+#[test]
 fn notes_marks_and_groups() {
     let fixture = Fixture::new();
     let core = fixture.start();

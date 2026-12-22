@@ -74,6 +74,8 @@ pub(crate) struct CoreInner {
     pub(crate) upsert_lock: tokio::sync::Mutex<()>,
     /// 快速粘贴进行中：上一次还没粘完时新的触发直接忽略，避免连按叠出多次粘贴。
     pub(crate) quick_paste_running: AtomicBool,
+    /// 系统剪贴板上现在这条记录的 id（采集到的或写回的），[`Core::switch_clipboard`] 从它往前后数。
+    current_item: Mutex<Option<String>>,
     platform: RwLock<Arc<dyn PlatformServices>>,
     clipboard_provider: RwLock<Arc<dyn ClipboardProvider>>,
     cleanup_task: Mutex<Option<JoinHandle<()>>>,
@@ -131,6 +133,7 @@ impl Core {
                 watcher_pause: WatcherPause::default(),
                 upsert_lock: tokio::sync::Mutex::new(()),
                 quick_paste_running: AtomicBool::new(false),
+                current_item: Mutex::new(None),
                 platform: RwLock::new(Arc::new(NoPlatformServices)),
                 clipboard_provider: RwLock::new(default_clipboard_provider()),
                 cleanup_task: Mutex::new(None),
@@ -744,6 +747,15 @@ impl Core {
 impl CoreInner {
     fn cleanup_task(&self) -> std::sync::MutexGuard<'_, Option<JoinHandle<()>>> {
         lock(&self.cleanup_task)
+    }
+
+    /// 记下系统剪贴板上现在是哪条记录。
+    pub(crate) fn set_current_item(&self, id: &str) {
+        *lock(&self.current_item) = Some(id.to_owned());
+    }
+
+    pub(crate) fn current_item(&self) -> Option<String> {
+        lock(&self.current_item).clone()
     }
 
     /// 当前接上的平台层能力。

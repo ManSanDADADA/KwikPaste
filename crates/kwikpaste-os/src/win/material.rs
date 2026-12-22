@@ -30,8 +30,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, PostMessageW, SIZE_MINIMIZED, SendMessageW, WM_APP,
-    WM_NCACTIVATE, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, PostMessageW, SIZE_MINIMIZED, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, WM_APP, WM_NCACTIVATE, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 use windows::core::{BOOL, s, w};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
@@ -253,6 +255,26 @@ pub fn set_round_corners(hwnd: isize) {
         DWMWA_WINDOW_CORNER_PREFERENCE.0,
         DWMWCP_ROUND.0 as u32,
     );
+}
+
+/// 去掉系统画的边框、圆角和阴影：窗口透明、外形由应用自己画时用。
+pub fn remove_frame(hwnd: isize) {
+    let window = HWND(hwnd as *mut c_void);
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_STYLE);
+        let style = style & !((WS_CAPTION | WS_THICKFRAME).0 as isize) | WS_POPUP.0 as isize;
+        SetWindowLongPtrW(window, GWL_STYLE, style);
+        // 让客户区马上铺满整个窗口，之后按客户区定位才不会多算原来的边框。
+        let _ = SetWindowPos(
+            window,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
 }
 
 fn set_u32(window: HWND, attribute: i32, value: u32) {

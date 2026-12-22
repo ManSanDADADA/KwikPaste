@@ -43,6 +43,7 @@ pub(crate) async fn persist_and_notify(
     }
 
     let result = store(core, &item_to_write, true).await?;
+    core.set_current_item(&result.id);
     // 官方微信输入法写进剪贴板的是设备组里别的设备发来的内容，和同步收到的记录一样不分序号、不转发：
     // 两台电脑都开着它和同步时会经两条路互相转发，图片每压缩一次指纹都变，回声过滤挡不住。
     let relayed = item

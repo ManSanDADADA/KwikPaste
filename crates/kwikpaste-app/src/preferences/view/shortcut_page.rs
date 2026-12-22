@@ -47,6 +47,9 @@ impl Trigger {
     }
 }
 
+/// 「快速切换」二级页里的两个组合键。
+pub(super) const SWITCH_KEYS: [&str; 2] = ["shortcuts.switchPrevious", "shortcuts.switchNext"];
+
 /// 只有「打开剪贴板窗口」能用双击按键、鼠标按键和 Win+V；鼠标和 Win+V 只在 Windows 实现。
 fn allowed_triggers(id: &str) -> &'static [Trigger] {
     if id != "shortcuts.openClipboard" {
@@ -72,6 +75,8 @@ pub(super) fn combo_value<'a>(settings: &'a Settings, id: &str) -> &'a str {
         "shortcuts.openClipboard" => &settings.shortcuts.open_clipboard,
         "shortcuts.openPreference" => &settings.shortcuts.open_preference,
         "shortcuts.pastePlain" => &settings.shortcuts.paste_plain,
+        "shortcuts.switchPrevious" => &settings.shortcuts.switch_previous,
+        "shortcuts.switchNext" => &settings.shortcuts.switch_next,
         "shortcuts.screenshot" => &settings.shortcuts.screenshot,
         "shortcuts.screenshotOcr" => &settings.shortcuts.screenshot_ocr,
         "shortcuts.screenshotTranslate" => &settings.shortcuts.screenshot_translate,
@@ -128,6 +133,8 @@ fn user_of(owner: ShortcutOwner) -> ShortcutUser {
         ShortcutOwner::Panel(action) => ShortcutUser::Panel(action),
         ShortcutOwner::Global("openPreference") => ShortcutUser::Global("shortcuts.openPreference"),
         ShortcutOwner::Global("pastePlain") => ShortcutUser::Global("shortcuts.pastePlain"),
+        ShortcutOwner::Global("switchPrevious") => ShortcutUser::Global("shortcuts.switchPrevious"),
+        ShortcutOwner::Global("switchNext") => ShortcutUser::Global("shortcuts.switchNext"),
         ShortcutOwner::Global("openClipboard") => ShortcutUser::Global("shortcuts.openClipboard"),
         ShortcutOwner::Global("screenshot") => ShortcutUser::Global("shortcuts.screenshot"),
         ShortcutOwner::Global("screenshotOcr") => ShortcutUser::Global("shortcuts.screenshotOcr"),
@@ -538,6 +545,25 @@ impl Preferences {
             };
             return vec![chip.into_any_element()];
         }
+        if id == "shortcuts.quickSwitch" {
+            let mut set = Vec::new();
+            for id in SWITCH_KEYS {
+                if !self.trigger_present(id, Trigger::Combo) {
+                    continue;
+                }
+                if !set.is_empty() {
+                    set.push(
+                        chip("/", ChipLook::Unset, tokens)
+                            .min_w_0()
+                            .into_any_element(),
+                    );
+                }
+                set.extend(self.entry_chips(id, cx));
+            }
+            if !set.is_empty() {
+                return set;
+            }
+        }
         let mut chips = Vec::new();
         for trigger in allowed_triggers(id) {
             if !self.trigger_present(id, *trigger) {
@@ -672,6 +698,8 @@ impl Preferences {
         }
         let body = if id == "shortcuts.quickPaste" {
             self.render_quick_paste_detail(cx)
+        } else if id == "shortcuts.quickSwitch" {
+            self.render_quick_switch_detail(cx)
         } else {
             self.render_trigger_list(id, cx)
         };
@@ -708,6 +736,7 @@ impl Preferences {
             "shortcuts.quickPaste" | "shortcuts.quickPasteModifiers" => {
                 "shortcut.trigger.quickPaste"
             }
+            _ if detail == "shortcuts.quickSwitch" => id,
             _ => {
                 let trigger = match id {
                     "shortcuts.doubleTap" | "shortcuts.doubleTapSide" => Trigger::DoubleTap,
@@ -806,6 +835,8 @@ impl Preferences {
         let tokens = theme::semantic(cx);
         let shortcuts = &self.settings.shortcuts;
         let recording = trigger == Trigger::Combo && self.recording == Some(id);
+        // 一页有两个组合键，行标题写功能名，没设置时也留着这一行。
+        let switching = SWITCH_KEYS.contains(&id);
         let icon = div()
             .flex()
             .flex_none()
@@ -838,6 +869,24 @@ impl Preferences {
                         .kp_text(TextSize::Xs)
                         .text_color(tokens.text.muted)
                         .child(words("recordingHelp"))
+                        .into_any_element(),
+                );
+            }
+            Trigger::Combo if combo_value(&self.settings, id).is_empty() => {
+                controls.push(
+                    chip(
+                        i18n::t("preferences:controls.shortcutNotSet"),
+                        ChipLook::Unset,
+                        tokens,
+                    )
+                    .into_any_element(),
+                );
+                controls.push(
+                    Button::new("shortcut-record", words("record"))
+                        .small()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.begin_recording(id, window, cx);
+                        }))
                         .into_any_element(),
                 );
             }
@@ -932,6 +981,19 @@ impl Preferences {
         }) {
             notes.push(self.render_conflict(conflict, cx));
         }
+        let label = if switching {
+            row_label(
+                i18n::t(&format!("preferences:schema.settings.{id}.title")),
+                SharedString::default(),
+                tokens,
+            )
+        } else {
+            row_label(
+                words(&format!("kinds.{}.title", trigger.key())),
+                words(&format!("kinds.{}.description", trigger.key())),
+                tokens,
+            )
+        };
         let row = row_frame(first, tokens)
             .flex_wrap()
             .gap_y(space(2.))
@@ -942,12 +1004,8 @@ impl Preferences {
                     .min_w(rems(10.))
                     .items_center()
                     .gap(space(2.))
-                    .child(icon)
-                    .child(row_label(
-                        words(&format!("kinds.{}.title", trigger.key())),
-                        words(&format!("kinds.{}.description", trigger.key())),
-                        tokens,
-                    )),
+                    .when(!switching, |row| row.child(icon))
+                    .child(label),
             )
             .child(
                 div()
@@ -970,7 +1028,7 @@ impl Preferences {
                         .flex()
                         .flex_col()
                         .gap(space(2.))
-                        .pl(space(7.))
+                        .when(!switching, |notes| notes.pl(space(7.)))
                         .pb(space(2.5))
                         .children(notes),
                 )
@@ -1075,6 +1133,75 @@ impl Preferences {
             }
         };
         self.apply_patch(values::merge(release, assign), cx);
+    }
+
+    /// 快速切换：上一条、下一条各一个组合键，下面是提示小窗的位置和停留时间。
+    fn render_quick_switch_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let tokens = theme::semantic(cx);
+        let title = |id: &str| i18n::t(&format!("preferences:schema.settings.{id}.title"));
+        let description =
+            |id: &str| i18n::t(&format!("preferences:schema.settings.{id}.description"));
+        let keys = SWITCH_KEYS
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let row = self.render_trigger_row(id, Trigger::Combo, index == 0, cx);
+                self.target_row(id, row, cx)
+            })
+            .collect();
+
+        let position = "shortcuts.switchHintPosition";
+        let current =
+            values::get_choice(&values::to_json(&self.settings), position).unwrap_or_default();
+        let options = schema::SWITCH_HINT_POSITIONS
+            .iter()
+            .map(|value| {
+                let label = i18n::t(&format!(
+                    "preferences:schema.settings.{position}.options.{value}"
+                ));
+                (*value, label)
+            })
+            .collect();
+        let dropdown =
+            self.choice_dropdown("shortcut-switch-position", position, &current, options, cx);
+        let position_row = setting_row(
+            true,
+            title(position),
+            description(position),
+            Some(dropdown),
+            tokens,
+        );
+        let seconds = "shortcuts.switchHintSeconds";
+        let input = self.number_inputs.get(seconds).map(|state| {
+            NumberInput::new(state)
+                .width(rems(7.))
+                .suffix(text::number_suffix("seconds"))
+                .accessibility_label(title(seconds))
+                .into_any_element()
+        });
+        let seconds_row = setting_row(false, title(seconds), description(seconds), input, tokens);
+        let hint = vec![
+            self.target_row(position, position_row, cx),
+            self.target_row(seconds, seconds_row, cx),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(space(6.))
+            .child(section_block(
+                Some(words("quickSwitch.keys")),
+                None,
+                keys,
+                tokens,
+            ))
+            .child(section_block(
+                Some(words("quickSwitch.hint")),
+                None,
+                hint,
+                tokens,
+            ))
+            .into_any_element()
     }
 
     fn render_quick_paste_detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

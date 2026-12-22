@@ -853,7 +853,7 @@ fn zoomed(rect: Rect, anchor: Point, size: Size) -> Rect {
 
 /// Windows：GPUI 的 `PopUp` 已是 topmost 工具窗口，补上 `WS_EX_NOACTIVATE`，几何都是物理像素。
 #[cfg(target_os = "windows")]
-mod native {
+pub(super) mod native {
     use anyhow::{anyhow, bail};
     use gpui::Window;
     use kwikpaste_os::geometry::Rect;
@@ -902,6 +902,11 @@ mod native {
             }
         }
 
+        /// 去掉系统画的边框、圆角和阴影，外形由视图自己画。
+        pub fn remove_frame(&self) {
+            kwikpaste_os::win::material::remove_frame(self.window.raw());
+        }
+
         pub fn show(&self, rect: Rect, spot: &Spot) {
             self.window.set_activatable(false);
             let dpi = (spot.scale * f64::from(monitor::BASE_DPI)).round() as u32;
@@ -915,7 +920,7 @@ mod native {
 
 /// macOS：GPUI 的 `PopUp` 已是不激活的 NSPanel，改成浮动层级；几何是 y 向下的 point。
 #[cfg(target_os = "macos")]
-mod native {
+pub(super) mod native {
     use anyhow::{anyhow, bail};
     use gpui::Window;
     use kwikpaste_os::geometry::Rect;

@@ -1636,6 +1636,10 @@
           "description": "和数字键一起按下的修饰键，松开按键后粘贴。",
           "title": "修饰键"
         },
+        "quickSwitch": {
+          "description": "不打开窗口，用快捷键把剪贴板换成上一条或下一条记录，然后直接粘贴。切换时屏幕上会短暂显示选中的内容。",
+          "title": "快速切换"
+        },
         "screenshot": {
           "description": "框选屏幕上的一块区域，可以标注后复制、保存或贴到屏幕。",
           "title": "截图"
@@ -1647,6 +1651,29 @@
         "screenshotTranslate": {
           "description": "框选屏幕上的一块区域，把文字翻译后盖在原位置。",
           "title": "截图翻译"
+        },
+        "switchHintPosition": {
+          "description": "小窗显示在鼠标所在的屏幕上。",
+          "options": {
+            "bottom": "底部居中",
+            "bottomLeft": "左下角",
+            "bottomRight": "右下角",
+            "followCursor": "跟随鼠标",
+            "top": "顶部居中",
+            "topLeft": "左上角",
+            "topRight": "右上角"
+          },
+          "title": "提示位置"
+        },
+        "switchHintSeconds": {
+          "description": "多久后自动淡出，1–60 秒。",
+          "title": "停留时间"
+        },
+        "switchNext": {
+          "title": "切换到下一条"
+        },
+        "switchPrevious": {
+          "title": "切换到上一条"
         },
         "winV": {
           "description": "按 Win+V 唤起快贴，替代 Windows 系统剪贴板历史面板。",
@@ -1891,6 +1918,11 @@
       "hold": "按住 {{mods}} 再按：",
       "nth": "第 {{n}} 条"
     },
+    "quickSwitch": {
+      "hint": "提示小窗",
+      "keys": "快捷键"
+    },
+    "record": "设置快捷键",
     "recording": "请按下新的组合键…",
     "recordingHelp": "录制时其他快捷键暂停 · Esc 取消 · Backspace 清除",
     "remove": "移除",

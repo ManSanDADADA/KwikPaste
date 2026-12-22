@@ -334,6 +334,8 @@ fn validate_settings(settings: &Settings) -> Result<()> {
         &settings.shortcuts.open_clipboard,
         &settings.shortcuts.open_preference,
         &settings.shortcuts.paste_plain,
+        &settings.shortcuts.switch_previous,
+        &settings.shortcuts.switch_next,
     ] {
         let normalized = normalize_shortcut_value(value);
         if !normalized.is_empty() && !shortcuts.insert(normalized) {

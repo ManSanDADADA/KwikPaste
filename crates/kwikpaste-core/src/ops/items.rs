@@ -22,12 +22,14 @@ use crate::db::items::{
     update_item_group, update_item_note, update_item_text_content, ReorderAnchor, ReorderSection,
 };
 use crate::db::models::{
-    ClipboardItem, ClipboardItemQuery, ClipboardItemRef, ClipboardKind, ClipboardSubKind,
+    ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardItemRef, ClipboardKind,
+    ClipboardSubKind,
 };
 use crate::db::overview::{clear_scope, ClearScope};
 use crate::error::{AppError, Result};
 use crate::events::CoreEvent;
 use crate::i18n::commands::{label, Key};
+use crate::presenter::ClipboardItemView;
 use crate::root::{Core, CoreInner};
 use crate::sync::remote::{self, MetaChange};
 
@@ -70,6 +72,14 @@ pub struct CapturedItem {
     /// 这次读到的内容转成的记录（命中去重时它的 id 与 `id` 不同，未入库）。
     pub item: ClipboardItem,
     pub deduplicated: bool,
+}
+
+/// 切换剪贴板后给提示小窗的内容：选中记录和它附近的几条，按列表顺序。
+#[derive(Debug, Clone)]
+pub struct SwitchOutcome {
+    pub rows: Vec<ClipboardItemView>,
+    /// 选中的是 `rows` 里的第几条。
+    pub selected: usize,
 }
 
 /// 一次快速粘贴的占用凭据：剪贴板已写好，宿主在注入粘贴按键（或放弃）后丢弃它。
@@ -230,6 +240,7 @@ async fn find_required(pool: &SqlitePool, id: &str) -> Result<ClipboardItem> {
 /// 打开剪贴板写回一条记录并登记回环抑制。写回（含 Windows 图片转 DIB）是阻塞 I/O，放到阻塞线程池；
 /// 后端在闭包内打开、用完即弃，不依赖特定线程。
 async fn write_item(core: &Arc<CoreInner>, item: ClipboardItem, plain: bool) -> Result<()> {
+    core.set_current_item(&item.id);
     let core = Arc::clone(core);
     tokio::task::spawn_blocking(move || {
         let backend = core.clipboard()?;
@@ -715,6 +726,63 @@ impl Core {
             write_item(&core.0, item.clone(), write_plain).await?;
             mark_item_reused_if_enabled(&core.0, &pool, &id, item.kind).await?;
             Ok(Some(guard.into_ticket(&item)))
+        })
+        .await
+    }
+
+    /// 不开窗口，把剪贴板换成「全部」视图里相隔 `step` 条的记录（负数往更新的方向），到头就停住。
+    /// 从剪贴板上现在这条数起；不知道是哪条时从最新的一条（置顶之后的第一条）数起。
+    /// 只是挑选，不算一次使用：列表顺序和使用次数都不变。历史为空时返回 `None`。
+    pub async fn switch_clipboard(&self, step: i64, rows: i64) -> Result<Option<SwitchOutcome>> {
+        let core = self.clone();
+        self.hop(async move {
+            let pool = core.0.db.pool().await;
+            let content = core.0.settings.snapshot().clipboard.content;
+            let query = ClipboardItemQuery {
+                group: Some(ClipboardGroupFilter::All),
+                favorite: content.hide_favorites_in_all.then_some(false),
+                sort: content.sort,
+                ..ClipboardItemQuery::default()
+            };
+            let refs = list_item_refs(&pool, &query).await?;
+            let current = core.0.current_item();
+            let from = refs
+                .iter()
+                .position(|item| Some(&item.id) == current.as_ref())
+                .or_else(|| refs.iter().position(|item| !item.is_pinned))
+                .unwrap_or(0) as i64;
+            let total = refs.len() as i64;
+            let target = from.saturating_add(step).clamp(0, (total - 1).max(0));
+            let Some(chosen) = refs.get(target as usize) else {
+                return Ok(None);
+            };
+
+            let item = find_required(&pool, &chosen.id).await?;
+            let plain = should_write_plain_for_copy(false, item.kind, content.copy_plain);
+            write_item(&core.0, item, plain).await?;
+
+            let offset = (target - rows / 2).clamp(0, (total - rows).max(0));
+            let mut page = core
+                .list_items(ClipboardItemQuery {
+                    limit: rows,
+                    offset,
+                    ..query
+                })
+                .await?;
+            // 没开过窗口就还没有缩略图，几张图片只看尺寸分不出来。
+            for view in &mut page.list {
+                if view.item.kind == ClipboardKind::Image && view.image_thumbnail_path.is_none() {
+                    view.image_thumbnail_path = core
+                        .ensure_thumbnail(&view.item.content)
+                        .await
+                        .ok()
+                        .map(|path| path.to_string_lossy().into_owned());
+                }
+            }
+            Ok(Some(SwitchOutcome {
+                rows: page.list,
+                selected: (target - offset) as usize,
+            }))
         })
         .await
     }

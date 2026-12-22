@@ -241,12 +241,18 @@ fn search_results(
                 | "shortcuts.doubleTapSide"
                 | "shortcuts.mouseTrigger"
                 | "shortcuts.quickPasteModifiers"
+                | "shortcuts.switchPrevious"
+                | "shortcuts.switchNext"
+                | "shortcuts.switchHintPosition"
+                | "shortcuts.switchHintSeconds"
         )
     }) {
         let title = text::setting_title(&setting);
         let win_v = setting.id == "shortcuts.winV"
             && (matches_key(query, "Win+V") || matches_key(query, "WinV"));
-        let Some(priority) = (if win_v {
+        let combo = shortcut_page::combo_value(settings, setting.id);
+        let by_key = matches_key(query, combo) || matches_key(query, &text::format_shortcut(combo));
+        let Some(priority) = (if win_v || by_key {
             Some(0)
         } else {
             rank(
@@ -261,6 +267,8 @@ fn search_results(
         };
         let target = if setting.id == "shortcuts.quickPasteModifiers" {
             "shortcuts.quickPaste"
+        } else if setting.id.starts_with("shortcuts.switch") {
+            "shortcuts.quickSwitch"
         } else {
             "shortcuts.openClipboard"
         };
@@ -1099,6 +1107,28 @@ mod tests {
         assert_eq!(selection(8, "down", 0), 0);
         #[cfg(target_os = "windows")]
         assert_eq!(hits("Win + V")[0].id, "shortcuts.winV");
+    }
+
+    #[test]
+    fn quick_switch_settings_lead_to_their_own_page() {
+        let mut settings = Settings::default();
+        settings.shortcuts.switch_next = "Control+F12".to_owned();
+        for (query, id) in [
+            ("切换到上一条", "shortcuts.switchPrevious"),
+            ("Control+F12", "shortcuts.switchNext"),
+            ("提示位置", "shortcuts.switchHintPosition"),
+        ] {
+            let hits = search_results(
+                schema::tabs(false),
+                &settings,
+                query,
+                |_| true,
+                &Available::default(),
+            );
+            assert_eq!(hits[0].id, id);
+            assert_eq!(hits[0].target, "shortcuts.quickSwitch");
+            assert!(hits[0].route == Route::Shortcut);
+        }
     }
 
     #[test]

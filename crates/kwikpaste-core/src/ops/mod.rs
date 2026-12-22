@@ -21,7 +21,8 @@ pub(crate) use groups::normalize_group_name;
 pub use groups::{ClipboardGroupInput, ClipboardGroupLayoutInput, DEFAULT_CLIPBOARD_GROUP_ICON};
 pub(crate) use items::delete_one;
 pub use items::{
-    CapturedItem, CopyOutcome, ImageSave, MergedSelection, QuickPasteTicket, UpdateNoteResult,
+    CapturedItem, CopyOutcome, ImageSave, MergedSelection, QuickPasteTicket, SwitchOutcome,
+    UpdateNoteResult,
 };
 pub use storage::{
     ChangeStorageLocationResult, CleanCacheResult, MissingFilePreview, PreferenceDirectory,

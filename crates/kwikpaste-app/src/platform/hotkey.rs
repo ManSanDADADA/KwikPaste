@@ -7,6 +7,8 @@
 //! - 偏好设置：`shortcuts.openPreference`（默认 Alt+X），发 [`HostRequest::OpenPreferences`]，由 UI
 //!   打开偏好窗（见 [`super::host`]）。
 //! - 纯文本粘贴：`shortcuts.pastePlain` 注册后直接处理当前系统剪贴板。
+//! - 切换剪贴板：`shortcuts.switchPrevious` / `shortcuts.switchNext` 把剪贴板换成相邻的记录
+//!   （见 [`crate::clipboard::view::switch_hint`]）。
 //!
 //! 设置变更时重新注册。管理器在主线程创建，`WM_HOTKEY` / Carbon 事件由 GPUI 的消息循环顺带派发；
 //! 事件经「专用线程阻塞 `recv()` → `async_channel` → 主线程」送回，不轮询。线程里只转发、不碰 GPUI，
@@ -54,6 +56,8 @@ enum Action {
     QuickPaste(i64),
     OpenPreference,
     PastePlain,
+    /// 换成相隔几条的记录：-1 是上一条（更新的），1 是下一条。
+    Switch(i64),
     Screenshot(ScreenshotMode),
 }
 
@@ -62,7 +66,7 @@ impl Action {
     fn needs_modifier_mask(self) -> bool {
         matches!(
             self,
-            Self::TogglePanel | Self::QuickPaste(_) | Self::PastePlain
+            Self::TogglePanel | Self::QuickPaste(_) | Self::PastePlain | Self::Switch(_)
         )
     }
 }
@@ -76,6 +80,8 @@ struct Hotkeys {
     toggle: Option<HotKey>,
     preference: Option<HotKey>,
     paste_plain: Option<HotKey>,
+    switch_previous: Option<HotKey>,
+    switch_next: Option<HotKey>,
     screenshot: Option<HotKey>,
     screenshot_ocr: Option<HotKey>,
     screenshot_translate: Option<HotKey>,
@@ -90,6 +96,8 @@ pub struct RegistrationStatus {
     pub open_clipboard_failed: bool,
     pub open_preference_failed: bool,
     pub paste_plain_failed: bool,
+    pub switch_previous_failed: bool,
+    pub switch_next_failed: bool,
     pub screenshot_failed: bool,
     pub screenshot_ocr_failed: bool,
     pub screenshot_translate_failed: bool,
@@ -114,6 +122,7 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
     let (quick_sender, quick_receiver) = async_channel::unbounded();
     let (preference_sender, preference_receiver) = async_channel::unbounded();
     let (plain_sender, plain_receiver) = async_channel::unbounded();
+    let (switch_sender, switch_receiver) = async_channel::unbounded();
     let (screenshot_sender, screenshot_receiver) = async_channel::unbounded();
 
     let bridge_actions = actions.clone();
@@ -143,6 +152,7 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
                     Some(Action::QuickPaste(offset)) => quick_sender.send_blocking(offset).is_ok(),
                     Some(Action::OpenPreference) => preference_sender.send_blocking(()).is_ok(),
                     Some(Action::PastePlain) => plain_sender.send_blocking(()).is_ok(),
+                    Some(Action::Switch(step)) => switch_sender.send_blocking(step).is_ok(),
                     Some(Action::Screenshot(mode)) => screenshot_sender.send_blocking(mode).is_ok(),
                     None => true,
                 };
@@ -163,6 +173,11 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
         while plain_receiver.recv().await.is_ok() {
             cx.update(paste::paste_plain).detach();
         }
+    })
+    .detach();
+
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        crate::clipboard::view::switch_hint::run(switch_receiver, cx).await;
     })
     .detach();
 
@@ -196,6 +211,8 @@ pub fn register(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<
         toggle: None,
         preference: None,
         paste_plain: None,
+        switch_previous: None,
+        switch_next: None,
         screenshot: None,
         screenshot_ocr: None,
         screenshot_translate: None,
@@ -220,6 +237,8 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
     let toggle = wanted_toggle(shortcuts);
     let preference = wanted_preference(shortcuts);
     let paste_plain = wanted_paste_plain(shortcuts);
+    let switch_previous = wanted_switch(&shortcuts.switch_previous);
+    let switch_next = wanted_switch(&shortcuts.switch_next);
     let quick_paste = wanted_quick_paste(shortcuts);
     let installed =
         core_host::core(cx).is_some_and(|core| core.resolve_extension("screenshot").is_some());
@@ -264,6 +283,27 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
             {
                 hotkeys.paste_plain = Some(hotkey);
                 log::info!("plain paste hotkey registered: {hotkey}");
+            }
+        }
+
+        if hotkeys.switch_previous != switch_previous {
+            if let Some(previous) = hotkeys.switch_previous.take() {
+                hotkeys.unregister(previous);
+            }
+            if let Some(hotkey) = switch_previous
+                && hotkeys.register(hotkey, Action::Switch(-1))
+            {
+                hotkeys.switch_previous = Some(hotkey);
+            }
+        }
+        if hotkeys.switch_next != switch_next {
+            if let Some(previous) = hotkeys.switch_next.take() {
+                hotkeys.unregister(previous);
+            }
+            if let Some(hotkey) = switch_next
+                && hotkeys.register(hotkey, Action::Switch(1))
+            {
+                hotkeys.switch_next = Some(hotkey);
             }
         }
 
@@ -325,6 +365,9 @@ pub fn apply(shortcuts: &Shortcuts, cx: &mut App) {
             open_clipboard_failed: toggle.is_some() && hotkeys.toggle != toggle,
             open_preference_failed: preference.is_some() && hotkeys.preference != preference,
             paste_plain_failed: paste_plain.is_some() && hotkeys.paste_plain != paste_plain,
+            switch_previous_failed: switch_previous.is_some()
+                && hotkeys.switch_previous != switch_previous,
+            switch_next_failed: switch_next.is_some() && hotkeys.switch_next != switch_next,
             screenshot_failed: screenshot.is_some() && hotkeys.screenshot != screenshot,
             screenshot_ocr_failed: screenshot_ocr.is_some()
                 && hotkeys.screenshot_ocr != screenshot_ocr,
@@ -424,6 +467,8 @@ fn clear_registered(cx: &mut App) {
             .into_iter()
             .chain(hotkeys.preference.take())
             .chain(hotkeys.paste_plain.take())
+            .chain(hotkeys.switch_previous.take())
+            .chain(hotkeys.switch_next.take())
             .chain(hotkeys.screenshot.take())
             .chain(hotkeys.screenshot_ocr.take())
             .chain(hotkeys.screenshot_translate.take())
@@ -507,6 +552,16 @@ fn wanted_paste_plain(shortcuts: &Shortcuts) -> Option<HotKey> {
     }
 }
 
+fn wanted_switch(accelerator: &str) -> Option<HotKey> {
+    match parse(accelerator) {
+        Ok(hotkey) => hotkey,
+        Err(err) => {
+            log::error!("clipboard switch hotkey {accelerator:?} is invalid: {err}");
+            None
+        }
+    }
+}
+
 /// 截图快捷键：扩展没装好或启用时不注册。
 fn wanted_screenshot(accelerator: &str, installed: bool) -> Option<HotKey> {
     if !installed {
@@ -534,6 +589,8 @@ pub fn registration_failed(id: &str, cx: &App) -> bool {
         "shortcuts.openClipboard" => status.open_clipboard_failed,
         "shortcuts.openPreference" => status.open_preference_failed,
         "shortcuts.pastePlain" => status.paste_plain_failed,
+        "shortcuts.switchPrevious" => status.switch_previous_failed,
+        "shortcuts.switchNext" => status.switch_next_failed,
         "shortcuts.screenshot" => status.screenshot_failed,
         "shortcuts.screenshotOcr" => status.screenshot_ocr_failed,
         "shortcuts.screenshotTranslate" => status.screenshot_translate_failed,
@@ -631,6 +688,7 @@ mod tests {
         assert!(Action::TogglePanel.needs_modifier_mask());
         assert!(Action::QuickPaste(0).needs_modifier_mask());
         assert!(Action::PastePlain.needs_modifier_mask());
+        assert!(Action::Switch(1).needs_modifier_mask());
         assert!(!Action::OpenPreference.needs_modifier_mask());
         assert!(!Action::Screenshot(ScreenshotMode::Ocr).needs_modifier_mask());
     }

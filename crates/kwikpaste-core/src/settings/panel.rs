@@ -336,6 +336,8 @@ pub fn panel_key_conflict(
         ("openClipboard", shortcuts.open_clipboard.clone()),
         ("openPreference", shortcuts.open_preference.clone()),
         ("pastePlain", shortcuts.paste_plain.clone()),
+        ("switchPrevious", shortcuts.switch_previous.clone()),
+        ("switchNext", shortcuts.switch_next.clone()),
         ("screenshot", shortcuts.screenshot.clone()),
         ("screenshotOcr", shortcuts.screenshot_ocr.clone()),
         (

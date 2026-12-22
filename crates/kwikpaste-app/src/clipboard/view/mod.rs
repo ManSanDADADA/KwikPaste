@@ -23,6 +23,7 @@ mod preview;
 pub(crate) mod screen_pin;
 pub mod selftest;
 mod shortcuts;
+pub(crate) mod switch_hint;
 mod viewer;
 
 use gpui::{Action, App, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, actions};

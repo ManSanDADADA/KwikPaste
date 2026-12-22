@@ -440,6 +440,7 @@ pub(crate) async fn receive_with_options(
     let write_clipboard = fresh && options.write_clipboard;
 
     if write_clipboard {
+        core.set_current_item(&stored.id);
         let core = core.clone();
         tokio::task::spawn_blocking(move || {
             let written = core.clipboard().and_then(|backend| {

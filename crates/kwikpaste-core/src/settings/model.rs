@@ -198,6 +198,12 @@ pub struct Shortcuts {
     pub pause_app_ids: Vec<String>,
     /// 全局：修饰键 + 数字直接粘贴历史记录，不唤起剪贴板窗口。默认关闭。
     pub quick_paste: QuickPaste,
+    /// 全局：不开窗口，把剪贴板换成历史里的上一条（更新的）/ 下一条（更早的）。空字符串表示停用，默认停用。
+    pub switch_previous: String,
+    pub switch_next: String,
+    /// 切换后提示小窗的位置和停留的秒数。
+    pub switch_hint_position: SwitchHintPosition,
+    pub switch_hint_seconds: u8,
     /// 全局：截图、截图识字、截图翻译。只在截图扩展装好并启用时注册；空字符串表示停用。
     pub screenshot: String,
     pub screenshot_ocr: String,
@@ -224,6 +230,10 @@ impl Default for Shortcuts {
             pause_in_fullscreen: true,
             pause_app_ids: Vec::new(),
             quick_paste: QuickPaste::default(),
+            switch_previous: String::new(),
+            switch_next: String::new(),
+            switch_hint_position: SwitchHintPosition::default(),
+            switch_hint_seconds: 2,
             // 同 open_clipboard：macOS 不用只带 ⌥ 的组合。
             screenshot: if cfg!(target_os = "macos") {
                 "Control+Alt+A"
@@ -245,6 +255,20 @@ impl Default for Shortcuts {
             .into(),
         }
     }
+}
+
+/// 切换剪贴板的提示小窗放在哪，都在光标所在的屏幕上。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SwitchHintPosition {
+    TopLeft,
+    Top,
+    TopRight,
+    BottomLeft,
+    Bottom,
+    #[default]
+    BottomRight,
+    FollowCursor,
 }
 
 /// 唤起剪贴板窗口的鼠标按键。侧键对应 Windows 的 XBUTTON1 / XBUTTON2，多数鼠标上是后退、前进。

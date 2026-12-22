@@ -294,6 +294,28 @@ const HOVER_DELAYS: &[&str] = &["ms300", "ms500", "ms1000"];
 const TEXT_VIEWS: &[&str] = &["plain", "words"];
 /// 预览窗与卡片之间可选的距离（px）。
 const PREVIEW_GAPS: &[u64] = &[0, 8, 16, 28, 40, 56];
+/// 切换剪贴板的提示小窗可选的位置。
+pub const SWITCH_HINT_POSITIONS: &[&str] = &[
+    "topLeft",
+    "top",
+    "topRight",
+    "bottomLeft",
+    "bottom",
+    "bottomRight",
+    "followCursor",
+];
+const SWITCH_KEYWORDS: &[&str] = &[
+    "shortcut",
+    "hotkey",
+    "快捷键",
+    "switch",
+    "cycle",
+    "previous",
+    "next",
+    "clipboard",
+    "切换",
+    "悬浮",
+];
 #[cfg(target_os = "windows")]
 const DOUBLE_TAP_KEYS: &[&str] = &["disabled", "control", "shift", "alt"];
 #[cfg(target_os = "macos")]
@@ -599,6 +621,8 @@ fn shortcut_sections() -> Vec<Section> {
                         "paste",
                         "modifier",
                     ]),
+                Setting::new("shortcuts.quickSwitch", Control::ShortcutEntry)
+                    .keywords(SWITCH_KEYWORDS),
                 Setting::new("shortcuts.openPreference", Control::ShortcutEntry)
                     .path("shortcuts.openPreference")
                     .keywords(&["shortcut", "hotkey", "快捷键", "preference"]),
@@ -686,6 +710,24 @@ pub(super) fn shortcut_settings() -> Vec<Setting> {
         .child_of("shortcuts.quickPaste", |settings| {
             !settings.shortcuts.quick_paste.enabled
         }),
+        Setting::new("shortcuts.switchPrevious", Control::ShortcutRecorder)
+            .path("shortcuts.switchPrevious"),
+        Setting::new("shortcuts.switchNext", Control::ShortcutRecorder)
+            .path("shortcuts.switchNext"),
+        Setting::new(
+            "shortcuts.switchHintPosition",
+            Control::Select(Options::Values(SWITCH_HINT_POSITIONS)),
+        )
+        .path("shortcuts.switchHintPosition"),
+        Setting::new(
+            "shortcuts.switchHintSeconds",
+            Control::Number {
+                min: 1,
+                max: 60,
+                suffix: Some("seconds"),
+            },
+        )
+        .path("shortcuts.switchHintSeconds"),
         Setting::new("shortcuts.openPreference", Control::ShortcutRecorder)
             .path("shortcuts.openPreference")
             .keywords(&["shortcut", "hotkey", "preference"])

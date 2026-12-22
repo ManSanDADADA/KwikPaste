@@ -107,12 +107,20 @@ pub fn follow(cx: &mut App) {
         if delta.touches("shortcuts.openClipboard")
             || delta.touches("shortcuts.openPreference")
             || delta.touches("shortcuts.pastePlain")
+            || delta.touches("shortcuts.switchPrevious")
+            || delta.touches("shortcuts.switchNext")
             || delta.touches("shortcuts.screenshot")
             || delta.touches("shortcuts.screenshotOcr")
             || delta.touches("shortcuts.screenshotTranslate")
             || delta.touches("shortcuts.quickPaste")
         {
             hotkey::apply(&settings.shortcuts, cx);
+        }
+        // 停留时间可能很长，开着的提示小窗先收起，下次切换按新设置显示。
+        if delta.touches("shortcuts.switchHintPosition")
+            || delta.touches("shortcuts.switchHintSeconds")
+        {
+            crate::clipboard::view::switch_hint::close(cx);
         }
         if delta.touches("shortcuts.pauseInFullscreen") || delta.touches("shortcuts.pauseAppIds") {
             trigger_pause::apply(&settings.shortcuts);

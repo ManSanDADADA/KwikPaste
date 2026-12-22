@@ -638,6 +638,22 @@ impl Preferences {
             this.change_retention(Some(value as u32), None, cx);
         });
         number_inputs.insert("history.retention.value", retention_value);
+        // 快速切换的设置在自己的二级页里，不在设置页的列表中。
+        let switch_hint_seconds = NumberInputState::new(
+            u64::from(settings.shortcuts.switch_hint_seconds),
+            1,
+            60,
+            window,
+            cx,
+        );
+        setting_subscriptions.push(switch_hint_seconds.on_commit(
+            window,
+            cx,
+            |this, value, _, cx| {
+                this.update("shortcuts.switchHintSeconds", json!(value), cx);
+            },
+        ));
+        number_inputs.insert("shortcuts.switchHintSeconds", switch_hint_seconds);
         let retention_unit = match settings.clipboard.history.retention.unit {
             kwikpaste_core::settings::RetentionUnit::Minutes => "minutes",
             kwikpaste_core::settings::RetentionUnit::Hours => "hours",
@@ -1016,6 +1032,12 @@ impl Preferences {
         self.sidebar_collapsed = self.settings.appearance.preferences_sidebar_collapsed;
         if delta.touches("clipboard.history.retention") {
             self.sync_retention(window, cx);
+        }
+        if delta.touches("shortcuts.switchHintSeconds")
+            && let Some(state) = self.number_inputs.get("shortcuts.switchHintSeconds")
+        {
+            let seconds = self.settings.shortcuts.switch_hint_seconds;
+            state.set_value(u64::from(seconds), window, cx);
         }
         if delta.touches("extensions.translate") {
             self.translate.sync(&self.settings, window, cx);
@@ -5252,6 +5274,8 @@ pub(crate) fn shortcut_conflicts_with_settings(
             "shortcuts.openClipboard"
                 | "shortcuts.openPreference"
                 | "shortcuts.pastePlain"
+                | "shortcuts.switchPrevious"
+                | "shortcuts.switchNext"
                 | "shortcuts.screenshot"
                 | "shortcuts.screenshotOcr"
                 | "shortcuts.screenshotTranslate"
@@ -5273,6 +5297,14 @@ pub(crate) fn shortcut_conflicts_with_settings(
         (
             "shortcuts.pastePlain",
             settings.shortcuts.paste_plain.as_str(),
+        ),
+        (
+            "shortcuts.switchPrevious",
+            settings.shortcuts.switch_previous.as_str(),
+        ),
+        (
+            "shortcuts.switchNext",
+            settings.shortcuts.switch_next.as_str(),
         ),
         (
             "shortcuts.screenshot",
@@ -5361,6 +5393,8 @@ pub(super) fn shortcut_path(id: &str) -> Option<&'static str> {
         "shortcuts.openClipboard" => Some("shortcuts.openClipboard"),
         "shortcuts.openPreference" => Some("shortcuts.openPreference"),
         "shortcuts.pastePlain" => Some("shortcuts.pastePlain"),
+        "shortcuts.switchPrevious" => Some("shortcuts.switchPrevious"),
+        "shortcuts.switchNext" => Some("shortcuts.switchNext"),
         "shortcuts.screenshot" => Some("shortcuts.screenshot"),
         "shortcuts.screenshotOcr" => Some("shortcuts.screenshotOcr"),
         "shortcuts.screenshotTranslate" => Some("shortcuts.screenshotTranslate"),
@@ -5460,6 +5494,8 @@ fn shortcut_setting_problem(
         "shortcuts.openClipboard" => &settings.shortcuts.open_clipboard,
         "shortcuts.openPreference" => &settings.shortcuts.open_preference,
         "shortcuts.pastePlain" => &settings.shortcuts.paste_plain,
+        "shortcuts.switchPrevious" => &settings.shortcuts.switch_previous,
+        "shortcuts.switchNext" => &settings.shortcuts.switch_next,
         "shortcuts.screenshot" => &settings.shortcuts.screenshot,
         "shortcuts.screenshotOcr" => &settings.shortcuts.screenshot_ocr,
         "shortcuts.screenshotTranslate" => &settings.shortcuts.screenshot_translate,
@@ -5493,6 +5529,11 @@ fn shortcut_setting_problem(
                 );
             }
             return (!reasons.is_empty()).then(|| reasons.join(reason_separator).into());
+        }
+        "shortcuts.quickSwitch" => {
+            return shortcut_page::SWITCH_KEYS
+                .into_iter()
+                .find_map(|id| shortcut_setting_problem(id, settings, recording, cx));
         }
         _ => return None,
     };

@@ -253,6 +253,10 @@ fn customized_settings_round_trip_exactly() {
         "screenshot":{"storeHistory":false,"toolbarLayout":"capsule"}
     });
     let shortcuts = kwikpaste_core::settings::Shortcuts::default();
+    expected["shortcuts"]["switchPrevious"] = Value::String(String::new());
+    expected["shortcuts"]["switchNext"] = Value::String(String::new());
+    expected["shortcuts"]["switchHintPosition"] = Value::from("bottomRight");
+    expected["shortcuts"]["switchHintSeconds"] = Value::from(2);
     expected["shortcuts"]["screenshot"] = Value::from(shortcuts.screenshot);
     expected["shortcuts"]["screenshotOcr"] = Value::from(shortcuts.screenshot_ocr);
     expected["shortcuts"]["screenshotTranslate"] = Value::from(shortcuts.screenshot_translate);

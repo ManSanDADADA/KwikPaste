@@ -1654,6 +1654,10 @@
           "description": "Modifier keys to hold with the number key. The item is pasted when you release the keys.",
           "title": "Modifier Keys"
         },
+        "quickSwitch": {
+          "description": "Use shortcuts to put the previous or next item on the clipboard without opening the window, then paste as usual. The selection shows briefly on screen.",
+          "title": "Quick Switch"
+        },
         "screenshot": {
           "description": "Select an area of the screen to annotate, copy, save or pin it.",
           "title": "Screenshot"
@@ -1665,6 +1669,29 @@
         "screenshotTranslate": {
           "description": "Select an area of the screen and translate its text in place.",
           "title": "Screenshot Translate"
+        },
+        "switchHintPosition": {
+          "description": "The hint appears on the screen with the mouse pointer.",
+          "options": {
+            "bottom": "Bottom Center",
+            "bottomLeft": "Bottom Left",
+            "bottomRight": "Bottom Right",
+            "followCursor": "Follow Pointer",
+            "top": "Top Center",
+            "topLeft": "Top Left",
+            "topRight": "Top Right"
+          },
+          "title": "Hint Position"
+        },
+        "switchHintSeconds": {
+          "description": "How long it stays before fading out, 1–60 seconds.",
+          "title": "Hint Duration"
+        },
+        "switchNext": {
+          "title": "Switch to Next Item"
+        },
+        "switchPrevious": {
+          "title": "Switch to Previous Item"
         },
         "winV": {
           "description": "Press Win+V to summon KwikPaste instead of the Windows clipboard history panel.",
@@ -1910,6 +1937,11 @@
       "hold": "Hold {{mods}} and press:",
       "nth": "Item {{n}}"
     },
+    "quickSwitch": {
+      "hint": "Hint Window",
+      "keys": "Shortcuts"
+    },
+    "record": "Set Shortcut",
     "recording": "Press the new shortcut…",
     "recordingHelp": "Other shortcuts are paused while recording · Esc to cancel · Backspace to clear",
     "remove": "Remove",
