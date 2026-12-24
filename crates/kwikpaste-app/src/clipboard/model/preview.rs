@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, ops::Range};
 
-use gpui::{App, FontWeight, ScrollDelta, TextRun, Window, font, px};
+use gpui::{App, ScrollDelta, TextRun, Window, px};
 use kwikpaste_core::{
     clipboard::WordSpan,
     presenter::{PreviewContentMetrics, PreviewWordChip, is_armored_block},
@@ -206,6 +206,7 @@ pub fn measure_metrics(
     words: &[WordSpan],
     scale: f64,
     window: &Window,
+    cx: &App,
 ) -> PreviewContentMetrics {
     let PreviewContentMetrics::Words { chips } = metrics else {
         return metrics.clone();
@@ -221,12 +222,9 @@ pub fn measure_metrics(
         let Some(word) = text.get(range) else {
             continue;
         };
-        let mut ui_font = font(fonts::UI_FAMILY);
-        ui_font.fallbacks = Some(fonts::ui_fallbacks());
-        ui_font.weight = FontWeight::NORMAL;
         let run = TextRun {
             len: word.len(),
-            font: ui_font,
+            font: fonts::ui_font(cx),
             ..TextRun::default()
         };
         let width = window
@@ -330,11 +328,9 @@ pub fn snippet_chip(
 ) -> (f64, usize) {
     let font_size = px(TextSize::Xs.font_size().0 * 16. * scale as f32);
     let measure = |line: &str| {
-        let mut ui_font = font(fonts::UI_FAMILY);
-        ui_font.fallbacks = Some(fonts::ui_fallbacks());
         let run = TextRun {
             len: line.len(),
-            font: ui_font,
+            font: fonts::ui_font(cx),
             ..TextRun::default()
         };
         window

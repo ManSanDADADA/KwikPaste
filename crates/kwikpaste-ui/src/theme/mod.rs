@@ -11,7 +11,7 @@ pub mod palette;
 pub mod semantic;
 mod tokens;
 
-use gpui::{App, Global, Hsla, Window, WindowAppearance, px};
+use gpui::{App, Global, Hsla, SharedString, Window, WindowAppearance, px};
 use gpui_component::{Theme, ThemeMode};
 
 use components::ComponentTokens;
@@ -57,6 +57,8 @@ struct KpTheme {
     preference: ThemePreference,
     system: Appearance,
     text_scale: f32,
+    /// 正文字体，见 [`set_ui_family`]。
+    ui_family: SharedString,
     /// 窗口材质是不是磨砂：磨砂用表面整体变透明的那套 token。
     frosted: bool,
     /// 当前明暗对应的运行时 token；切换外观时替换而不是修改静态色板。
@@ -156,6 +158,7 @@ pub(crate) fn init(cx: &mut App) {
         preference: ThemePreference::System,
         system: cx.window_appearance().into(),
         text_scale: 1.,
+        ui_family: fonts::UI_FAMILY.into(),
         frosted: false,
         set: intern(Appearance::from(cx.window_appearance()), false),
     });
@@ -244,6 +247,38 @@ pub fn set_text_scale(scale: f32, cx: &mut App) {
     apply(cx);
 }
 
+/// 当前正文字体名。
+pub fn ui_family(cx: &App) -> SharedString {
+    cx.try_global::<KpTheme>()
+        .map_or_else(|| fonts::UI_FAMILY.into(), |theme| theme.ui_family.clone())
+}
+
+/// 设置正文字体（偏好设置里选的系统字体）并刷新所有窗口；空串或本机没装时用默认字体。
+pub fn set_ui_family(family: &str, cx: &mut App) {
+    let mut family = SharedString::from(family.to_owned());
+    if family.is_empty() || !is_installed(&family, cx) {
+        family = fonts::UI_FAMILY.into();
+    }
+    let Some(theme) = cx.try_global::<KpTheme>() else {
+        return;
+    };
+    if theme.ui_family == family {
+        return;
+    }
+
+    cx.global_mut::<KpTheme>().ui_family = family;
+    apply(cx);
+}
+
+/// GPUI 找不到字体时会悄悄换成它自己的回退字体，反查实际用上的是不是这一款。
+fn is_installed(family: &SharedString, cx: &App) -> bool {
+    let text_system = cx.text_system();
+    let id = text_system.resolve_font(&fonts::ui_font_of(family.clone()));
+    text_system
+        .get_font_for_id(id)
+        .is_some_and(|font| font.family == *family)
+}
+
 /// 系统明暗变化时由窗口观察者调用；设置为跟随系统时立即切换。
 pub(crate) fn sync_system_appearance(window: &Window, cx: &mut App) {
     gpui_base::apply_system_reduce_motion(cx);
@@ -264,12 +299,13 @@ pub(crate) fn sync_system_appearance(window: &Window, cx: &mut App) {
     }
 }
 
-/// 把当前明暗与文本缩放写进 gpui-component 的全局主题，并刷新所有窗口。
+/// 把当前明暗、正文字体与文本缩放写进 gpui-component 的全局主题，并刷新所有窗口。
 fn apply(cx: &mut App) {
     let Some(theme) = cx.try_global::<KpTheme>() else {
         return;
     };
     let scale = theme.text_scale;
+    let ui_family = theme.ui_family.clone();
     let set = theme.set;
     let mode = match theme.appearance() {
         Appearance::Light => ThemeMode::Light,
@@ -280,7 +316,7 @@ fn apply(cx: &mut App) {
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
         theme.colors = kit::theme_color(set.palette, &set.semantic);
-        theme.font_family = fonts::UI_FAMILY.into();
+        theme.font_family = ui_family;
         theme.mono_font_family = fonts::MONO_FAMILY.into();
         theme.font_size = px(REM_BASE * scale);
         theme.mono_font_size = px(MONO_BASE * scale);

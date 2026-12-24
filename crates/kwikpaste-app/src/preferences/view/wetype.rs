@@ -89,7 +89,7 @@ impl Preferences {
             ));
         }
         if state.paired
-            && core_host::core(cx).is_some_and(|core| core.wetype_official_client_running())
+            && core_host::core(cx).is_some_and(|core| core.wetype_official_client_active())
         {
             rows.push(note_row(
                 false,
@@ -128,6 +128,11 @@ impl Preferences {
                 options.send_image,
             ),
             (
+                "extensions.wetype.sendSensitive",
+                "sendSensitive",
+                options.send_sensitive,
+            ),
+            (
                 "extensions.wetype.writeClipboard",
                 "writeClipboard",
                 options.write_clipboard,
@@ -137,7 +142,12 @@ impl Preferences {
             let row = setting_row(
                 transfers.is_empty(),
                 title.clone(),
-                SharedString::default(),
+                match key {
+                    "sendSensitive" => {
+                        i18n::t("preferences:extensions.wetype.sendSensitiveDescription")
+                    }
+                    _ => SharedString::default(),
+                },
                 Some(self.render_lan_switch(path, checked, title, cx)),
                 tokens,
             );
@@ -259,6 +269,12 @@ fn error_text(raw: &str) -> (SharedString, bool) {
 fn error_kind(raw: &str) -> Option<(&'static str, bool)> {
     let has = |parts: &[&str]| parts.iter().any(|part| raw.contains(part));
     if has(&[
+        "COS download exceeds limit",
+        "unsupported clipboard message type",
+        "clipboard source is not a group member",
+    ]) {
+        Some(("rejected", true))
+    } else if has(&[
         "transport failed",
         "HTTP status",
         "timed out waiting",
@@ -310,6 +326,10 @@ mod tests {
         assert_eq!(
             error_kind("WeType pairing timed out"),
             Some(("timeout", false))
+        );
+        assert_eq!(
+            error_kind("invalid argument: COS download exceeds limit"),
+            Some(("rejected", true))
         );
         assert_eq!(error_kind("identity state format invalid"), None);
     }

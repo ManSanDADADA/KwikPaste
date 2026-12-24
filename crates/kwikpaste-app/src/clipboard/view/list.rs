@@ -35,8 +35,8 @@ use gpui::{
     Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     KeyUpEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role, ScrollDelta, ScrollWheelEvent,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas, div, list,
-    point, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, canvas,
+    div, list, point, prelude::FluentBuilder as _, px,
 };
 use kwikpaste_core::{
     CoreEvent,
@@ -267,6 +267,8 @@ pub struct ClipboardList {
     pub(super) bench: Option<Rc<RefCell<Bench>>>,
     timing: Option<Rc<RefCell<FrameTiming>>>,
     rem: Pixels,
+    /// 正文字体名：换了要重量行高。
+    font: SharedString,
     /// 本帧的本地时间。
     now: DateTime<Local>,
     /// 自测时忽略系统的“减少动画”（`KP_FORCE_MOTION=1`）。
@@ -285,7 +287,7 @@ pub struct ClipboardList {
     /// 按住修饰键：显示数字角标。
     pub(super) key_hints: bool,
     /// 页脚上一次显示的状态文案：重新加载首页期间沿用，不闪「共 0 项」。
-    footer_status: RefCell<gpui::SharedString>,
+    footer_status: RefCell<SharedString>,
     /// 刚复制成功的快捷动作按钮，1 秒后复原。
     copied: Option<(Arc<str>, QuickAction)>,
     copied_reset: Option<Task<()>>,
@@ -372,6 +374,7 @@ impl ClipboardList {
             bench: None,
             timing: None,
             rem: window.rem_size(),
+            font: theme::ui_family(cx),
             now: Local::now(),
             force_motion: crate::selftest::active()
                 && std::env::var_os("KP_FORCE_MOTION").is_some_and(|value| value == "1"),
@@ -1881,9 +1884,11 @@ impl ClipboardList {
 impl Render for ClipboardList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_start = Instant::now();
-        if self.rem != window.rem_size() {
-            // 文字大小（含系统文本缩放）变了：缓存的行高与均值全部作废。
+        let font = theme::ui_family(cx);
+        if self.rem != window.rem_size() || self.font != font {
+            // 文字大小（含系统文本缩放）或字体变了：缓存的行高与均值全部作废。
             self.rem = window.rem_size();
+            self.font = font;
             self.state.remeasure();
             self.heights = HeightSamples::default();
             self.hints.dirty = true;

@@ -138,6 +138,8 @@ pub enum Control {
     AppExclusion,
     /// 打开时选中的分组。
     GroupSelect,
+    /// 界面字体：默认、推荐和本机装的字体，可搜索的下拉。
+    FontSelect,
     /// 按钮。
     Action {
         danger: bool,
@@ -792,6 +794,11 @@ fn appearance_sections() -> Vec<Section> {
                     "字体",
                     "文字大小",
                 ]),
+                Setting::new("appearance.fontFamily", Control::FontSelect)
+                    .path("appearance.fontFamily")
+                    .keywords(&[
+                        "font", "typeface", "family", "misans", "字型", "小米", "黑体", "楷体",
+                    ]),
             ],
         },
         Section {

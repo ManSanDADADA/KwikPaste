@@ -26,6 +26,7 @@ features = [
     "Foundation",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
@@ -113,6 +114,10 @@ features = [
 [target.'cfg(target_os = "macos")'.dependencies.objc2-core-foundation]
 workspace = true
 features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"]
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-text]
+workspace = true
+features = ["std", "CTFont"]
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 workspace = true

@@ -259,6 +259,7 @@
         "busy": "The previous operation hasn't finished yet. Try again in a moment.",
         "code": "The pairing code is wrong or has expired. Get a new one on your phone.",
         "network": "Can't reach the WeType server. Retrying automatically.",
+        "rejected": "The latest item copied in the group can't be received (the image is over 16 MB, or its type isn't supported). Copying something else fixes this.",
         "restarting": "The sync process is restarting. Try again in a moment.",
         "service": "The WeType server rejected the request; WeType may have changed its protocol ({{detail}}).",
         "timeout": "Pairing timed out. Get a new pairing code on your phone and try again."
@@ -276,8 +277,10 @@
       "pairedToast": "Paired. Copied items now sync automatically.",
       "pairingGroup": "Device Pairing",
       "pairTitle": "Pair with WeType",
-      "privacy": "Synced content passes through Tencent's servers, just like WeType's own cross-device paste. Items marked sensitive and files are never sent.",
+      "privacy": "Synced content passes through Tencent's servers, just like WeType's own cross-device paste. Sensitive content such as keys and tokens is also sent by default; you can turn that off in the settings. Files are never sent.",
       "sendImage": "Send images copied here",
+      "sendSensitive": "Send sensitive content such as keys",
+      "sendSensitiveDescription": "When off, content recognized as a key or token, or marked sensitive by a rule, isn't sent to your phone.",
       "sendText": "Send text copied here",
       "starting": "Starting…",
       "uninstallContent": "Uninstalling removes this computer's pairing identity. Remove this computer from the device list in WeType on your phone.",
@@ -1094,6 +1097,11 @@
             "5": "5"
           },
           "title": "Maximum Files Shown"
+        },
+        "fontFamily": {
+          "default": "Default",
+          "getMiSans": "Get MiSans…",
+          "title": "Font"
         },
         "groupBar": {
           "controlLabel": "Manage",

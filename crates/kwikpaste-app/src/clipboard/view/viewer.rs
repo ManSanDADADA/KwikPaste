@@ -15,7 +15,7 @@ use gpui::{
     Global, Hsla, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, Pixels, Render, RenderImage,
     ScrollDelta, ScrollWheelEvent, Styled as _, Subscription, Task, TextRun, Window, WindowOptions,
-    canvas, div, fill, font, img, point, prelude::FluentBuilder as _, px, size,
+    canvas, div, fill, img, point, prelude::FluentBuilder as _, px, size,
 };
 use kwikpaste_core::{CoreEvent, clipboard::ClipboardFragment, ocr::ImageTextLine};
 use kwikpaste_ui::{
@@ -327,7 +327,7 @@ impl ImageViewer {
                         return;
                     }
                     let (text, pending) = match result {
-                        Ok(Some(lines)) => (Some(text_layer(lines, window)), false),
+                        Ok(Some(lines)) => (Some(text_layer(lines, window, cx)), false),
                         Ok(None) => (None, true),
                         Err(err) => {
                             log::warn!("image viewer could not read the recognized text: {err:#}");
@@ -1281,9 +1281,8 @@ impl Render for ImageViewer {
 }
 
 /// 按界面字体量出每行字符的位置，排成文字层。
-fn text_layer(lines: Vec<ImageTextLine>, window: &Window) -> TextLayer {
-    let mut ui_font = font(fonts::UI_FAMILY);
-    ui_font.fallbacks = Some(fonts::ui_fallbacks());
+fn text_layer(lines: Vec<ImageTextLine>, window: &Window, cx: &App) -> TextLayer {
+    let ui_font = fonts::ui_font(cx);
     TextLayer::new(
         lines
             .into_iter()

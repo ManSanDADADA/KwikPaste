@@ -6,6 +6,7 @@ pub mod args;
 pub mod autostart;
 pub mod crash;
 pub mod drag_out;
+pub mod fonts;
 pub mod foreground;
 pub mod imaging;
 pub mod ime;

@@ -883,6 +883,7 @@ impl ClipboardList {
                 &payload.words,
                 text_scale,
                 window,
+                cx,
             )
         });
         let snippet_colors = self.settings.clipboard.display.quick_snippet_colors;
@@ -947,6 +948,7 @@ impl ClipboardList {
                 &zone.words,
                 text_scale,
                 window,
+                cx,
             ) {
                 preview::translation_words_height(
                     &chips,

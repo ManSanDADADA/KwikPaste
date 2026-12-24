@@ -132,6 +132,9 @@ pub fn follow(cx: &mut App) {
         if delta.touches("appearance.theme") {
             apply_appearance_value(settings.appearance.theme, cx);
         }
+        if delta.touches("appearance.fontFamily") {
+            kwikpaste_ui::theme::set_ui_family(&settings.appearance.font_family, cx);
+        }
         if delta.touches("appearance.textSize") {
             let scale = super::system::apply_text_size(settings.appearance.text_size, cx);
             if let Some(panel) = cx.try_global::<Panel>() {
@@ -169,7 +172,9 @@ fn apply_appearance(cx: &mut App) {
     let Some(core) = core_host::core(cx) else {
         return;
     };
-    apply_appearance_value(core.settings().appearance.theme, cx);
+    let appearance = core.settings().appearance;
+    apply_appearance_value(appearance.theme, cx);
+    kwikpaste_ui::theme::set_ui_family(&appearance.font_family, cx);
 }
 
 fn apply_appearance_value(theme: Theme, cx: &mut App) {

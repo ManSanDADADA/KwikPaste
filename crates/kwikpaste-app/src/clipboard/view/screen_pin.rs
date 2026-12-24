@@ -17,11 +17,11 @@ use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, FontWeight, ImageSource,
+    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, Font, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Render,
     RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, TextRun, Window, WindowBounds, WindowKind, WindowOptions, div, font, img,
-    point, prelude::FluentBuilder as _, px, size,
+    Styled as _, Task, TextRun, Window, WindowBounds, WindowKind, WindowOptions, div, img, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use kwikpaste_os::geometry::{Point, Rect, Size, follow_cursor};
 use kwikpaste_ui::{
@@ -241,7 +241,7 @@ fn open_window(
                         )
                     }
                     Pending::Text(text) => {
-                        let layout = text_layout(&text, &spot, window);
+                        let layout = text_layout(&text, &spot, window, cx);
                         let device =
                             |side: f32| ((f64::from(side) * spot.device).round() as u32).max(1);
                         let pixels = (device(layout.size.0), device(layout.size.1));
@@ -304,8 +304,10 @@ impl Pic {
 }
 
 /// 打开时按 1 倍排好的文字（逻辑像素）；缩放时各项一起乘倍数。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct TextLayout {
+    /// 打开时的正文字体：之后改设置不影响已经按它定好尺寸的窗口。
+    font: Font,
     /// 整个窗口的宽高。
     size: (f32, f32),
     font_size: f32,
@@ -723,15 +725,16 @@ fn pin_text(text: &str) -> SharedString {
 }
 
 /// 按正文字体排出 1 倍时的文字窗口：最宽 [`TEXT_MAX_WIDTH`] rem，最高工作区的 [`TEXT_MAX_HEIGHT`]。
-fn text_layout(text: &SharedString, spot: &Spot, window: &mut Window) -> TextLayout {
+fn text_layout(text: &SharedString, spot: &Spot, window: &mut Window, cx: &App) -> TextLayout {
     let rem = window.rem_size();
     let font_size = TextSize::Sm.font_size().to_pixels(rem);
     let line_height = TextSize::Sm.line_height().to_pixels(rem).as_f32();
     let padding = rem.as_f32() * 0.75;
     let max_width = rem * TEXT_MAX_WIDTH;
+    let font = fonts::ui_font(cx);
     let run = TextRun {
         len: text.len(),
-        font: body_font(),
+        font: font.clone(),
         ..TextRun::default()
     };
     let (width, height) = match window.text_system().shape_text(
@@ -758,6 +761,7 @@ fn text_layout(text: &SharedString, spot: &Spot, window: &mut Window) -> TextLay
     let fit = ((room / line_height).floor() as usize).max(1);
     let shown = lines.min(fit);
     TextLayout {
+        font,
         size: (
             width + padding * 2. + TEXT_SLACK,
             shown as f32 * line_height + padding * 2.,
@@ -769,17 +773,8 @@ fn text_layout(text: &SharedString, spot: &Spot, window: &mut Window) -> TextLay
     }
 }
 
-/// 正文字体（与 [`text_layout`] 量尺寸用的一致）。
-fn body_font() -> gpui::Font {
-    let mut body = font(fonts::UI_FAMILY);
-    body.fallbacks = Some(fonts::ui_fallbacks());
-    body.weight = FontWeight::NORMAL;
-    body
-}
-
 /// `zoom` 倍时的文字内容。
 fn text_body(text: SharedString, layout: &TextLayout, zoom: f32) -> AnyElement {
-    let body_font = body_font();
     let mut body = div()
         .size_full()
         .overflow_hidden()
@@ -787,9 +782,9 @@ fn text_body(text: SharedString, layout: &TextLayout, zoom: f32) -> AnyElement {
         .line_height(px(layout.line_height * zoom))
         .child(text);
     let style = body.text_style();
-    style.font_family = Some(body_font.family);
-    style.font_fallbacks = body_font.fallbacks;
-    style.font_weight = Some(body_font.weight);
+    style.font_family = Some(layout.font.family.clone());
+    style.font_fallbacks = layout.font.fallbacks.clone();
+    style.font_weight = Some(layout.font.weight);
     let body = match layout.max_lines {
         Some(lines) => body.line_clamp(lines).text_ellipsis(),
         None => body,

@@ -19,7 +19,8 @@ pub(super) const KIND: &str = "settings";
 const SCOPE_ALL: &str = "all";
 
 /// 只属于本机、不同步的设置（含子项）。规格列出的之外：偏好窗口侧栏的展开状态、分组栏的迁移标记，
-/// 引用本机自定义分组 id 的自动归组规则和「打开时选中的分组」（分组不同步），以及引用本机导入图片的托盘样式。
+/// 引用本机自定义分组 id 的自动归组规则和「打开时选中的分组」（分组不同步），引用本机导入图片的托盘样式，
+/// 以及另一台设备未必装了的字体。
 const EXCLUDED: &[&str] = &[
     "/general/autoStart",
     "/general/runAsAdmin",
@@ -30,6 +31,7 @@ const EXCLUDED: &[&str] = &[
     "/sync",
     "/extensions/wetype",
     "/appearance/preferencesSidebarCollapsed",
+    "/appearance/fontFamily",
     "/clipboard/window/groupBarKnowsLink",
     "/clipboard/autoGroupRules",
     "/clipboard/window/selectGroupOnOpen",

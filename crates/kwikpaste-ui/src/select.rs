@@ -7,7 +7,7 @@ use gpui::{
 use gpui_component::{
     IndexPath, Sizable as _,
     searchable_list::SearchableListItem,
-    select::{Select as KitSelect, SelectEvent, SelectState as KitSelectState},
+    select::{SearchableVec, Select as KitSelect, SelectEvent, SelectState as KitSelectState},
 };
 
 use crate::strings::ui_strings;
@@ -38,9 +38,16 @@ impl SearchableListItem for SelectOption {
     fn value(&self) -> &Self::Value {
         &self.value
     }
+
+    /// 存储值也能搜到：中文系统上搜 `kaiti` 找得到“楷体”。
+    fn matches(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        self.label.to_lowercase().contains(&query) || self.value.to_lowercase().contains(&query)
+    }
 }
 
-type KitState = KitSelectState<Vec<SelectOption>>;
+type Options = SearchableVec<SelectOption>;
+type KitState = KitSelectState<Options>;
 
 /// 选择器状态，在视图里长期持有，渲染时交给 [`Select`]。
 #[derive(Clone)]
@@ -55,8 +62,29 @@ impl SelectState {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
+        Self::build(options, selected, false, window, cx)
+    }
+
+    /// 弹层顶部带搜索框，选项多的时候用。
+    pub fn searchable(
+        options: Vec<SelectOption>,
+        selected: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        Self::build(options, selected, true, window, cx)
+    }
+
+    fn build(
+        options: Vec<SelectOption>,
+        selected: Option<&str>,
+        searchable: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         let selected = position(&options, selected);
-        let state = cx.new(|cx| KitState::new(options, selected, window, cx));
+        let state =
+            cx.new(|cx| KitState::new(options.into(), selected, window, cx).searchable(searchable));
 
         Self { state }
     }
@@ -77,7 +105,7 @@ impl SelectState {
         let selected = self.selected_value(cx);
         let index = position(&options, selected.as_deref());
         self.state.update(cx, |state, cx| {
-            state.set_items(options, window, cx);
+            state.set_items(options.into(), window, cx);
             state.set_selected_index(index, window, cx);
         });
     }
@@ -92,7 +120,7 @@ impl SelectState {
         cx.subscribe_in(
             &self.state,
             window,
-            move |view, _, event: &SelectEvent<Vec<SelectOption>>, window, cx| {
+            move |view, _, event: &SelectEvent<Options>, window, cx| {
                 let SelectEvent::Confirm(value) = event;
                 handler(view, value.clone(), window, cx);
             },
@@ -107,7 +135,7 @@ impl SelectState {
     ) -> Subscription {
         cx.subscribe(
             &self.state,
-            move |view, _, event: &SelectEvent<Vec<SelectOption>>, cx| {
+            move |view, _, event: &SelectEvent<Options>, cx| {
                 let SelectEvent::Confirm(value) = event;
                 handler(view, value.clone(), cx);
             },

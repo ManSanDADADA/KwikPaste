@@ -112,6 +112,8 @@ socket2 = "0.6"
 objc2-core-graphics = { version = "0.3", default-features = false }
 # macOS NSVisualEffectView 的内容层圆角。
 objc2-quartz-core = { version = "0.3", default-features = false }
+# macOS 上查字体带不带中文，与 objc2-app-kit 依赖的是同一个 crate。
+objc2-core-text = { version = "0.3", default-features = false }
 # 截图扩展在 macOS 上用 ScreenCaptureKit 截屏（每块屏一个 SCStream 取一帧），与 GPUI 用的是同一系 crate。
 objc2-core-foundation = { version = "0.3", default-features = false }
 objc2-core-media = { version = "0.3", default-features = false }

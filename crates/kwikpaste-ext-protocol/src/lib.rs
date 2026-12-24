@@ -31,6 +31,9 @@ pub const WETYPE_MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub struct WeTypeDevice {
     pub uin: u64,
     pub name: String,
+    /// 官方协议的平台值：1 Android、2 iOS、5 macOS、6 Windows；1.1.0 及更早的扩展不上报，为 0。
+    #[serde(default)]
+    pub platform: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -502,6 +505,7 @@ mod tests {
                 devices: vec![WeTypeDevice {
                     uin: u64::MAX,
                     name: "Phone".into(),
+                    platform: 1,
                 }],
                 error: None,
             },

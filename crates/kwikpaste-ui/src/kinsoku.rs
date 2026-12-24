@@ -85,10 +85,7 @@ fn wrap_with(text: &str, mut first_break: impl FnMut(&str) -> Option<usize>) -> 
 
 /// 正文字体（`font_size`、常规字重）的折行器。
 fn body_wrapper(font_size: Pixels, cx: &App) -> LineWrapperHandle {
-    let mut ui_font = font(fonts::UI_FAMILY);
-    ui_font.fallbacks = Some(fonts::ui_fallbacks());
-    ui_font.weight = FontWeight::NORMAL;
-    cx.text_system().line_wrapper(ui_font, font_size)
+    cx.text_system().line_wrapper(fonts::ui_font(cx), font_size)
 }
 
 /// 等宽字体（`font_size`、常规字重）的折行器。

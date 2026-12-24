@@ -240,6 +240,7 @@ fn customized_settings_round_trip_exactly() {
     expected["clipboard"]["window"]["smoothScroll"] = Value::from("standard");
     expected["appearance"]["preferencesSidebarCollapsed"] = Value::from(false);
     expected["appearance"]["textSize"] = Value::from("standard");
+    expected["appearance"]["fontFamily"] = Value::from("");
     expected["general"]["offlineMode"] = Value::from(false);
     expected["general"]["trayIconStyle"] = Value::from("default");
     expected["sync"]["lan"]["onlyFavoritesOrGrouped"] = Value::Bool(false);
@@ -248,7 +249,7 @@ fn customized_settings_round_trip_exactly() {
         "imageQuality": "high", "maxImageMb": 20, "fullHistory": false, "onlyFavoritesOrGrouped": false
     });
     expected["extensions"] = serde_json::json!({
-        "wetype":{"sendText":true,"sendImage":true,"writeClipboard":true},
+        "wetype":{"sendText":true,"sendImage":true,"sendSensitive":true,"writeClipboard":true},
         "translate":{"engine":"free","firstLanguage":"","secondLanguage":"","showOnCards":true,"auto":false},
         "screenshot":{"storeHistory":false,"toolbarLayout":"capsule"}
     });

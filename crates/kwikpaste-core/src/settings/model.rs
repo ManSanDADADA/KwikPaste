@@ -104,6 +104,8 @@ pub struct Appearance {
     /// 偏好设置窗口的侧栏收起成只有图标；旧配置没有这个字段，按展开读取。
     pub preferences_sidebar_collapsed: bool,
     pub text_size: TextSizeLevel,
+    /// 界面正文用的系统字体名；空串是默认字体。
+    pub font_family: String,
 }
 
 impl Default for Appearance {
@@ -114,6 +116,7 @@ impl Default for Appearance {
             language: Language::ZhCN,
             preferences_sidebar_collapsed: false,
             text_size: TextSizeLevel::Standard,
+            font_family: String::new(),
         }
     }
 }
@@ -1329,6 +1332,8 @@ pub enum TranslateEngineKind {
 pub struct WeTypeSettings {
     pub send_text: bool,
     pub send_image: bool,
+    /// 识别为密钥、Token 的内容也发送。旧配置没有这一项，升级后按默认开启。
+    pub send_sensitive: bool,
     pub write_clipboard: bool,
 }
 
@@ -1337,6 +1342,7 @@ impl Default for WeTypeSettings {
         Self {
             send_text: true,
             send_image: true,
+            send_sensitive: true,
             write_clipboard: true,
         }
     }

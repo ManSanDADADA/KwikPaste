@@ -62,6 +62,7 @@ mod cleanup;
 mod custom_rules;
 mod extensions;
 mod feedback;
+mod font_family;
 mod image_text;
 mod lan_sync;
 mod navigation;
@@ -367,6 +368,8 @@ struct Preferences {
     icons: gpui::Entity<KpImageCache>,
     /// 全部分组：启动分组下拉与自动归组规则共用，分组变化时刷新。
     groups: Vec<kwikpaste_core::db::models::ClipboardGroup>,
+    /// 本机的字体，（存进设置的名字，显示的名字）。
+    fonts: Vec<font_family::Family>,
     /// 自动归组规则行显示应用名用；有规则时打开窗口取一次，编辑规则时更新。
     auto_group_apps: Vec<kwikpaste_core::ops::ClipboardAppView>,
     /// 「检查更新」的结果，显示在当前版本那一行，窗口关掉就忘。
@@ -581,6 +584,12 @@ impl Preferences {
                                     this.update(path, json!(value.as_ref()), cx);
                                 }
                             });
+                            setting_subscriptions.push(subscription);
+                            selects.insert(setting.id, state);
+                        }
+                        Control::FontSelect => {
+                            let (state, subscription) =
+                                Self::font_select(&settings.appearance.font_family, window, cx);
                             setting_subscriptions.push(subscription);
                             selects.insert(setting.id, state);
                         }
@@ -826,7 +835,9 @@ impl Preferences {
         window.focus(&focus, cx);
         // 录制时按键只送到根节点：切到别的应用或焦点移到别的控件，就结束录制、恢复全局热键。
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                this.refresh_fonts(window, cx);
+            } else {
                 this.stop_recording(cx);
             }
         }));
@@ -903,11 +914,13 @@ impl Preferences {
             remote,
             icons,
             groups: Vec::new(),
+            fonts: Vec::new(),
             auto_group_apps: Vec::new(),
             update_check: None,
         };
         preferences.refresh_startup_groups(window, cx);
         preferences.refresh_auto_group_apps(window, cx);
+        preferences.refresh_fonts(window, cx);
         preferences
     }
 
@@ -978,6 +991,8 @@ impl Preferences {
             state.set_options(retention_unit_options(), window, cx);
         }
         self.sync_startup_group_options(window, cx);
+        self.sync_font_options(window, cx);
+        self.refresh_fonts(window, cx);
         self.search
             .set_placeholder(i18n::t("preferences:search.placeholder"), window, cx);
         if let Some(state) = self.number_inputs.get("history.maxCount") {
@@ -2958,11 +2973,14 @@ impl Preferences {
                 self.choice_handler(path, false, cx),
                 cx,
             ),
-            Control::Select(_) | Control::GroupSelect => {
+            Control::Select(_) | Control::GroupSelect | Control::FontSelect => {
                 if let Some(state) = self.selects.get(setting.id) {
                     Select::new(state)
                         .when(matches!(setting.control, Control::GroupSelect), |select| {
                             select.placeholder(startup_group_label("missingGroup"))
+                        })
+                        .when(matches!(setting.control, Control::FontSelect), |select| {
+                            select.placeholder(font_family::default_label())
                         })
                         .width(CONTROL_WIDTH)
                         .disabled(disabled)
@@ -3091,6 +3109,7 @@ impl Preferences {
                 Control::Number { .. }
                     | Control::Select(_)
                     | Control::GroupSelect
+                    | Control::FontSelect
                     | Control::ShortcutRecorder
             );
         let label = row_label(title, description, tokens)

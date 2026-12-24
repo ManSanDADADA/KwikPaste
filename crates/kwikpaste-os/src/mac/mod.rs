@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod double_tap;
 pub mod drag_out;
+pub mod fonts;
 pub mod keystroke;
 pub mod material;
 pub mod metal;

@@ -12,9 +12,36 @@ fn fake(core: &Core) -> mpsc::Receiver<Command> {
     *lock(&core.0.wetype.state) = WeTypeState {
         running: true,
         paired: true,
+        devices: vec![device(7, "Phone", 1)],
         ..WeTypeState::default()
     };
     receiver
+}
+
+fn device(uin: u64, name: &str, platform: u32) -> WeTypeDevice {
+    WeTypeDevice {
+        uin,
+        name: name.into(),
+        platform,
+    }
+}
+
+/// 官方 PC 客户端也在同一个设备组里；名字在官方客户端里可以改，不一定是电脑名。
+fn link_official_client(core: &Core) {
+    lock(&core.0.wetype.state)
+        .devices
+        .push(device(9, "renamed PC", 6));
+}
+
+fn phone_sends(core: &Core, value: &str) -> anyhow::Result<()> {
+    event(
+        core,
+        Event::Received {
+            from_uin: 7,
+            from_name: "Phone".into(),
+            content: Content::Text { text: value.into() },
+        },
+    )
 }
 
 fn text(core: &Core, value: &str) -> anyhow::Result<ClipboardItem> {
@@ -54,10 +81,6 @@ fn local_capture_gates_and_limits_are_independent_of_lan() -> anyhow::Result<()>
     );
     on_local_capture(&core.0, &item, None);
     assert!(receiver.try_recv().is_err());
-    item.is_sensitive = true;
-    on_local_capture(&core.0, &item, Some(2));
-    assert!(receiver.try_recv().is_err());
-    item.is_sensitive = false;
     item.kind = ClipboardKind::Files;
     on_local_capture(&core.0, &item, Some(3));
     assert!(receiver.try_recv().is_err());
@@ -134,10 +157,7 @@ fn received_text_and_jpeg_use_shared_storage_and_retained_origin_names() -> anyh
         Event::State {
             paired: true,
             self_name: "KwikPaste".into(),
-            devices: vec![WeTypeDevice {
-                uin: 42,
-                name: "Phone".into(),
-            }],
+            devices: vec![device(42, "Phone", 1)],
             error: None,
         },
     )?;
@@ -234,9 +254,6 @@ fn delayed_official_pc_write_is_not_sent_back_even_without_writeback() -> anyhow
     assert_eq!(receiver.try_recv()?, Command::Acknowledge);
     let item = text(&core, "echo")?;
     lock(&core.0.wetype.echo).remember_elapsed_for_test(&item.content_hash, Duration::from_secs(8));
-    let other = text(&core, "other local content")?;
-    on_local_capture(&core.0, &other, Some(1));
-    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
     on_local_capture(&core.0, &item, Some(2));
     assert!(receiver.try_recv().is_err());
     lock(&core.0.wetype.echo)
@@ -474,6 +491,7 @@ fn while_the_official_client_runs_the_bridge_only_records() -> anyhow::Result<()
         .push(OFFICIAL_CLIENT_PROCESS.into());
     let core = fixture.start();
     let receiver = fake(&core);
+    link_official_client(&core);
     let item = text(&core, "copied here")?;
     on_local_capture(&core.0, &item, Some(1));
     assert!(receiver.try_recv().is_err());
@@ -576,6 +594,9 @@ fn official_clipboard_is_suppressed_only_while_the_bridge_can_receive() -> anyho
     fixture.runtime.handle().block_on(core.0.wetype.stop());
     let receiver = fake(&core);
     let owner = Path::new(r"C:\Program Files\Tencent\WeType\wetype_server.exe");
+    // 没关联设备的官方客户端写的不是同步内容，照常记录。
+    assert!(!written_by_official_client(&core.0, Some(owner)));
+    link_official_client(&core);
     assert!(written_by_official_client(&core.0, Some(owner)));
     assert!(!written_by_official_client(&core.0, None));
     lock(&core.0.wetype.state).paired = false;
@@ -587,6 +608,106 @@ fn official_clipboard_is_suppressed_only_while_the_bridge_can_receive() -> anyho
     lock(&core.0.wetype.state).running = false;
     assert!(!written_by_official_client(&core.0, Some(owner)));
     drop(receiver);
+    block_on(core.shutdown())?;
+    Ok(())
+}
+
+#[test]
+fn recopying_after_the_other_side_changed_the_content_syncs_again() -> anyhow::Result<()> {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let receiver = fake(&core);
+    let a = text(&core, "A")?;
+    on_local_capture(&core.0, &a, Some(1));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
+    phone_sends(&core, "B")?;
+    assert_eq!(receiver.try_recv()?, Command::Acknowledge);
+    on_local_capture(&core.0, &a, Some(2));
+    assert_eq!(receiver.try_recv()?, Command::SendText { text: "A".into() });
+
+    // 反过来：手机再次发来 B，本机剪贴板要跟着变回 B。
+    crate::clipboard::ClipboardBackend::set_text(&fixture.clipboard, "A".into())?;
+    phone_sends(&core, "B")?;
+    assert_eq!(fixture.clipboard.snapshot().text.as_deref(), Some("B"));
+    block_on(core.shutdown())?;
+    Ok(())
+}
+
+#[test]
+fn recopying_after_a_failed_send_tries_again() -> anyhow::Result<()> {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let receiver = fake(&core);
+    let item = text(&core, "A")?;
+    on_local_capture(&core.0, &item, Some(1));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
+    event(
+        &core,
+        Event::SendResult {
+            ok: false,
+            error: Some("control transport failed".into()),
+        },
+    )?;
+    on_local_capture(&core.0, &item, Some(2));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
+
+    // 扩展没就绪、命令根本没发出去时也一样。
+    core.0.wetype.ready.store(false, Ordering::Release);
+    let other = text(&core, "B")?;
+    on_local_capture(&core.0, &other, Some(3));
+    assert!(receiver.try_recv().is_err());
+    core.0.wetype.ready.store(true, Ordering::Release);
+    on_local_capture(&core.0, &other, Some(4));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
+    block_on(core.shutdown())?;
+    Ok(())
+}
+
+#[test]
+fn official_ime_outside_the_device_group_does_not_stop_the_bridge() -> anyhow::Result<()> {
+    let fixture = Fixture::new();
+    fixture
+        .platform
+        .processes
+        .lock()
+        .unwrap()
+        .push(OFFICIAL_CLIENT_PROCESS.into());
+    let core = fixture.start();
+    let receiver = fake(&core);
+    assert!(!core.wetype_official_client_active());
+    on_local_capture(&core.0, &text(&core, "copied here")?, Some(1));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
+    phone_sends(&core, "from the phone")?;
+    assert_eq!(
+        fixture.clipboard.snapshot().text.as_deref(),
+        Some("from the phone")
+    );
+
+    // 旧扩展不上报平台：分不清就按官方客户端在组里处理。
+    lock(&core.0.wetype.state).devices = vec![device(7, "Phone", 0)];
+    assert!(core.wetype_official_client_active());
+    block_on(core.shutdown())?;
+    Ok(())
+}
+
+#[test]
+fn sensitive_items_follow_their_own_switch() -> anyhow::Result<()> {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let receiver = fake(&core);
+    let mut item = text(&core, "secret")?;
+    item.is_sensitive = true;
+    on_local_capture(&core.0, &item, Some(1));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
+
+    block_on(core.update_settings(json!({"extensions":{"wetype":{"sendSensitive":false}}})))?;
+    let mut other = text(&core, "another secret")?;
+    other.is_sensitive = true;
+    on_local_capture(&core.0, &other, Some(2));
+    assert!(receiver.try_recv().is_err());
+    other.is_sensitive = false;
+    on_local_capture(&core.0, &other, Some(3));
+    assert!(matches!(receiver.try_recv()?, Command::SendText { .. }));
     block_on(core.shutdown())?;
     Ok(())
 }

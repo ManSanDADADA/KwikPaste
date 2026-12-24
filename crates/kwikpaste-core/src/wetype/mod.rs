@@ -44,9 +44,8 @@ pub(crate) struct WeTypeService {
     state: Mutex<WeTypeState>,
     sender: Mutex<Option<mpsc::SyncSender<Command>>>,
     pub names: DeviceNames,
+    /// 最近同步过的内容，收发共用：期间同步过别的内容，再复制回来的照常同步。
     echo: Mutex<EchoFilter>,
-    /// 最近发出的内容；和收到的分开记，交错的复制不会互相冲掉。
-    sent: Mutex<EchoFilter>,
     pair: Pending,
     unpair: Pending,
     pair_lock: tokio::sync::Mutex<()>,
@@ -63,7 +62,6 @@ impl WeTypeService {
             sender: Default::default(),
             names: DeviceNames::load(dir.join("devices.json")),
             echo: Default::default(),
-            sent: Default::default(),
             pair: Default::default(),
             unpair: Default::default(),
             pair_lock: Default::default(),
@@ -140,7 +138,6 @@ impl WeTypeService {
         self.names.clear();
         *lock(&self.state) = WeTypeState::default();
         *lock(&self.echo) = EchoFilter::default();
-        *lock(&self.sent) = EchoFilter::default();
     }
 
     /// State 和配对结果走同一分发入口，假的扩展端也能直接验证它。
@@ -192,6 +189,7 @@ impl WeTypeService {
                 if self.names.update(&[WeTypeDevice {
                     uin: from_uin,
                     name: from_name,
+                    platform: 0,
                 }])? {
                     core.events.emit(CoreEvent::WeTypeChanged);
                 }
@@ -203,6 +201,8 @@ impl WeTypeService {
                 if !ok {
                     let error = error.unwrap_or_else(|| "WeType send failed".into());
                     log::warn!("WeType send failed: {error}");
+                    // 没发出去的不算同步过，用户再复制一次要能重发。
+                    *lock(&self.echo) = EchoFilter::default();
                     lock(&self.state).error = Some(error);
                     core.events.emit(CoreEvent::WeTypeChanged);
                 }
@@ -260,8 +260,8 @@ impl WeTypeService {
                 remote_key: None,
                 text: true,
                 image: true,
-                // 官方客户端在运行时它会自己写剪贴板，再写一次会被它当成本机复制传回去。
-                write_clipboard: options.write_clipboard && !official_client_running(core),
+                // 官方客户端会自己写剪贴板，再写一次会被它当成本机复制传回去。
+                write_clipboard: options.write_clipboard && !official_client_active(core),
                 max_image_bytes: WETYPE_MAX_IMAGE_BYTES,
                 allow_jpeg: true,
                 allow_webp: false,
@@ -448,9 +448,9 @@ impl Core {
         self.0.wetype.snapshot()
     }
 
-    /// 同一台电脑上的官方微信输入法是否在运行；运行时本扩展只记录，不写剪贴板也不发送。
-    pub fn wetype_official_client_running(&self) -> bool {
-        official_client_running(&self.0)
+    /// 同一台电脑上的官方微信输入法是否在负责互传；这时本扩展只记录，不写剪贴板也不发送。
+    pub fn wetype_official_client_active(&self) -> bool {
+        official_client_active(&self.0)
     }
 
     /// 等待 PairResult，最多 90 秒；UI 可在任何执行器调用，不需要 tokio 上下文。
@@ -550,14 +550,25 @@ pub(crate) fn written_by_official_client(core: &CoreInner, owner: Option<&Path>)
         return false;
     }
     let state = lock(&core.wetype.state);
-    state.running && state.paired
+    state.running && state.paired && official_client_linked(&state.devices)
 }
 
 const OFFICIAL_CLIENT_PROCESS: &str = "wetype_server.exe";
 
-/// 同一台电脑上的官方微信输入法在运行：剪贴板互传交给它，本扩展只把手机发来的内容记进历史。
-pub(crate) fn official_client_running(core: &CoreInner) -> bool {
-    core.platform().process_running(OFFICIAL_CLIENT_PROCESS)
+/// 设备组里有没有可能是本机官方客户端的设备。只装了输入法、没关联设备时组里只有手机。
+/// 官方设备名可以改，所以按平台判断；分不清是本机还是另一台 Windows 电脑时当作有，
+/// 误判成没有会让两边互相转发，顶掉手机发来的内容。
+fn official_client_linked(devices: &[WeTypeDevice]) -> bool {
+    devices
+        .iter()
+        .any(|device| !matches!(device.platform, 1 | 2 | 5))
+}
+
+/// 同一台电脑上的官方微信输入法在运行，而且在设备组里：剪贴板互传交给它，
+/// 本扩展只把手机发来的内容记进历史。
+fn official_client_active(core: &CoreInner) -> bool {
+    official_client_linked(&lock(&core.wetype.state).devices)
+        && core.platform().process_running(OFFICIAL_CLIENT_PROCESS)
 }
 
 /// 本机官方客户端在设备组里的名字。Windows 版取的是 DNS 主机名（大小写和长度原样），
@@ -600,12 +611,8 @@ pub(crate) fn is_official_client_exe(path: &Path) -> bool {
 pub(crate) fn on_local_capture(core: &CoreInner, item: &ClipboardItem, seq: Option<i64>) {
     let state = core.wetype.snapshot();
     let settings = core.settings.snapshot().extensions.wetype;
-    // 官方客户端在运行时本机复制由它发给手机，本扩展再发就是重复的一条。
-    if !sendable(item, seq, &state, &settings)
-        || official_client_running(core)
-        || lock(&core.wetype.echo).is_echo(&item.content_hash)
-        || !lock(&core.wetype.sent).should_send(&item.content_hash)
-    {
+    // 官方客户端在互传时本机复制由它发给手机，本扩展再发就是重复的一条。
+    if !sendable(item, seq, &state, &settings) || official_client_active(core) {
         return;
     }
     let command = match item.kind {
@@ -644,8 +651,13 @@ pub(crate) fn on_local_capture(core: &CoreInner, item: &ClipboardItem, seq: Opti
         }
         ClipboardKind::Files => return,
     };
-    if let Err(err) = core.wetype.send(command) {
-        log::warn!("WeType capture send failed: {err}");
+    let mut echo = lock(&core.wetype.echo);
+    if echo.is_echo(&item.content_hash) {
+        return;
+    }
+    match core.wetype.send(command) {
+        Ok(()) => echo.remember(&item.content_hash),
+        Err(err) => log::warn!("WeType capture send failed: {err}"),
     }
 }
 
@@ -655,8 +667,14 @@ fn sendable(
     state: &WeTypeState,
     settings: &WeTypeSettings,
 ) -> bool {
+    let enabled = match item.kind {
+        ClipboardKind::Text => settings.send_text,
+        ClipboardKind::Image => settings.send_image,
+        ClipboardKind::Files => false,
+    };
     state.running
         && state.paired
         && seq.is_some()
-        && crate::sync::engine::is_syncable_types(item, settings.send_text, settings.send_image)
+        && enabled
+        && (settings.send_sensitive || !item.is_sensitive)
 }
