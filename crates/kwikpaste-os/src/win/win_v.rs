@@ -9,17 +9,21 @@
 //! 调用时，只要有一颗慢钩子就会超时，系统当作没吞，剪贴板历史面板照样弹出。占位键送到之前松开 Win
 //! 会弹开始菜单，所以这期间扣下 Win 的松开，送到之后再补发。
 //!
+//! 后装的钩子先收到按键。别的程序后装的钩子若太慢或不理会我们的返回值，V 照样会到系统，两个面板一起
+//! 弹出；钩子超时还可能被系统静默摘掉。所以接管期间定时重装，保持排在最前（见 [`renew`]）。
+//!
 //! 别的程序注入的按键（`LLKHF_INJECTED`）原样放行（1.x 同样如此），自己注入的占位键也因此放行。
 //! 自测可以打开 [`accept_probe_input`]：带 [`PROBE_INPUT_MARKER`] 的注入按键按真实按键处理。
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Instant;
 
 use kwikpaste_core::settings::{DoubleTap, DoubleTapKey, KeySide};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -27,9 +31,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN,
-    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, MSG,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER,
 };
 
 use crate::double_tap::{Detector, PhysicalKey};
@@ -40,6 +45,8 @@ const VK_V: u32 = 0x56;
 const VK_DUMMY: u16 = 0xE8;
 /// 吞下 V 之后请钩子线程的消息循环注入占位键。
 const WM_SUPPRESS_START_MENU: u32 = WM_APP + 0x52;
+/// 接管期间重装钩子的间隔。
+const RENEW_MS: u32 = 2000;
 /// 自测探针注入按键时写进 `dwExtraInfo` 的标记（ASCII "KPPR"）。
 pub const PROBE_INPUT_MARKER: usize = 0x4B50_5052;
 
@@ -53,6 +60,10 @@ static V_CONSUMED: AtomicBool = AtomicBool::new(false);
 static MASK_PENDING: AtomicBool = AtomicBool::new(false);
 /// 等占位键期间扣下松开的 Win 键（VK），0 表示没有。
 static HELD_WIN_UP: AtomicU32 = AtomicU32::new(0);
+/// 最近一次接管、让给前台应用、因是注入按键而放行的时刻（`GetTickCount64`，0 表示没有过）。
+static LAST_TAKEN: AtomicU64 = AtomicU64::new(0);
+static LAST_PAUSED: AtomicU64 = AtomicU64::new(0);
+static LAST_INJECTED: AtomicU64 = AtomicU64::new(0);
 static THREAD: Mutex<Option<HookThread>> = Mutex::new(None);
 static DOUBLE_TAP_SINK: OnceLock<Sink> = OnceLock::new();
 static DOUBLE_TAP_SUSPENDED: AtomicBool = AtomicBool::new(false);
@@ -64,6 +75,30 @@ static DOUBLE_TAP: Mutex<Detector> = Mutex::new(Detector::new(DoubleTap {
 struct HookThread {
     id: u32,
     join: std::thread::JoinHandle<()>,
+}
+
+/// 本次运行中 Win+V 各种处理结果最近一次距今的秒数，供用户上报问题时附带；没发生过为 `None`。
+pub struct WinVActivity {
+    pub taken_seconds_ago: Option<u64>,
+    pub paused_seconds_ago: Option<u64>,
+    pub injected_seconds_ago: Option<u64>,
+}
+
+pub fn activity() -> WinVActivity {
+    let now = unsafe { GetTickCount64() };
+    let age = |last: &AtomicU64| {
+        let tick = last.load(Ordering::Relaxed);
+        (tick != 0).then(|| now.saturating_sub(tick) / 1000)
+    };
+    WinVActivity {
+        taken_seconds_ago: age(&LAST_TAKEN),
+        paused_seconds_ago: age(&LAST_PAUSED),
+        injected_seconds_ago: age(&LAST_INJECTED),
+    }
+}
+
+fn mark(last: &AtomicU64) {
+    last.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
 }
 
 /// 双击出口只通知宿主，不吞掉触发键；和 Win+V 共用一颗常驻钩子。
@@ -146,25 +181,41 @@ pub fn is_active() -> bool {
         .is_some_and(|thread| !thread.join.is_finished())
 }
 
+fn install() -> windows::core::Result<HHOOK> {
+    let module = unsafe { GetModuleHandleW(None) }.ok().map(Into::into);
+    unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0) }
+}
+
+/// 重装钩子，排回最前；装不上就留着原来的。换钩子的瞬间正在途中的按键会漏给系统，所以 Win 按着时不换。
+fn renew(hook: &mut HHOOK) {
+    if win_down() {
+        return;
+    }
+    if let Ok(fresh) = install() {
+        let _ = unsafe { UnhookWindowsHookEx(std::mem::replace(hook, fresh)) };
+    }
+}
+
 fn spawn_hook_thread() -> io::Result<HookThread> {
     let (ready, started) = mpsc::sync_channel(1);
     let join = std::thread::Builder::new()
         .name("keyboard-trigger-hook".to_owned())
         .spawn(move || {
-            let module = unsafe { GetModuleHandleW(None) }.ok().map(Into::into);
-            let hook =
-                match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), module, 0) } {
-                    Ok(hook) => hook,
-                    Err(err) => {
-                        let _ = ready.send(Err(io::Error::other(err)));
-                        return;
-                    }
-                };
+            let mut hook = match install() {
+                Ok(hook) => hook,
+                Err(err) => {
+                    let _ = ready.send(Err(io::Error::other(err)));
+                    return;
+                }
+            };
             let mut msg = MSG::default();
             let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
+            let timer = unsafe { SetTimer(None, 0, RENEW_MS, None) };
             let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-                if msg.message == WM_SUPPRESS_START_MENU {
+                if msg.message == WM_TIMER && ENABLED.load(Ordering::SeqCst) {
+                    renew(&mut hook);
+                } else if msg.message == WM_SUPPRESS_START_MENU {
                     suppress_start_menu();
                     MASK_PENDING.store(false, Ordering::SeqCst);
                     let win = HELD_WIN_UP.swap(0, Ordering::SeqCst);
@@ -173,6 +224,7 @@ fn spawn_hook_thread() -> io::Result<HookThread> {
                     }
                 }
             }
+            let _ = unsafe { KillTimer(None, timer) };
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         })?;
 
@@ -194,7 +246,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// 面板钩子已吞的事件也从这里观察；未吞的事件只在常驻钩子观察，避免重复送入。
+/// 面板钩子已吞的事件也从这里观察。常驻钩子重装后可能排在面板钩子前面，那时被吞的键会送入两次；
+/// 面板不吞修饰键，多送一次只是再复位一次手势。
 pub(super) fn observe_double_tap(message: u32, event: &KBDLLHOOKSTRUCT) {
     if !observed_input(event, ACCEPT_PROBE.load(Ordering::SeqCst)) {
         return;
@@ -269,10 +322,13 @@ fn virtual_key(physical: PhysicalKey) -> VIRTUAL_KEY {
 fn handle(message: u32, event: &KBDLLHOOKSTRUCT) -> bool {
     let injected = event.flags.0 & LLKHF_INJECTED.0 != 0;
     let probe = ACCEPT_PROBE.load(Ordering::SeqCst) && event.dwExtraInfo == PROBE_INPUT_MARKER;
+    let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
     if injected && !probe {
+        if down && event.vkCode == VK_V && only_win_down() {
+            mark(&LAST_INJECTED);
+        }
         return false;
     }
-    let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
     if [VK_LWIN, VK_RWIN].contains(&VIRTUAL_KEY(event.vkCode as u16)) {
         let hold = !down && MASK_PENDING.load(Ordering::SeqCst);
         if hold {
@@ -289,17 +345,15 @@ fn handle(message: u32, event: &KBDLLHOOKSTRUCT) -> bool {
         if V_CONSUMED.load(Ordering::SeqCst) {
             return true;
         }
-        if !key_down(VK_LWIN) && !key_down(VK_RWIN) {
-            return false;
-        }
-        // 只接管单纯的 Win+V：Win+Shift+V 等组合属于系统或其它应用。
-        if key_down(VK_SHIFT) || key_down(VK_CONTROL) || key_down(VK_MENU) {
+        if !only_win_down() {
             return false;
         }
         // 让给前台应用时按下不吞，松开随之放行，系统照常处理 Win+V。
         if super::trigger_pause::recheck_for_input() {
+            mark(&LAST_PAUSED);
             return false;
         }
+        mark(&LAST_TAKEN);
         V_CONSUMED.store(true, Ordering::SeqCst);
         let posted = unsafe {
             PostThreadMessageW(
@@ -318,6 +372,15 @@ fn handle(message: u32, event: &KBDLLHOOKSTRUCT) -> bool {
 
     // 配对吞掉 V 的松开：按下已被拦截，放行松开会让前台应用收到孤立的 KEYUP。
     matches!(message, WM_KEYUP | WM_SYSKEYUP) && V_CONSUMED.swap(false, Ordering::SeqCst)
+}
+
+fn win_down() -> bool {
+    key_down(VK_LWIN) || key_down(VK_RWIN)
+}
+
+/// 修饰键里只按着 Win：Win+Shift+V 等组合属于系统或其它应用。
+fn only_win_down() -> bool {
+    win_down() && !key_down(VK_SHIFT) && !key_down(VK_CONTROL) && !key_down(VK_MENU)
 }
 
 fn key_down(vk: VIRTUAL_KEY) -> bool {
