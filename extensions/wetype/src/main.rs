@@ -52,6 +52,59 @@ fn poll_intervals(idle: Option<Duration>) -> (Duration, Duration) {
     }
 }
 
+const POLL_WAIT_MIN: Duration = Duration::from_secs(2);
+const POLL_WAIT_MAX: Duration = Duration::from_secs(30);
+
+/// 轮询失败的处理。先按断线重连；刚重连完又失败，多半是设备组里最新的那条收不下来
+/// （图片太大、类型不认识），再重连也没用：只放慢轮询，等它过期或被新内容顶掉，发送不受影响。
+struct PollHealth {
+    error: Option<String>,
+    reconnected: bool,
+    wait: Duration,
+    until: Option<Instant>,
+}
+
+impl Default for PollHealth {
+    fn default() -> Self {
+        Self {
+            error: None,
+            reconnected: false,
+            wait: POLL_WAIT_MIN,
+            until: None,
+        }
+    }
+}
+
+impl PollHealth {
+    fn ready(&self, now: Instant) -> bool {
+        self.until.is_none_or(|until| now >= until)
+    }
+
+    /// 返回之前是否有错误要从界面上清掉。
+    fn succeeded(&mut self) -> bool {
+        std::mem::take(self).error.is_some()
+    }
+
+    /// 返回这次要不要重连。
+    fn failed(&mut self, error: String, now: Instant) -> bool {
+        self.error = Some(error);
+        if !std::mem::take(&mut self.reconnected) {
+            return true;
+        }
+        self.until = Some(now + self.wait);
+        self.wait = (self.wait * 2).min(POLL_WAIT_MAX);
+        false
+    }
+
+    /// 定时上报时带上还没恢复的轮询错误；已被移出设备组就不再轮询，错误也随之作废。
+    fn report(&mut self, paired: bool) -> Option<String> {
+        if !paired {
+            *self = Self::default();
+        }
+        self.error.clone()
+    }
+}
+
 /// 整个会话距上次键鼠输入多久；两个都是 32 位毫秒计数，回绕后用环绕减法仍然正确。
 #[cfg(target_os = "windows")]
 fn input_idle() -> Option<Duration> {
@@ -148,6 +201,7 @@ impl<W: Write> Bridge<W> {
                     .map(|d| WeTypeDevice {
                         uin: d.uin,
                         name: d.name,
+                        platform: d.platform,
                     })
                     .collect()
             })
@@ -226,6 +280,7 @@ impl<W: Write> Bridge<W> {
                         .map(|d| WeTypeDevice {
                             uin: d.uin,
                             name: d.name,
+                            platform: d.platform,
                         })
                         .collect();
                     Ok::<_, anyhow::Error>(())
@@ -368,6 +423,7 @@ async fn run(state: PathBuf) -> anyhow::Result<()> {
         let mut last_refresh = Instant::now();
         let mut was_idle = false;
         let mut poll_now = true;
+        let mut health = PollHealth::default();
         status.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         if bridge.state.join("identity.json").exists() {
             if let Err(err) = bridge.open("KwikPaste".into()).await {
@@ -393,7 +449,15 @@ async fn run(state: PathBuf) -> anyhow::Result<()> {
                             else { bridge.open("KwikPaste".into()).await };
                         let result = match result { Ok(()) => bridge.refresh().await, Err(err) => Err(err) };
                         match result {
-                            Ok(()) => { bridge.state(None)?; reconnect_at = None; retry = Duration::from_secs(1); poll_now = true; Ok(()) }
+                            Ok(()) => {
+                                let error = health.report(bridge.paired);
+                                health.reconnected = true;
+                                bridge.state(error)?;
+                                reconnect_at = None;
+                                retry = Duration::from_secs(1);
+                                poll_now = true;
+                                Ok(())
+                            }
                             Err(err) => Err(err),
                         }
                     }
@@ -439,11 +503,19 @@ async fn run(state: PathBuf) -> anyhow::Result<()> {
                         let result = async {
                             if bridge.paired && bridge.pending.is_none()
                                 && (poll_now || last_poll.elapsed() >= poll_every)
+                                && health.ready(Instant::now())
                             {
                                 let client = bridge.client.as_ref().context("WeType client unavailable")?;
-                                let receipt = client.poll_clipboard_once().await?;
+                                let receipt = match client.poll_clipboard_once().await {
+                                    Ok(receipt) => receipt,
+                                    Err(err) if health.failed(err.to_string(), Instant::now()) => return Err(err.into()),
+                                    Err(_) => return bridge.state(health.error.clone()),
+                                };
                                 last_poll = Instant::now();
                                 poll_now = false;
+                                if health.succeeded() {
+                                    bridge.state(None)?;
+                                }
                                 if let Some(receipt) = receipt {
                                     retry = Duration::from_secs(1);
                                     bridge.received(receipt)?;
@@ -458,7 +530,7 @@ async fn run(state: PathBuf) -> anyhow::Result<()> {
                             Ok(()) if last_refresh.elapsed() >= refresh_every => {
                                 last_refresh = Instant::now();
                                 match bridge.refresh().await {
-                                    Ok(()) => bridge.state(None),
+                                    Ok(()) => bridge.state(health.report(bridge.paired)),
                                     Err(err) => Err(err),
                                 }
                             }
@@ -646,6 +718,32 @@ mod tests {
         slot.replace(text("newer"));
         slot.retry(text("new"), false);
         assert_eq!(slot.take(), Some((text("newer"), false)));
+    }
+
+    #[test]
+    fn a_message_that_keeps_failing_slows_polling_instead_of_reconnecting() {
+        let now = Instant::now();
+        let mut health = PollHealth::default();
+        assert!(health.failed("too large".into(), now));
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            // 重连成功后又收不下来：不再重连，等待时间逐次加长。
+            health.reconnected = true;
+            assert!(!health.failed("too large".into(), now));
+            waits.push(health.until.map(|until| (until - now).as_secs()));
+            assert!(!health.ready(now));
+            // 等完再失败才重连一次，会话真断了也能恢复。
+            assert!(health.failed("too large".into(), now));
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30].map(Some));
+        assert_eq!(health.report(true).as_deref(), Some("too large"));
+
+        assert!(health.succeeded());
+        assert!(!health.succeeded());
+        assert!(health.ready(now));
+
+        assert!(health.failed("removed".into(), now));
+        assert_eq!(health.report(false), None);
     }
 
     #[test]
