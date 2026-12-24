@@ -255,8 +255,13 @@ fn history_preview_counts_only_excess_ordinary_records_and_rolls_back() {
 /// 一次剪贴板通知按监听路径入库；`repeats` 跨调用保留时，同一次复制的重复通知会被合并。
 fn notify_in(core: &Core, state: MemoryState, repeats: &mut RepeatFilter) -> Option<String> {
     let reader = ClipboardReader::with_backend(MemoryClipboard::with_state(state));
-    let (item, source, _publication) =
-        crate::clipboard::watcher::capture_change(&core.0, &reader, &NO_RETRY, repeats)?;
+    let (item, source, _publication) = crate::clipboard::watcher::capture_change(
+        &core.0,
+        &reader,
+        Some((0, 0)),
+        &NO_RETRY,
+        repeats,
+    )?;
     let result = block_on(core.hop({
         let core = core.clone();
         async move {
@@ -525,6 +530,57 @@ fn local_captures_auto_group_by_first_enabled_app_match() {
             .group_id,
         Some(group.id)
     );
+}
+
+/// 截图工具名单只改图片的来源：文字、没列入的应用、光标下认不出程序时都照旧；
+/// 自动分组仍按截图工具判断。
+#[test]
+fn listed_screenshot_tools_credit_images_to_the_app_under_the_cursor() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let group = block_on(core.create_group(ClipboardGroupInput {
+        name: "Shots".to_owned(),
+        icon: String::new(),
+        is_hidden: false,
+    }))
+    .unwrap();
+    let (tool, target) = ("C:/Apps/Shot.exe", "C:/Apps/Browser.exe");
+    fixture.platform.set_frontmost(target, "Browser");
+    let browser = fixture.platform.frontmost.lock().unwrap().clone();
+    *fixture.platform.under_cursor.lock().unwrap() = browser;
+    fixture.platform.set_frontmost(tool, "Shot");
+    let png = |size| MemoryState {
+        png: Some(sample_png(size, size)),
+        ..MemoryState::default()
+    };
+    let captured = |state| {
+        let id = copy_in(&core, state).unwrap();
+        let item = block_on(core.find_item(&id)).unwrap().unwrap();
+        (item.source_app_id.unwrap(), item.group_id)
+    };
+
+    // 名单默认是空的。
+    assert_eq!(captured(png(2)), (tool.to_owned(), None));
+
+    block_on(core.update_settings(json!({"clipboard": {
+        "capture": {"screenshotAppIds": [tool]},
+        "autoGroupRules": [
+            {"id": "browser", "groupId": "missing", "appIds": [target]},
+            {"id": "shots", "groupId": group.id, "appIds": [tool]}
+        ]
+    }})))
+    .unwrap();
+    assert_eq!(
+        captured(png(3)),
+        (target.to_owned(), Some(group.id.clone()))
+    );
+    assert_eq!(
+        captured(text("recognized")),
+        (tool.to_owned(), Some(group.id.clone()))
+    );
+
+    *fixture.platform.under_cursor.lock().unwrap() = None;
+    assert_eq!(captured(png(4)), (tool.to_owned(), Some(group.id)));
 }
 
 #[test]

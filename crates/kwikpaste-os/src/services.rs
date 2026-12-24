@@ -34,6 +34,14 @@ impl PlatformServices for NativeServices {
         native::clipboard_owner()
     }
 
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        native::cursor_position()
+    }
+
+    fn app_at(&self, point: (i32, i32), skip: &str) -> Option<FrontmostApp> {
+        native::app_at(point, skip)
+    }
+
     fn process_running(&self, exe_name: &str) -> bool {
         native::process_running(exe_name)
     }

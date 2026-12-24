@@ -152,10 +152,12 @@ impl Drop for PauseGuard {
 ///
 /// **先**抓来源应用：Windows 优先用剪贴板所有者，其它情况用前台。自身写回的事件会在 guard 处丢弃，
 /// 但顺序换不得：guard 判定依赖 content_hash，必须先把内容读出来才能判，而读取期间用户可能已经切走前台。
+/// `cursor` 是收到通知时的光标位置：截图工具名单里的应用写入的图片，来源记成那里的程序。
 /// 在监听线程调用；返回的图片发布 guard 必须随记录保留到异步入库完成。
 pub(crate) fn capture_change<B: ClipboardBackend>(
     core: &CoreInner,
     reader: &ClipboardReader<B>,
+    cursor: Option<(i32, i32)>,
     retry_delays: &[Duration],
     repeats: &mut RepeatFilter,
 ) -> Option<(
@@ -182,6 +184,12 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
             return None;
         }
     }
+
+    // 和来源应用一样要在读取之前认，读取大图期间窗口可能已经换了。
+    let captured = source
+        .as_ref()
+        .filter(|src| contains_app(&settings.clipboard.capture.screenshot_app_ids, &src.id))
+        .and_then(|src| core.platform().app_at(cursor?, &src.id));
 
     let payload = match read_with_retry(retry_delays, || {
         reader.read_with_capture(&settings.clipboard.capture)
@@ -244,6 +252,14 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
     }
     store_formats(core, &item, &formats);
 
+    // 自动分组和上面的忽略名单都认实际写入剪贴板的应用，截图工具已有的规则不受来源改写影响。
+    item.group_id = source
+        .as_ref()
+        .and_then(|src| super::persist::auto_group(&settings.clipboard.auto_group_rules, &src.id));
+    let source = match item.kind {
+        ClipboardKind::Image => captured.or(source),
+        _ => source,
+    };
     let source_app = source.map(|src| materialize_source(&core.app_icons, Some(&core.apps), src));
     if let Some(src) = &source_app {
         item.source_app_id = Some(src.id.clone());
@@ -344,6 +360,12 @@ struct ClipboardChangeHandler {
 
 impl ClipboardHandler for ClipboardChangeHandler {
     fn on_clipboard_change(&mut self) {
+        // 截图工具在松开鼠标时就复制，光标还停在选区里；等剪贴板静下来再取，可能已经移走了。
+        let cursor = self
+            .core
+            .upgrade()
+            .and_then(|core| core.platform().cursor_position());
+
         #[cfg(target_os = "windows")]
         {
             if self.handled_seq.is_some() && clipboard_win::seq_num() == self.handled_seq {
@@ -359,6 +381,7 @@ impl ClipboardHandler for ClipboardChangeHandler {
         if let Some((item, source_app, publication)) = capture_change(
             &core,
             &self.reader,
+            cursor,
             &CLIPBOARD_READ_RETRY_DELAYS,
             &mut self.repeats,
         ) {

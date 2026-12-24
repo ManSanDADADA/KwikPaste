@@ -46,6 +46,7 @@ const PLATFORM: &[&str] = &[
     "/general/dockIcon",
     "/clipboard/filters/excludedAppIds",
     "/clipboard/capture/mergeLinesAppIds",
+    "/clipboard/capture/screenshotAppIds",
     "/clipboard/history/rules",
     "/appearance/material",
 ];

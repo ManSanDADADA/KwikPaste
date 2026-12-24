@@ -163,6 +163,7 @@ fn image_publication_blocks_storage_mutations_until_capture_is_persisted() {
         let (item, source, publication) = crate::clipboard::watcher::capture_change(
             &core.0,
             &reader,
+            None,
             &[],
             &mut crate::clipboard::watcher::RepeatFilter::new(Duration::ZERO),
         )

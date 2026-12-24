@@ -6,10 +6,12 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 
+use kwikpaste_core::app_ids::same_app;
 use kwikpaste_core::db::models::Platform;
 use kwikpaste_core::platform::{FrontmostApp, ScannedApp};
 use kwikpaste_core::{AppError, Result};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::DataExchange::GetClipboardOwner;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -18,10 +20,11 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId,
-    IsWindowVisible,
+    EnumWindows, FindWindowExW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PWSTR, w};
 
 /// 当前前台窗口所属进程的 exe。在剪贴板变化回调里同步调用；拿不到时返回 `None`。
 ///
@@ -64,6 +67,71 @@ pub fn clipboard_owner() -> Option<PathBuf> {
     let window = unsafe { GetClipboardOwner() }.ok()?;
     let path = process_image_name(window_process(window)?)?;
     Some(PathBuf::from(OsString::from_wide(&path)))
+}
+
+pub fn cursor_position() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&raw mut point) }.ok()?;
+
+    Some((point.x, point.y))
+}
+
+/// `point`（物理像素）处最上面的应用窗口所属的应用，跳过 `skip` 自己的窗口（截图工具的覆盖层可能还没关）。
+pub fn app_at(point: (i32, i32), skip: &str) -> Option<FrontmostApp> {
+    let mut windows = Vec::<HWND>::new();
+    // 按 Z 序从上到下。
+    let _ = unsafe { EnumWindows(Some(collect_window), LPARAM(&raw mut windows as isize)) };
+
+    windows
+        .into_iter()
+        .filter(|window| is_app_window_at(*window, point))
+        .map(|window| {
+            let path = process_image_name(window_process(content_window(window))?)?;
+            Some(String::from_utf16_lossy(&path))
+        })
+        .find(|id| !id.as_deref().is_some_and(|id| same_app(id, skip)))
+        .flatten()
+        .map(app_from_process_path)
+}
+
+/// 用户看得见、点得到的普通窗口，并且盖住 `point`；浮动工具条、点击穿透的全屏浮层不算。
+fn is_app_window_at(window: HWND, (x, y): (i32, i32)) -> bool {
+    let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    let shown = unsafe {
+        IsWindowVisible(window).as_bool()
+            && !IsIconic(window).as_bool()
+            && GetWindowTextLengthW(window) > 0
+    };
+    if !shown
+        || ex_style & (WS_EX_TRANSPARENT.0 | WS_EX_TOOLWINDOW.0) != 0
+        || super::is_cloaked(window)
+    {
+        return false;
+    }
+
+    let mut frame = RECT::default();
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut frame).cast(),
+            size_of::<RECT>() as u32,
+        )
+    };
+    read.is_ok() && (frame.left..frame.right).contains(&x) && (frame.top..frame.bottom).contains(&y)
+}
+
+/// 商店应用的外框窗口属于 ApplicationFrameHost，里面的 CoreWindow 才属于应用自己。
+fn content_window(window: HWND) -> HWND {
+    unsafe { FindWindowExW(Some(window), None, w!("Windows.UI.Core.CoreWindow"), None) }
+        .unwrap_or(window)
+}
+
+unsafe extern "system" fn collect_window(window: HWND, lparam: LPARAM) -> BOOL {
+    let windows = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+    windows.push(window);
+
+    true.into()
 }
 
 /// 有没有文件名为 `exe_name`（不区分大小写）的进程在运行；只读进程快照，不打开任何进程。

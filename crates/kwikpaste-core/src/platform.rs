@@ -51,6 +51,16 @@ pub trait PlatformServices: Send + Sync + 'static {
         None
     }
 
+    /// 光标位置（Windows 为物理像素，macOS 为左上角原点的全局坐标），供 [`Self::app_at`] 使用。
+    fn cursor_position(&self) -> Option<(i32, i32)> {
+        None
+    }
+
+    /// `point` 处最上面的应用窗口属于哪个应用，跳过 `skip` 这个应用自己的窗口；没有窗口或认不出时返回 `None`。
+    fn app_at(&self, _point: (i32, i32), _skip: &str) -> Option<FrontmostApp> {
+        None
+    }
+
     /// 有没有文件名为 `exe_name` 的进程在运行（Windows 进程快照）；macOS 不检测，返回 `false`。
     fn process_running(&self, _exe_name: &str) -> bool {
         false

@@ -494,7 +494,7 @@
     "more": "更多{{section}}选项",
     "off": "未设置",
     "options": {
-      "capture": "收录大小与换行处理",
+      "capture": "收录大小、换行与截图来源",
       "deleteProtection": "收藏与置顶保护",
       "startup": "更多选项",
       "window": "打开时的默认范围"
@@ -1230,6 +1230,10 @@
           "controlLabel": "管理",
           "description": "同时有多种格式时，按这个顺序决定保存哪一种。",
           "title": "格式优先级"
+        },
+        "screenshotApps": {
+          "description": "从这些应用复制的图片，来源记成复制时鼠标下的程序。忽略应用和自动分组仍按截图工具判断。",
+          "title": "截图工具"
         }
       },
       "control": {

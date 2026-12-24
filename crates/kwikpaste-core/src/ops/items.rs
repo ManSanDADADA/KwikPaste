@@ -855,6 +855,9 @@ impl Core {
                 return Ok(None);
             };
             clipboard::watcher::store_formats(&core.0, &item, &formats);
+            item.group_id = source.as_ref().and_then(|src| {
+                clipboard::persist::auto_group(&settings.clipboard.auto_group_rules, &src.id)
+            });
 
             let source_app =
                 source.map(|src| materialize_source(&core.0.app_icons, Some(&core.0.apps), src));

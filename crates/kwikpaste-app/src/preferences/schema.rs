@@ -1114,6 +1114,10 @@ fn capture_sections() -> Vec<Section> {
                     .path("clipboard.capture.mergeLinesAppIds")
                     .keywords(&["pdf", "line break", "newline", "换行", "回车", "app"])
                     .advanced(),
+                Setting::new("capture.screenshotApps", Control::AppExclusion)
+                    .path("clipboard.capture.screenshotAppIds")
+                    .keywords(&["screenshot", "source", "snipaste", "截图", "来源", "app"])
+                    .advanced(),
             ],
         },
         Section {

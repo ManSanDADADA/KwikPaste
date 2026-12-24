@@ -3,12 +3,22 @@
 
 use std::path::Path;
 
+use crate::app_ids::contains_app;
 use crate::db::apps::upsert_app;
 use crate::db::items::{upsert_item, UpsertResult};
 use crate::db::models::{ClipboardApp, ClipboardItem};
 use crate::error::Result;
 use crate::events::CoreEvent;
 use crate::root::CoreInner;
+use crate::settings::AutoGroupRule;
+
+/// 写入剪贴板的应用命中的第一条自动分组规则指向的分组。
+pub(crate) fn auto_group(rules: &[AutoGroupRule], app_id: &str) -> Option<String> {
+    rules
+        .iter()
+        .find(|rule| rule.enabled && contains_app(&rule.app_ids, app_id))
+        .map(|rule| rule.group_id.clone())
+}
 
 /// 先写来源应用再去重入库，然后通知清理与宿主、推给在线的同步设备（官方微信输入法写入的除外），
 /// 最后按设置播放复制提示音。
@@ -26,19 +36,6 @@ pub(crate) async fn persist_and_notify(
         if let Err(err) = upsert_app(&pool, src).await {
             log::warn!("clipboard source app upsert failed ({}): {err}", src.id);
             item_to_write.source_app_id = None;
-        }
-    }
-
-    if item_to_write.group_id.is_none() {
-        if let Some(app_id) = item_to_write.source_app_id.as_deref() {
-            item_to_write.group_id = core
-                .settings
-                .snapshot()
-                .clipboard
-                .auto_group_rules
-                .iter()
-                .find(|rule| rule.enabled && crate::app_ids::contains_app(&rule.app_ids, app_id))
-                .map(|rule| rule.group_id.clone());
         }
     }
 

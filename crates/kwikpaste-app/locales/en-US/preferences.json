@@ -502,7 +502,7 @@
     "more": "More options for {{section}}",
     "off": "Not set",
     "options": {
-      "capture": "Size limits and line breaks",
+      "capture": "Size limits, line breaks and screenshot sources",
       "deleteProtection": "Favorite and pin protection",
       "startup": "More options",
       "window": "Default scope on open"
@@ -1248,6 +1248,10 @@
           "controlLabel": "Manage",
           "description": "When the clipboard holds several formats, save the first one in this order.",
           "title": "Format Priority"
+        },
+        "screenshotApps": {
+          "description": "Images copied from these apps are credited to the app under the pointer. Ignored apps and auto-group rules still go by the screenshot tool.",
+          "title": "Screenshot Tools"
         }
       },
       "control": {

@@ -1811,6 +1811,9 @@ impl Preferences {
                     "capture.mergeLinesApps" => {
                         this.open_source_apps_for("capture.mergeLinesApps", window, cx)
                     }
+                    "capture.screenshotApps" => {
+                        this.open_source_apps_for("capture.screenshotApps", window, cx)
+                    }
                     "actions.visible" => {
                         this.card_sample = appearance_preview::CardSample::Actions;
                         this.open_action_visibility(window, cx);
@@ -2670,6 +2673,11 @@ impl Preferences {
                 "preferences:schema.settings.capture.mergeLinesApps.title",
                 "clipboard.capture.mergeLinesAppIds",
                 self.settings.clipboard.capture.merge_lines_app_ids.clone(),
+            ),
+            "capture.screenshotApps" => (
+                "preferences:schema.settings.capture.screenshotApps.title",
+                "clipboard.capture.screenshotAppIds",
+                self.settings.clipboard.capture.screenshot_app_ids.clone(),
             ),
             _ => (
                 "preferences:schema.settings.source.excludedApps.title",

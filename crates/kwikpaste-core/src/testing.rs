@@ -53,6 +53,8 @@ pub(crate) fn sample_png(w: u32, h: u32) -> Vec<u8> {
 #[derive(Default)]
 pub(crate) struct FakePlatform {
     pub frontmost: Mutex<Option<FrontmostApp>>,
+    /// 光标下的应用。
+    pub under_cursor: Mutex<Option<FrontmostApp>>,
     pub running: Mutex<Vec<ScannedApp>>,
     pub sounds: AtomicUsize,
     pub played_sounds: Mutex<Vec<(CopySoundTone, u8)>>,
@@ -78,6 +80,11 @@ impl FakePlatform {
 impl PlatformServices for FakePlatform {
     fn frontmost_app(&self) -> Option<FrontmostApp> {
         self.frontmost.lock().unwrap().clone()
+    }
+
+    fn app_at(&self, _point: (i32, i32), skip: &str) -> Option<FrontmostApp> {
+        let app = self.under_cursor.lock().unwrap().clone();
+        app.filter(|app| app.id != skip)
     }
 
     fn running_apps(&self) -> Vec<ScannedApp> {

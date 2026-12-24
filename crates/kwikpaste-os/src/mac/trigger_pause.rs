@@ -139,13 +139,13 @@ pub fn foreground_is_fullscreen() -> bool {
     })
 }
 
-fn window_number(info: &CFDictionary, key: &CFString) -> Option<i32> {
+pub(super) fn window_number(info: &CFDictionary, key: &CFString) -> Option<i32> {
     // SAFETY: 窗口信息的键是 CFString，值是 CFType。
     let info: &CFDictionary<CFString, CFType> = unsafe { info.cast_unchecked() };
     info.get(key)?.downcast::<CFNumber>().ok()?.as_i32()
 }
 
-fn window_bounds(info: &CFDictionary) -> Option<CGRect> {
+pub(super) fn window_bounds(info: &CFDictionary) -> Option<CGRect> {
     // SAFETY: 同上；kCGWindowBounds 的值是 CGRect 的字典表示。
     let info: &CFDictionary<CFString, CFType> = unsafe { info.cast_unchecked() };
     let value: CFRetained<CFDictionary> = info.get(unsafe { kCGWindowBounds })?.downcast().ok()?;

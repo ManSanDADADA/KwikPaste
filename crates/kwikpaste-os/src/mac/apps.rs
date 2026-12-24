@@ -4,11 +4,19 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use kwikpaste_core::app_ids::same_app;
 use kwikpaste_core::db::models::Platform;
 use kwikpaste_core::platform::{FrontmostApp, ScannedApp};
 use kwikpaste_core::{AppError, Result};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+use objc2_core_foundation::{CFArray, CFDictionary};
+use objc2_core_graphics::{
+    CGEvent, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
+    kCGWindowOwnerPID,
+};
+
+use super::trigger_pause::{window_bounds, window_number};
 
 /// 当前前台应用。在剪贴板变化回调里同步调用；没有 bundle id 的进程（命令行子进程等）返回 `None`，
 /// 避免主键不稳定。
@@ -23,20 +31,56 @@ pub fn process_running(_exe_name: &str) -> bool {
 }
 
 pub fn frontmost_app() -> Option<FrontmostApp> {
-    autoreleasepool(|_| {
-        let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        let id = app.bundleIdentifier()?.to_string();
-        let name = app
-            .localizedName()
-            .map(|name| name.to_string())
-            .unwrap_or_else(|| id.clone());
+    autoreleasepool(|_| running_app(&*NSWorkspace::sharedWorkspace().frontmostApplication()?))
+}
 
-        Some(FrontmostApp {
-            icon_source: bundle_path(&app),
-            id,
-            name,
-            platform: Platform::Macos,
-        })
+fn running_app(app: &NSRunningApplication) -> Option<FrontmostApp> {
+    let id = app.bundleIdentifier()?.to_string();
+    let name = app
+        .localizedName()
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| id.clone());
+
+    Some(FrontmostApp {
+        icon_source: bundle_path(app),
+        id,
+        name,
+        platform: Platform::Macos,
+    })
+}
+
+pub fn cursor_position() -> Option<(i32, i32)> {
+    let event = CGEvent::new(None)?;
+    let point = CGEvent::location(Some(&event));
+
+    Some((point.x as i32, point.y as i32))
+}
+
+/// `point` 处最上面的普通（layer 0）窗口所属的应用，跳过 `skip` 自己的窗口。只读窗口的所属进程、
+/// 层级和位置，不需要屏幕录制权限。
+pub fn app_at((x, y): (i32, i32), skip: &str) -> Option<FrontmostApp> {
+    let (x, y) = (f64::from(x), f64::from(y));
+    autoreleasepool(|_| {
+        let options =
+            CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+        let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID)?;
+        // SAFETY: 窗口列表的每一项都是 CFDictionary（CGWindow.h）。
+        let windows: &CFArray<CFDictionary> = unsafe { windows.cast_unchecked() };
+
+        // 列表从前往后排。
+        (0..windows.len())
+            .filter_map(|index| windows.get(index))
+            .filter(|info| window_number(info, unsafe { kCGWindowLayer }) == Some(0))
+            .filter(|info| {
+                window_bounds(info).is_some_and(|frame| {
+                    (frame.origin.x..frame.origin.x + frame.size.width).contains(&x)
+                        && (frame.origin.y..frame.origin.y + frame.size.height).contains(&y)
+                })
+            })
+            .filter_map(|info| window_number(&info, unsafe { kCGWindowOwnerPID }))
+            .filter_map(NSRunningApplication::runningApplicationWithProcessIdentifier)
+            .filter_map(|app| running_app(&app))
+            .find(|app| !same_app(&app.id, skip))
     })
 }
 
