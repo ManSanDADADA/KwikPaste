@@ -162,6 +162,22 @@ pub trait ClipboardSource: Send + Sync + 'static {
         content: String,
     ) -> BoxFuture<'static, anyhow::Result<super::model::item::ListItem>>;
 
+    /// 多选的文本记录合并成一段供编辑：按当前列表顺序，`reverse` 时倒过来，每条之间换一行。
+    /// 图片、文件被忽略，同时返回被忽略的条数。夹具没有真实记录，真实数据源转给 core。
+    fn merge_text(
+        &self,
+        _ids: Vec<Arc<str>>,
+        _query: ListQuery,
+        _reverse: bool,
+    ) -> BoxFuture<'static, anyhow::Result<(String, usize)>> {
+        Box::pin(async { anyhow::bail!("Merge editing requires the core data source") })
+    }
+
+    /// 把一段文本存成新记录（合并编辑保存），返回记录 id；列表经 `ClipboardUpserted` 刷新。
+    fn create_text_item(&self, _content: String) -> BoxFuture<'static, anyhow::Result<Arc<str>>> {
+        Box::pin(async { anyhow::bail!("Merge editing requires the core data source") })
+    }
+
     /// 恢复首次编辑前的原文并返回重新计算后的列表载荷。
     fn restore_original_content(
         &self,
