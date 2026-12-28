@@ -273,6 +273,7 @@ dependencies = [
  "image",
  "imageproc",
  "kwikpaste-ext-protocol",
+ "libc",
  "ort",
  "serde_json",
  "serde_yaml",

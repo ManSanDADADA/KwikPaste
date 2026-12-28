@@ -1,6 +1,5 @@
 //! 在三档 Release 模型上按位置配对，逐行计算字符编辑距离。
 //! 在 extensions/ppocr 构建后，从仓库根目录运行 cargo test -p kwikpaste-core screenshot_ocr_accuracy -- --ignored --nocapture。
-#![cfg(target_os = "windows")]
 use super::super::{
     client::Client,
     protocol::{Outcome, Request, Response, SCREENSHOT_JOB},
@@ -111,13 +110,14 @@ fn distance(reference: &str, actual: &str) -> usize {
     *costs.last().unwrap()
 }
 
-fn measure(exe: &Path, limits: [usize; 3]) {
+/// `limits` 是每张图允许的编辑数；没有上限时只报告结果。
+fn measure(exe: &Path, limits: Option<[usize; 3]>) {
     let job = SCREENSHOT_JOB;
     let mut helper = Client::start_screenshot(exe).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kwikpaste-ext-screenshot/fixtures");
-    for ((image, rows), limit) in [("en", DOCS), ("settings", SETTINGS), ("small", SMALL)]
+    for (index, (image, rows)) in [("en", DOCS), ("settings", SETTINGS), ("small", SMALL)]
         .into_iter()
-        .zip(limits)
+        .enumerate()
     {
         let path = root
             .join(format!("screenshot-{image}.png"))
@@ -168,11 +168,13 @@ fn measure(exe: &Path, limits: [usize; 3]) {
             100. * errors as f64 / chars as f64,
             at.elapsed()
         );
-        assert_eq!(detected, rows.len(), "missing lines: {image}");
-        assert!(
-            errors <= limit,
-            "{image}: {errors} edits exceed {limit}, {actual:?}"
-        );
+        if let Some(limit) = limits.map(|limits| limits[index]) {
+            assert_eq!(detected, rows.len(), "missing lines: {image}");
+            assert!(
+                errors <= limit,
+                "{image}: {errors} edits exceed {limit}, {actual:?}"
+            );
+        }
     }
 }
 
@@ -187,7 +189,24 @@ fn screenshot_ocr_accuracy() {
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../extensions/ppocr/target/release")
-            .join(crate::extensions::executable_name(tier).unwrap());
-        measure(&path, limits);
+            .join(format!(
+                "kwikpaste-ext-{tier}{}",
+                std::env::consts::EXE_SUFFIX
+            ));
+        measure(&path, Some(limits));
     }
+}
+
+/// 系统引擎识别同一组截图，作为 PP-OCR 的对照。
+#[test]
+#[ignore = "需要先构建 kwikpaste-ext-ocr"]
+fn screenshot_ocr_accuracy_system() {
+    let current = std::env::current_exe().unwrap();
+    let path = current
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(format!("kwikpaste-ext-ocr{}", std::env::consts::EXE_SUFFIX));
+    measure(&path, None);
 }

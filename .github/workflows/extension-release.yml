@@ -75,7 +75,9 @@ jobs:
               dict(os="windows-latest", triple="aarch64-pc-windows-msvc", target="windows-aarch64"),
           ]
           if ppocr:
-              matrix = [item for item in matrix if item["target"] == "windows-x86_64"]
+              matrix = [item for item in matrix if item["target"] != "windows-aarch64"]
+              # 识别测试要在 Intel 真机上跑，不用交叉编译。
+              next(item for item in matrix if item["target"] == "darwin-x86_64")["os"] = "macos-26-intel"
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write("ids=" + json.dumps(ids) + "\n")
               output.write("matrix=" + json.dumps({"include": matrix}) + "\n")
@@ -165,6 +167,8 @@ jobs:
           python extensions/ppocr/fetch_models.py
           python extensions/ppocr/build_ort.py --target "${{ matrix.triple }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # .cargo/config.toml 里写的是 Windows 的路径。
+          if ($IsMacOS) { "ORT_LIB_LOCATION=$(Resolve-Path extensions/ppocr/.cache/ort-*/Release)" >> $env:GITHUB_ENV }
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -177,7 +181,19 @@ jobs:
         if: needs.prepare.outputs.id == 'ppocr'
         shell: pwsh
         working-directory: extensions/ppocr
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.15"
         run: cargo build --locked --release --bin kwikpaste-ext-ocr-tiny --bin kwikpaste-ext-ocr-small --bin kwikpaste-ext-ocr-medium --target "${{ matrix.triple }}"
+      # 顺带用系统 Vision 识别同一组截图作对照，只报告，不设上限。
+      - name: Check PP-OCR recognition
+        if: needs.prepare.outputs.id == 'ppocr' && runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extensions/ppocr/target/release
+          cp extensions/ppocr/target/"${TRIPLE}"/release/kwikpaste-ext-ocr-{tiny,small,medium} extensions/ppocr/target/release/
+          cargo build --locked -p kwikpaste-ext-ocr
+          cargo test --locked -p kwikpaste-core screenshot_ocr_accuracy -- --ignored --nocapture --test-threads=1
       - name: Build extension
         if: needs.prepare.outputs.id != 'ppocr'
         shell: bash

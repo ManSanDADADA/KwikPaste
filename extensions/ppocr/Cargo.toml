@@ -31,7 +31,12 @@ imageproc = { version = "0.25", default-features = false }
 clipper2 = "0.5"
 serde_yaml = "0.9"
 serde_json = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [profile.release]
 panic = "abort"

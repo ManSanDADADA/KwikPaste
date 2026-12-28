@@ -1,4 +1,4 @@
-# Optional PP-OCRv6 Windows engines
+# Optional PP-OCRv6 engines
 
 Independent Cargo workspace; root application checks do not build ORT or fetch
 models. Each release executable embeds exactly one tier's ONNX graphs and YAML
@@ -26,6 +26,11 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+On macOS (Xcode instead of Visual Studio) run the same Python steps with
+`build_ort.py --target aarch64-apple-darwin` or `x86_64-apple-darwin` on a Mac of
+that architecture, then set `ORT_LIB_LOCATION` to the printed directory and
+`MACOSX_DEPLOYMENT_TARGET=10.15` before `cargo build`.
+
 Outputs: `target/release/kwikpaste-ext-ocr-{tiny,small,medium}.exe`. Do not copy
 ORT DLLs or models alongside them. `--licenses` prints the embedded ORT and
 PaddleOCR notices; ordinary startup keeps stdout protocol-only.
@@ -36,7 +41,8 @@ version, target, operator configuration, recipe and model manifest.
 
 Release all three engines with one `ext-ppocr-v<version>` tag, where `<version>`
 matches this workspace's `Cargo.toml` package version. CI builds the three bins
-in one Windows x64 job, signs each executable, uploads each under its unchanged
+in one job per platform (Windows x64, macOS arm64, macOS x64), runs the screenshot
+accuracy check on both Macs, signs each executable, uploads each under its unchanged
 `ocr-tiny`, `ocr-small` or `ocr-medium` id, and registers three backend drafts
 with the shared version. Publish those drafts in the admin site. Per-engine tags
 are not accepted. For a signing-only dry run, dispatch `extension-release.yml`
@@ -57,10 +63,10 @@ with `lib.exe` for ort's supported single-static-library linking path; ordinary
 linker dead-code elimination still applies. Upstream dependency archive checksums
 come from the pinned ORT `cmake/deps.txt`.
 
-Only **Windows x64** is released. This machine has no MSVC ARM64 compiler, so
-there is no validated ARM64 artifact. On macOS only clipboard history uses
-system OCR. Screenshot recognition and translation await a native PP-OCR
-build. An ARM64 toolset is required
+Only **Windows x64** is released. The app does not offer PP-OCR on macOS until the
+Mac builds are published; there, clipboard history and screenshots use system OCR.
+This machine has no MSVC ARM64 compiler, so there is no validated Windows ARM64
+artifact. An ARM64 toolset is required
 before testing the recipe's `--target aarch64-pc-windows-msvc` option; override
 `ORT_LIB_LOCATION` to that build and use the corresponding Rust target.
 

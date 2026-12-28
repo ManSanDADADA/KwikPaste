@@ -1,4 +1,4 @@
-//! Windows CPU-only PP-OCRv6 extensions. stdout contains protocol frames only.
+//! CPU-only PP-OCRv6 extensions. stdout contains protocol frames only.
 //! Pre/postprocessing follows PaddleX 3.7 text_detection/text_recognition processors
 //! (Apache-2.0, PaddlePaddle Authors); no Python/OpenCV runtime dependency.
 use anyhow::{Context, Result, ensure};
@@ -18,9 +18,6 @@ use ort::{
 };
 use serde_yaml::Value;
 use std::{io::Write, path::Path, sync::mpsc, time::Duration};
-
-#[cfg(not(target_os = "windows"))]
-compile_error!("PP-OCR extensions are Windows-only");
 
 /// Static model/config bytes supplied by exactly one tier's binary entry point.
 #[derive(Clone, Copy)]
@@ -667,6 +664,7 @@ pub fn run(model: Models) -> Result<()> {
     let interactive = std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == protocol::SCREENSHOT_OCR_ARG);
+    #[cfg(target_os = "windows")]
     unsafe {
         use windows_sys::Win32::System::Threading::*;
         if interactive {
@@ -675,6 +673,10 @@ pub fn run(model: Models) -> Result<()> {
             SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
             SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);
         }
+    }
+    #[cfg(target_os = "macos")]
+    if !interactive {
+        unsafe { libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG) };
     }
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
