@@ -137,9 +137,11 @@ fn replace(source: &Path, destination: &Path) -> io::Result<()> {
         }
     }
 
-    run(Command::new("/usr/bin/ditto")
-        .arg("--noqtn")
-        .args([source, &staged]))?;
+    run(Command::new("/usr/bin/ditto").args([source, &staged]))?;
+    // `ditto --noqtn` 仍会把标记当扩展属性复制过去。
+    run(Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&staged))?;
     let replacing = destination.exists();
     if replacing {
         fs::rename(destination, &previous)?;
@@ -209,7 +211,8 @@ mod tests {
                 .arg(&destination)
                 .output()
                 .unwrap();
-            assert!(!String::from_utf8_lossy(&marks.stdout).contains("quarantine"));
+            let marks = String::from_utf8_lossy(&marks.stdout);
+            assert!(!marks.contains("quarantine"), "{marks}");
         }
         assert_eq!(
             fs::read_dir(destination.parent().unwrap()).unwrap().count(),
