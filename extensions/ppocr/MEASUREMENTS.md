@@ -1,4 +1,4 @@
-# PP-OCRv6 Windows extension measurements
+# PP-OCRv6 extension measurements
 
 2026-10-16, Windows 11 x64 build 26300, Ryzen 7 9850X3D (8C/16T), Rust 1.96.0
 release, ort 2.0.0-rc.14 and source-built ONNX Runtime 1.31.0. Same **41 images /
@@ -65,6 +65,26 @@ and allocates internally; this is not a claim of fully zero-copy ONNX execution.
 **Keep both OFF**: substantial commit reduction for all tiers, no >10% latency
 regression, identical output. The temporary experiment feature was removed; final
 binaries were rebuilt and then measured for all three passes above.
+
+## macOS builds
+
+2026-12-28, version 2.1.0 dry run on GitHub-hosted virtual machines (macOS 26, arm64
+and Intel), same models and ORT 1.31.0. `screenshot_ocr_accuracy` reads three
+**English** screenshots (61 lines, 1,418 characters; punctuation, spaces and case
+count). Milliseconds are for the documentation / settings / small-text images; the
+first includes loading the model. One pass per engine.
+
+| Engine | Edits (both) | arm64 ms | Intel ms | arm64 bytes | Intel bytes |
+|---|---:|---:|---:|---:|---:|
+| tiny | 2 | 698 / 331 / 523 | 746 / 439 / 521 | 18,725,632 | 20,725,504 |
+| small | 1 | 1828 / 1474 / 1745 | 1588 / 857 / 1280 | 43,661,536 | 45,811,360 |
+| medium | 0 | 7384 / 5916 / 7041 | 7607 / 5393 / 6421 | 151,416,160 | 154,200,256 |
+| Vision | 5 | 2981 / 1359 / 942 | 7351 / 2514 / 1687 | system | system |
+
+The Vision edits are all in the small-text image. These virtual machines are not
+representative of real Macs, for either engine, and Chinese text was not compared.
+The tiny binaries link only system libraries, with minimum macOS 11.0 (arm64) and
+10.15 (Intel); nothing older than macOS 26 was run.
 
 ## Sources, failures, recommendation
 
