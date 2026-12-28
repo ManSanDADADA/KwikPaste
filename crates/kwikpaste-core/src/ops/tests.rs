@@ -931,7 +931,7 @@ fn text_selection_joins_in_list_order_using_full_plain_text() {
         .join("\n");
     let reversed = refs.iter().rev().map(|item| item.id.clone()).collect();
 
-    let outcome = block_on(core.copy_selection(reversed, query, false))
+    let outcome = block_on(core.copy_selection(reversed, query, false, false))
         .unwrap()
         .unwrap();
     assert!(outcome.hide_window);
@@ -992,6 +992,7 @@ fn selection_of_images_and_files_becomes_one_file_list() {
         vec![image.clone(), files.clone()],
         ClipboardItemQuery::default(),
         false,
+        false,
     ))
     .unwrap()
     .is_some());
@@ -1032,11 +1033,11 @@ fn file_selection_can_write_paths_without_changing_ordinary_copy() {
         .map(|item| block_on(core.find_item(&item.id)).unwrap().unwrap().content)
         .collect();
 
-    block_on(core.copy_selection(ids.clone(), query.clone(), true)).unwrap();
+    block_on(core.copy_selection(ids.clone(), query.clone(), true, false)).unwrap();
     assert_eq!(fixture.clipboard.snapshot(), text(&paths.join("\n")));
     assert!(copy_in(&core, fixture.clipboard.snapshot()).is_none());
 
-    block_on(core.copy_selection(ids, query, false)).unwrap();
+    block_on(core.copy_selection(ids, query, false, false)).unwrap();
     assert_eq!(
         fixture.clipboard.snapshot(),
         MemoryState {
@@ -1044,6 +1045,50 @@ fn file_selection_can_write_paths_without_changing_ordinary_copy() {
             ..Default::default()
         }
     );
+}
+
+// 开着「粘贴文件为路径」：聊天目录里的文件默认粘贴文件本身，显式纯文本粘贴仍给路径；别处的文件照设置给路径。
+#[test]
+fn chat_files_paste_as_files_despite_the_path_setting() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    block_on(core.update_settings(json!({"clipboard": {"content": {
+        "pasteFilesAsPath": true
+    }}})))
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let add = |folder: &str, name: &str| {
+        let folder = dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, name).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let files = MemoryState {
+            files: Some(vec![path.clone()]),
+            ..Default::default()
+        };
+        (copy_in(&core, files.clone()).unwrap(), path, files)
+    };
+    let (wechat, wechat_path, wechat_files) = add("xwechat_files/wxid_x/msg/video", "a.mp4");
+    let (qq, _, qq_files) = add("Tencent Files/10000/nt_qq/nt_data/Video", "b.mp4");
+    let (other, other_path, _) = add("Videos", "c.mp4");
+
+    block_on(core.prepare_paste(&wechat, false)).unwrap();
+    assert_eq!(fixture.clipboard.snapshot(), wechat_files);
+    block_on(core.prepare_paste(&qq, false)).unwrap();
+    assert_eq!(fixture.clipboard.snapshot(), qq_files);
+    block_on(core.prepare_paste(&wechat, true)).unwrap();
+    assert_eq!(fixture.clipboard.snapshot(), text(&wechat_path));
+    block_on(core.prepare_paste(&other, false)).unwrap();
+    assert_eq!(fixture.clipboard.snapshot(), text(&other_path));
+
+    let paste = |ids: [&String; 2]| {
+        let ids = ids.map(String::clone).to_vec();
+        block_on(core.copy_selection(ids, ClipboardItemQuery::default(), false, true)).unwrap();
+        fixture.clipboard.snapshot()
+    };
+    assert_eq!(paste([&wechat, &qq]).files.unwrap().len(), 2);
+    assert!(paste([&wechat, &other]).files.is_none());
 }
 
 #[test]
@@ -1064,6 +1109,7 @@ fn mixed_selection_is_refused_without_writing() {
     assert!(block_on(core.copy_selection(
         vec![first, image.clone()],
         ClipboardItemQuery::default(),
+        false,
         false
     ))
     .is_err());

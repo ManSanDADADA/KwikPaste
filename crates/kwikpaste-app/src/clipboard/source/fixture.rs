@@ -395,7 +395,7 @@ fn fixture_preview(item: &ListItem, thumbnails: &Path, text_view: PreviewTextVie
             updated_at: item.created_at,
             size: text
                 .as_deref()
-                .map(|text| i64::try_from(text.encode_utf16().count()).unwrap_or(i64::MAX)),
+                .map(|text| i64::try_from(text.len()).unwrap_or(i64::MAX)),
             text,
             document: None,
             image_exists: image_path.is_some(),

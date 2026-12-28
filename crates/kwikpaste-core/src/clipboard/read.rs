@@ -296,23 +296,28 @@ fn is_app_cache_file(path: &str, temp_dir: Option<&Path>) -> bool {
         || (cfg!(windows) && is_windows_app_image(path))
 }
 
-/// Windows 上的应用缓存图片：路径里有微信的数据目录（4.x `xwechat_files`、3.9 `WeChat Files`）或 QQ 的数据
-/// 目录（`Tencent Files\<QQ 号>\nt_qq`）。这些目录常被用户搬到别的盘，所以按目录名匹配而不是固定根。
+/// `path` 是否在微信的数据目录（4.x `xwechat_files`、3.9 `WeChat Files`）或 QQ 的数据目录
+/// （`Tencent Files\<QQ 号>\nt_qq`）里。这些目录常被用户搬到别的盘，所以按目录名匹配而不是固定根。
+pub(crate) fn is_chat_file(path: &str) -> bool {
+    Path::new(path).components().any(|part| {
+        ["xwechat_files", "WeChat Files", "nt_qq"]
+            .iter()
+            .any(|dir| part.as_os_str().eq_ignore_ascii_case(dir))
+    })
+}
+
+/// Windows 上的应用缓存图片：在聊天软件的数据目录（[`is_chat_file`]）下。
 /// 官方微信输入法把手机传来的图片放在 `WeType\ClipboardTmp`，收到下一张就删掉上一张。
 /// 动图（GIF、APNG，如微信表情）照常按文件收录：转成图片记录只剩第一帧。
 fn is_windows_app_image(path: &str) -> bool {
     if !is_image_path(path) {
         return false;
     }
+    let in_chat_dir = is_chat_file(path);
     let path = Path::new(path);
     if is_animated(path) {
         return false;
     }
-    let in_chat_dir = path.components().any(|part| {
-        ["xwechat_files", "WeChat Files", "nt_qq"]
-            .iter()
-            .any(|dir| part.as_os_str().eq_ignore_ascii_case(dir))
-    });
     let in_wetype_tmp = path.parent().is_some_and(|dir| {
         dir.file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case("ClipboardTmp"))

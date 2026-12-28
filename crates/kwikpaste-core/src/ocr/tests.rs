@@ -924,6 +924,40 @@ fn ocr_search_matches_rows_totals_select_all_and_flags_with_same_predicate() {
 }
 
 #[test]
+fn image_results_distinguish_note_matches_from_ocr_without_duplicates() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let both = seed(&fixture, &core, "both", 1_800_000_003);
+    let note = seed(&fixture, &core, "note", 1_800_000_002);
+    let empty = seed(&fixture, &core, "empty", 1_800_000_001);
+    for image in [&both, &note, &empty] {
+        block_on(core.update_note(&image.id, Some("项目单".into()))).unwrap();
+    }
+    save_outcome(&fixture, &core, &both, &done("截图上的项目单"));
+    save_outcome(&fixture, &core, &note, &done("无关文字"));
+    save_outcome(&fixture, &core, &empty, &done(""));
+    enable(&core);
+
+    for keyword in ["项目", "项目单"] {
+        let query = ClipboardItemQuery {
+            keyword: Some(keyword.into()),
+            limit: 3,
+            ..Default::default()
+        };
+        let page = block_on(core.list_items(query.clone())).unwrap();
+        assert_eq!(page.total, 3);
+        assert_eq!(block_on(core.list_item_refs(query)).unwrap().len(), 3);
+        let rows = page.list;
+        assert_eq!(rows[0].item.id, "both");
+        assert!(rows[0].image_text_matched && rows[0].image_text_snippet.is_some());
+        assert!(rows[1].has_image_text && !rows[1].image_text_matched);
+        assert!(rows[1].image_text_snippet.is_none());
+        assert!(!rows[2].has_image_text);
+    }
+    block_on(core.shutdown()).unwrap();
+}
+
+#[test]
 fn copy_image_text_is_recorded_as_a_new_copy() {
     let fixture = Fixture::new();
     let core = fixture.start();

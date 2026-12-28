@@ -43,12 +43,14 @@ const PULSE_MAX_FPS: f32 = 10.;
 const PULSE_PERIOD: Duration = Duration::from_secs(2);
 
 /// 渲染卡片需要的环境。
-pub struct CardEnv<'a> {
+#[derive(Clone, Copy)]
+pub struct CardEnv {
     pub tokens: &'static SemanticTokens,
     pub components: &'static ComponentTokens,
     /// 快捷信息按类型的颜色；关掉「快捷信息颜色」时为 `None`。
     pub snippet_colors: Option<SnippetTokens>,
-    pub layout: &'a LayoutSpec,
+    pub layout: LayoutSpec,
+    pub a11y: bool,
     pub now: DateTime<Local>,
     pub reduce_motion: bool,
     /// 「在卡片上显示译文」开着（设置 `extensions.translate.showOnCards`）。
@@ -134,13 +136,13 @@ const SNIPPET_TOOLTIP_MIN_CHARS: usize = 32;
 
 /// 一行卡片（含外层间距）。返回的元素带 id，调用方再挂交互。
 pub fn card(
-    env: &CardEnv<'_>,
+    env: &CardEnv,
     item: &ListItem,
     index: usize,
     mut state: CardState,
 ) -> gpui::Stateful<Div> {
     let tokens = env.tokens;
-    let layout = env.layout;
+    let layout = &env.layout;
     let links = state.on_link.is_some();
     let body = content(env, item, index, &mut state);
     let effects = state.effects;
@@ -207,7 +209,7 @@ pub fn card(
                 env,
                 item,
                 hint,
-                state.app_icon.clone(),
+                state.app_icon,
                 actions.map(|actions| {
                     div()
                         .flex()
@@ -219,7 +221,7 @@ pub fn card(
                 status_marks(tokens, favorite, pinned, sensitive, effects),
             ))
             .child(body)
-            .children(snippets(env, item, 0, links, on_snippet))
+            .children(snippets(env, item, links, on_snippet))
     } else {
         frame
             .items_start()
@@ -240,7 +242,7 @@ pub fn card(
                     .min_w_0()
                     .gap(space((2.) / 4.))
                     .child(body)
-                    .children(snippets(env, item, 0, links, on_snippet)),
+                    .children(snippets(env, item, links, on_snippet)),
             )
             .when(favorite || pinned || sensitive, |frame| {
                 frame.child(status_marks(tokens, favorite, pinned, sensitive, effects))
@@ -289,14 +291,14 @@ pub fn card(
     let row = if lifted {
         div().id((id, "reorder-ghost"))
     } else {
-        div()
-            .id(id)
-            .role(gpui::Role::ListBoxOption)
-            .aria_label(accessibility_name(item, &env.now))
-            .aria_selected(state.active)
-            .aria_position_in_set(state.position)
-            .aria_size_of_set(state.set_size)
-            .when(state.active, |row| row.aria_active_descendant())
+        div().id(id).when(env.a11y, |row| {
+            row.role(gpui::Role::ListBoxOption)
+                .aria_label(accessibility_name(item, &env.now))
+                .aria_selected(state.active)
+                .aria_position_in_set(state.position)
+                .aria_size_of_set(state.set_size)
+                .when(state.active, |row| row.aria_active_descendant())
+        })
     };
 
     row.relative()
@@ -321,9 +323,9 @@ pub fn card(
 }
 
 /// 未加载行的骨架：照两行文本卡片画（1.x `renderPlaceholderItem`），标准档高 84 px。
-pub fn placeholder(env: &CardEnv<'_>) -> AnyElement {
+pub fn placeholder(env: &CardEnv) -> AnyElement {
     let tokens = env.tokens;
-    let layout = env.layout;
+    let layout = &env.layout;
     let bar = |width: gpui::DefiniteLength| {
         div()
             .h(space((12.) / 4.))
@@ -438,7 +440,7 @@ fn is_wetype_origin(item: &ListItem) -> bool {
 }
 
 fn meta(
-    env: &CardEnv<'_>,
+    env: &CardEnv,
     item: &ListItem,
     hint: Option<SharedString>,
     app_icon_state: Option<Visual>,
@@ -505,7 +507,7 @@ fn meta(
 
 /// 来源图标；按住修饰键时叠一个数字角标，图标本身隐去（1.x `KeyHint` 包着来源图标）。
 fn hinted_icon(
-    env: &CardEnv<'_>,
+    env: &CardEnv,
     item: &ListItem,
     hint: Option<SharedString>,
     app_icon_state: Option<Visual>,
@@ -535,7 +537,7 @@ fn hinted_icon(
 }
 
 /// 类型标签：识别出的子类型（链接、邮箱、颜色、路径）画成淡色底的彩色小胶囊，其余是次级文字。
-fn type_tag(env: &CardEnv<'_>, key: TypeKey) -> Div {
+fn type_tag(env: &CardEnv, key: TypeKey) -> Div {
     let tag = match key {
         TypeKey::Url => env.components.kind_tag.link,
         TypeKey::Email => env.components.kind_tag.email,
@@ -595,7 +597,7 @@ pub fn accessibility_name(item: &ListItem, now: &DateTime<Local>) -> SharedStrin
 
 /// 来源应用图标；同步来的记录用设备平台图标；都没有时是快贴的图标（1.x 的顺序）。
 /// 头部行里配 12 px 的小字用 14 px，紧凑密度里和正文并排用 16 px，三种来源同一尺寸。
-fn app_icon(env: &CardEnv<'_>, item: &ListItem, state: Option<Visual>) -> AnyElement {
+fn app_icon(env: &CardEnv, item: &ListItem, state: Option<Visual>) -> AnyElement {
     let size = if env.layout.header_row {
         space((14.) / 4.)
     } else {
@@ -650,7 +652,7 @@ pub fn logo() -> Arc<Image> {
     LOGO.clone()
 }
 
-fn content(env: &CardEnv<'_>, item: &ListItem, index: usize, state: &mut CardState) -> AnyElement {
+fn content(env: &CardEnv, item: &ListItem, index: usize, state: &mut CardState) -> AnyElement {
     // 有备注时显示备注；悬停且开了“显示原文”时换回原内容（1.x `NoteContentSwitcher`）。
     if let Some(note) = &item.note
         && !state.show_original
@@ -701,7 +703,7 @@ fn shared(text: &Arc<str>) -> SharedString {
     SharedString::from(text)
 }
 
-fn text_body(env: &CardEnv<'_>, item: &ListItem, on_link: Option<LinkHandler>) -> AnyElement {
+fn text_body(env: &CardEnv, item: &ListItem, on_link: Option<LinkHandler>) -> AnyElement {
     let tokens = env.tokens;
     if item.sub_kind == Some(SubKind::Color)
         && let Some(value) = &item.color_preview
@@ -760,7 +762,7 @@ fn text_body(env: &CardEnv<'_>, item: &ListItem, on_link: Option<LinkHandler>) -
 
 /// 原文下面的译文：次级文字色，前面一个小图标，最多两行；翻译中时是一行淡色的提示。
 /// 备注盖住正文时走不到这里，所以显示备注的卡片没有译文块。
-fn translation_block(env: &CardEnv<'_>, item: &ListItem) -> Option<AnyElement> {
+fn translation_block(env: &CardEnv, item: &ListItem) -> Option<AnyElement> {
     if !env.translations {
         return None;
     }
@@ -797,7 +799,7 @@ fn translation_block(env: &CardEnv<'_>, item: &ListItem) -> Option<AnyElement> {
     )
 }
 
-fn note_annotation(env: &CardEnv<'_>, note: &Arc<str>) -> AnyElement {
+fn note_annotation(env: &CardEnv, note: &Arc<str>) -> AnyElement {
     div()
         .flex()
         .items_start()
@@ -831,14 +833,14 @@ fn note_line(note: &str) -> String {
 }
 
 fn image_body(
-    env: &CardEnv<'_>,
+    env: &CardEnv,
     item: &ListItem,
     index: usize,
     image: Option<Visual>,
     opacity: f32,
 ) -> AnyElement {
     let tokens = env.tokens;
-    let Some(target) = image_target(item, env.layout) else {
+    let Some(target) = image_target(item, &env.layout) else {
         return div().into_any_element();
     };
     let (width, height) = (
@@ -925,7 +927,7 @@ fn image_body(
 }
 
 /// 搜索靠图片里的文字命中时，缩略图下面的一行命中片段，关键词用强调色标出。
-fn image_text_line(env: &CardEnv<'_>, snippet: &TextSnippet) -> AnyElement {
+fn image_text_line(env: &CardEnv, snippet: &TextSnippet) -> AnyElement {
     let tokens = env.tokens;
     let text = SharedString::from(snippet.text.clone());
     let matched = snippet.matched.clone();
@@ -964,7 +966,7 @@ fn image_text_line(env: &CardEnv<'_>, snippet: &TextSnippet) -> AnyElement {
         .into_any_element()
 }
 
-fn files_body(env: &CardEnv<'_>, rows: &[FileRow], file_icons: &[Option<Visual>]) -> AnyElement {
+fn files_body(env: &CardEnv, rows: &[FileRow], file_icons: &[Option<Visual>]) -> AnyElement {
     let tokens = env.tokens;
 
     div()
@@ -1005,11 +1007,10 @@ fn files_body(env: &CardEnv<'_>, rows: &[FileRow], file_icons: &[Option<Visual>]
 }
 
 /// 卡片下方的快捷信息：一行放得下的片段，放不下的整个隐藏（1.x `QuickSnippets`）。
-/// `marks` 是右下角水印的个数，给水印留出位置；`links` 时链接、邮箱显示成链接，点了打开。
+/// `links` 时链接、邮箱显示成链接，点了打开。
 fn snippets(
-    env: &CardEnv<'_>,
+    env: &CardEnv,
     item: &ListItem,
-    marks: usize,
     links: bool,
     on_pick: Option<SnippetHandler>,
 ) -> Option<AnyElement> {
@@ -1017,12 +1018,6 @@ fn snippets(
         return None;
     }
     let tokens = env.tokens;
-    let reserve = match marks {
-        0 => 0.,
-        1 => 24.,
-        _ => 44.,
-    };
-
     Some(
         div()
             .flex()
@@ -1030,13 +1025,13 @@ fn snippets(
             .h(space((24.) / 4.))
             .gap(space(1.))
             .overflow_hidden()
-            .pr(space((reserve) / 4.))
             .children(
                 item.quick_snippets
                     .iter()
                     .enumerate()
                     .map(|(index, snippet)| {
-                        let long = snippet.text.chars().count() >= SNIPPET_TOOLTIP_MIN_CHARS;
+                        let text: Arc<str> = Arc::from(snippet.text.as_str());
+                        let long = text.chars().nth(SNIPPET_TOOLTIP_MIN_CHARS - 1).is_some();
                         let openable = snippet_open_url(snippet.kind, &snippet.text).is_some();
                         let open = links && openable;
                         let chip = div()
@@ -1065,15 +1060,14 @@ fn snippets(
                                     .when(open, |text| {
                                         text.text_color(tokens.accent.text).underline()
                                     })
-                                    .child(SharedString::from(snippet.text.clone()))
-                                    .when(long && on_pick.is_some(), |text| {
-                                        text.kp_tooltip(SharedString::from(snippet.text.clone()))
+                                    .child(SharedString::from(&text))
+                                    .when(long && on_pick.is_some(), |label| {
+                                        label.kp_tooltip(SharedString::from(&text))
                                     }),
                             );
                         let Some(on_pick) = on_pick.clone() else {
                             return chip.into_any_element();
                         };
-                        let text: Arc<str> = Arc::from(snippet.text.as_str());
                         let kind = snippet.kind;
                         let on_hover = on_pick.clone();
                         let hover_text = text.clone();

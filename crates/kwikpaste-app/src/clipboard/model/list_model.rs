@@ -390,7 +390,27 @@ impl ListModel {
         }
     }
 
-    /// 1.x `fetchRange` 的判定部分：对齐、跳过已加载或正在加载的范围，登记新请求。
+    /// 合并连续缺页，优先补视口所在的一段。其它空缺在下一帧继续补。
+    fn missing_pages(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let mut gap: Option<Range<usize>> = None;
+        for start in range.clone().step_by(PAGE_SIZE) {
+            let end = (start + PAGE_SIZE).min(range.end);
+            if self.loading.iter().any(|loading| loading.contains(&start))
+                || (start..end).all(|index| self.items.contains_key(&index))
+            {
+                continue;
+            }
+
+            match &mut gap {
+                Some(gap) if gap.end == start => gap.end = end,
+                Some(gap) if gap.end > self.view.start => break,
+                _ => gap = Some(start..end),
+            }
+        }
+        gap
+    }
+
+    /// 普通预取只补缺页，排序变化或删除后的强制刷新仍覆盖整个范围。
     fn fetch(
         &mut self,
         raw_start: i64,
@@ -398,18 +418,9 @@ impl ListModel {
         force: bool,
         replace: bool,
     ) -> Option<FetchRequest> {
-        let range = normalize_fetch_range(raw_start, raw_end, self.total)?;
+        let mut range = normalize_fetch_range(raw_start, raw_end, self.total)?;
         if !force {
-            if range.clone().all(|index| self.items.contains_key(&index)) {
-                return None;
-            }
-            if self
-                .loading
-                .iter()
-                .any(|loading| loading.start <= range.start && loading.end >= range.end)
-            {
-                return None;
-            }
+            range = self.missing_pages(range)?;
         }
 
         self.loading.push(range.clone());
@@ -572,6 +583,44 @@ mod tests {
         load(&mut model, &ids, 0, &request);
         assert_eq!(model.load_range(100..110), None, "already cached");
         assert_eq!(model.get(105).map(|item| &*item.id), Some("r105"));
+    }
+
+    #[test]
+    fn prefetch_skips_cached_and_in_flight_pages_even_when_responses_arrive_reversed() {
+        let ids = backend(112);
+        let mut model = ListModel::new();
+        let first = model.reset_and_reload();
+        load(&mut model, &ids, 0, &first);
+
+        let next = model.load_range(0..10).unwrap();
+        assert_eq!(next.range, 30..60);
+        let further = model.load_range(25..35).unwrap();
+        assert_eq!(further.range, 60..90);
+        assert_eq!(model.load_range(30..40), None);
+
+        load(&mut model, &ids, 0, &further);
+        load(&mut model, &ids, 0, &next);
+        let last = model.load_range(85..95).unwrap();
+        assert_eq!(last.range, 90..112);
+        load(&mut model, &ids, 0, &last);
+        assert_eq!(model.cached_rows(), ids.len());
+        assert_eq!(model.load_range(30..40), None);
+    }
+
+    #[test]
+    fn visible_gap_precedes_prefetch_and_failed_pages_can_retry() {
+        let ids = backend(300);
+        let mut model = ListModel::new();
+        let first = model.reset_and_reload();
+        load(&mut model, &ids, 0, &first);
+        let middle = model.load_range(90..100).unwrap();
+        assert_eq!(middle.range, 60..150);
+
+        let gap = model.load_range(65..155).unwrap();
+        assert_eq!(gap.range, 150..210);
+        assert!(!model.fail(&gap));
+        assert_eq!(model.load_range(65..155), Some(gap));
+        assert_eq!(model.load_range(65..155).unwrap().range, 30..60);
     }
 
     #[test]

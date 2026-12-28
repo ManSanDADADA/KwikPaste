@@ -7,6 +7,9 @@ mod screenshot;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+
+use anyhow::Context;
 use sqlx::SqlitePool;
 
 pub use config::TranslateAiConfig;
@@ -184,33 +187,49 @@ pub(crate) async fn load(
     ))
 }
 
-/// 列表视图补上译文开头、翻译中标记和翻译动作。扩展没启用时不查库。
-pub(crate) async fn attach_view(
+/// 按页取可翻译记录的译文开头。长度按原文计算，译文只认当前内容哈希。
+pub(crate) async fn attach_views(
     core: &CoreInner,
     pool: &SqlitePool,
-    view: &mut ClipboardItemView,
+    views: &mut [ClipboardItemView],
 ) -> Result<()> {
-    if !eligible(&view.item) || core.extensions.resolve("translate").is_none() {
+    if core.extensions.resolve("translate").is_none() {
         return Ok(());
     }
-    // 列表行不带全文：字符数和译文开头在库里取。
-    let row: Option<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT LENGTH(CASE WHEN i.sub_kind IN ('html', 'rtf') THEN COALESCE(i.search_text, i.content) ELSE i.content END), \
-         (SELECT substr(t.text, 1, ?) FROM item_translations t WHERE t.item_id = i.id AND t.source_hash = i.content_hash) \
-         FROM clipboard_items i WHERE i.id = ?",
-    )
-    .bind(CARD_CHARS)
-    .bind(&view.item.id)
-    .fetch_optional(pool)
-    .await
-    .map_err(anyhow::Error::from)?;
-    let Some((chars, translation)) = row else {
-        return Ok(());
-    };
-    if !(1..=MAX_CHARS as i64).contains(&chars) {
+    let ids: Vec<_> = views
+        .iter()
+        .filter(|view| eligible(&view.item))
+        .map(|view| view.item.id.as_str())
+        .collect();
+    if ids.is_empty() {
         return Ok(());
     }
 
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT i.id, substr(t.text, 1, ?) FROM clipboard_items i \
+         LEFT JOIN item_translations t ON t.item_id = i.id AND t.source_hash = i.content_hash \
+         WHERE i.id IN (SELECT value FROM json_each(?)) \
+         AND LENGTH(CASE WHEN i.sub_kind IN ('html', 'rtf') THEN COALESCE(i.search_text, i.content) \
+             ELSE i.content END) BETWEEN 1 AND ?",
+    )
+    .bind(CARD_CHARS)
+    .bind(serde_json::to_string(&ids).context("failed to serialize translation ids")?)
+    .bind(MAX_CHARS as i64)
+    .fetch_all(pool)
+    .await
+    .context("failed to read translations for list")?;
+
+    let mut translations: HashMap<_, _> = rows.into_iter().collect();
+    for view in views {
+        if let Some(translation) = translations.remove(&view.item.id) {
+            attach_view(core, view, translation);
+        }
+    }
+    Ok(())
+}
+
+/// 当前条目可翻译，按已有译文和排队状态补上卡片动作。
+fn attach_view(core: &CoreInner, view: &mut ClipboardItemView, translation: Option<String>) {
     view.translating = core.translate.pending(&view.item.id);
     let actions: &[ClipboardAction] = if translation.is_some() {
         &[
@@ -234,7 +253,6 @@ pub(crate) async fn attach_view(
         .map_or(view.available_actions.len(), |index| index + 1);
     view.available_actions
         .splice(at..at, actions.iter().copied());
-    Ok(())
 }
 
 /// 把译文写进剪贴板。这是新内容，不登记回环抑制：监听会把它记成一条新的文本记录，

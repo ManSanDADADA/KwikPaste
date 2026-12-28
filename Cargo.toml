@@ -157,6 +157,13 @@ opt-level = "z"
 panic = "abort"
 strip = true
 
+# GPUI 的列表预绘制每帧都要重排可见行，布局与文字测量优先优化速度。
+[profile.release.package.gpui-pre]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
 [profile.release.package.image]
 opt-level = 3
 

@@ -43,7 +43,7 @@ use crate::{
                 SNIPPET_CHIP_PADDING_X, SNIPPET_PART_GAP, SNIPPETS_MAX_HEIGHT, SNIPPETS_PADDING_Y,
                 TEXT_PADDING_X, TEXT_ROW_HEIGHT, TRANSLATION_BAR_HEIGHT,
                 TRANSLATION_BODY_MAX_HEIGHT, TRANSLATION_PADDING_BOTTOM, WORDS_BAR_HEIGHT,
-                WordSelection, format_bytes, utf16_range, wheel_zoom,
+                WordSelection, character_count, format_bytes, utf16_range, wheel_zoom,
             },
             translation::{language_name, provider_name},
         },
@@ -510,32 +510,14 @@ impl PreviewPanel {
                     },
                 ),
                 ClipboardKind::Image => (t("preview:title.image"), image_meta(payload)),
-                ClipboardKind::Text if self.image_text == Some(ImageTextView::Text) => {
-                    let units = payload
-                        .text
-                        .as_deref()
-                        .map_or(0, |text| text.encode_utf16().count());
-                    (
-                        t("preview:title.imageText"),
-                        t_count(
-                            "preview:meta.characters",
-                            i64::try_from(units).unwrap_or(i64::MAX),
-                            &[],
-                        ),
-                    )
-                }
                 ClipboardKind::Text => {
-                    let count = payload.size.unwrap_or_else(|| {
-                        let units = payload
-                            .text
-                            .as_deref()
-                            .map_or(0, |text| text.encode_utf16().count());
-                        i64::try_from(units).unwrap_or(i64::MAX)
-                    });
-                    (
-                        t("preview:title.text"),
-                        t_count("preview:meta.characters", count, &[]),
-                    )
+                    let title = if self.image_text == Some(ImageTextView::Text) {
+                        t("preview:title.imageText")
+                    } else {
+                        t("preview:title.text")
+                    };
+                    let count = character_count(payload.text.as_deref().unwrap_or_default());
+                    (title, t_count("preview:meta.characters", count, &[]))
                 }
             },
         };

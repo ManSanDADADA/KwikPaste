@@ -1,7 +1,6 @@
 //! 单条记录的操作：写回剪贴板（复制、粘贴前准备、片段、快速粘贴）、手动读取、收藏置顶备注分组、
 //! 删除与清空、链接与文件定位、图片另存。
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -18,8 +17,9 @@ use crate::clipboard::{
 use crate::db::items::{
     clear_items, delete_item, delete_items, find_item_by_id, find_item_id_at,
     increment_item_use_count, list_item_refs, mark_item_favorite, reorder_item,
-    restore_item_original_content, toggle_item_favorite, toggle_item_pinned, touch_item_last_used,
-    update_item_group, update_item_note, update_item_text_content, ReorderAnchor, ReorderSection,
+    restore_item_original_content, selected_items, toggle_item_favorite, toggle_item_pinned,
+    touch_item_last_used, update_item_group, update_item_note, update_item_text_content,
+    ReorderAnchor, ReorderSection,
 };
 use crate::db::models::{
     ClipboardGroupFilter, ClipboardItem, ClipboardItemQuery, ClipboardItemRef, ClipboardKind,
@@ -31,6 +31,7 @@ use crate::events::CoreEvent;
 use crate::i18n::commands::{label, Key};
 use crate::presenter::ClipboardItemView;
 use crate::root::{Core, CoreInner};
+use crate::settings::Content;
 use crate::sync::remote::{self, MetaChange};
 
 /// 复制写回后的结果。
@@ -155,6 +156,12 @@ pub(crate) fn should_write_plain_for_paste(
         || kind == ClipboardKind::Files && paste_files_as_path
 }
 
+/// 默认粘贴时，这份换行分隔的文件列表是否按「粘贴文件为路径」设置写成路径文本。
+/// 全是微信、QQ 聊天里的文件时不写路径：那是聊天软件内部的缓存位置，粘贴出来没有用。
+fn pastes_files_as_path(content: &Content, files: &str) -> bool {
+    content.paste_files_as_path && !files.split('\n').all(clipboard::is_chat_file)
+}
+
 /// 决定一次全局纯文本粘贴要写入的文本；空文本和图片返回 `None`。
 /// 文本去掉末尾空白，与列表里的纯文本写回一致（Excel 复制的文本自带结尾换行）。
 pub fn plain_paste_decision(payload: &ClipboardPayload) -> Option<String> {
@@ -274,17 +281,11 @@ async fn merge_selection(
     ids: Vec<String>,
     query: &ClipboardItemQuery,
 ) -> Result<Option<(Vec<ClipboardItem>, MergedSelection)>> {
-    let ids: HashSet<_> = ids.into_iter().collect();
     if ids.len() < 2 {
         return Ok(None);
     }
 
-    let mut items = Vec::new();
-    for item_ref in list_item_refs(pool, query).await? {
-        if ids.contains(&item_ref.id) {
-            items.push(find_required(pool, &item_ref.id).await?);
-        }
-    }
+    let items = selected_items(pool, query, &ids).await?;
     if items.len() < 2 {
         return Ok(None);
     }
@@ -491,13 +492,15 @@ impl Core {
     }
 
     /// 把多选合并后一次写回：文本写成一段纯文本，图片 / 文件写成一份文件列表，逐条记录复用。
-    /// `files_as_paths` 将全文件选区写成换行分隔的路径文本，不改变图片的写回方式。
+    /// 全文件选区在 `plain` 时写成换行分隔的路径文本，`pasting`（写回后要粘贴）时还按「粘贴文件为路径」设置；
+    /// 两者都不改变图片的写回方式。
     /// 不足两条时不写剪贴板，返回 `None`，调用方继续原来的单条操作。`query` 必须与列表一致。
     pub async fn copy_selection(
         &self,
         ids: Vec<String>,
         mut query: ClipboardItemQuery,
-        files_as_paths: bool,
+        plain: bool,
+        pasting: bool,
     ) -> Result<Option<CopyOutcome>> {
         let core = self.clone();
         self.hop(async move {
@@ -506,22 +509,26 @@ impl Core {
             let Some((items, merged)) = merge_selection(&core.0, &pool, ids, &query).await? else {
                 return Ok(None);
             };
+            let content = core.settings().clipboard.content;
 
             match merged {
                 MergedSelection::Text(text) => write_fragment(&core.0, &text)?,
-                MergedSelection::Files(paths)
-                    if files_as_paths
-                        && items.iter().all(|item| item.kind == ClipboardKind::Files) =>
-                {
-                    write_fragment(&core.0, &paths.join("\n"))?;
+                MergedSelection::Files(paths) => {
+                    let text = paths.join("\n");
+                    if items.iter().all(|item| item.kind == ClipboardKind::Files)
+                        && (plain || pasting && pastes_files_as_path(&content, &text))
+                    {
+                        write_fragment(&core.0, &text)?;
+                    } else {
+                        write_file_list(&core.0, paths)?;
+                    }
                 }
-                MergedSelection::Files(paths) => write_file_list(&core.0, paths)?,
             }
             for item in items {
                 mark_item_reused_if_enabled(&core.0, &pool, &item.id, item.kind).await?;
             }
             Ok(Some(CopyOutcome {
-                hide_window: core.settings().clipboard.content.copy_then_hide_window,
+                hide_window: content.copy_then_hide_window,
             }))
         })
         .await
@@ -588,7 +595,7 @@ impl Core {
                 plain,
                 item.kind,
                 content.paste_plain,
-                content.paste_files_as_path,
+                pastes_files_as_path(&content, &item.content),
             );
 
             write_item(&core.0, item.clone(), write_plain).await?;
@@ -720,7 +727,7 @@ impl Core {
                 false,
                 item.kind,
                 content.paste_plain,
-                content.paste_files_as_path,
+                pastes_files_as_path(&content, &item.content),
             );
 
             write_item(&core.0, item.clone(), write_plain).await?;

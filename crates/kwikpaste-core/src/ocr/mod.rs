@@ -656,33 +656,36 @@ impl Core {
     }
 }
 
-/// 以同一设置快照补齐 UI 契约，不在 OCR 关闭时访问派生表。
-pub(crate) async fn attach_view(
+/// 按页补齐图片的文字操作和命中片段，OCR 关闭时不访问派生表。
+pub(crate) async fn attach_views(
     pool: &sqlx::SqlitePool,
-    view: &mut crate::presenter::ClipboardItemView,
+    views: &mut [crate::presenter::ClipboardItemView],
     query: &crate::db::models::ClipboardItemQuery,
 ) -> Result<()> {
     use crate::presenter::ClipboardAction;
-    if !query.ocr_enabled || view.item.kind != crate::db::models::ClipboardKind::Image {
+    if !query.ocr_enabled {
         return Ok(());
     }
-    let (has_text, matched) =
-        crate::db::items::image_text_flags(pool, &view.item.id, query.keyword.as_deref()).await?;
-    view.has_image_text = has_text;
-    view.image_text_matched = matched;
-    if matched {
-        if let Some(keyword) = query.keyword.as_deref() {
-            let text: Option<String> = sqlx::query_scalar(
-                "SELECT text FROM image_texts WHERE item_id = ? AND status = 'done'",
-            )
-            .bind(&view.item.id)
-            .fetch_optional(pool)
-            .await
-            .map_err(anyhow::Error::from)?;
-            view.image_text_snippet = text.and_then(|text| snippet(&text, keyword));
-        }
+
+    let ids: Vec<_> = views
+        .iter()
+        .filter(|view| view.item.kind == crate::db::models::ClipboardKind::Image)
+        .map(|view| view.item.id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
     }
-    if has_text {
+    let keyword = query.keyword.as_deref();
+    let mut texts = crate::db::items::list_image_texts(pool, &ids, keyword).await?;
+    for view in views {
+        let Some(matched) = texts.remove(&view.item.id) else {
+            continue;
+        };
+        view.has_image_text = true;
+        if let (Some(text), Some(keyword)) = (matched, keyword) {
+            view.image_text_matched = true;
+            view.image_text_snippet = snippet(&text, keyword);
+        }
         if let Some(index) = view
             .available_actions
             .iter()

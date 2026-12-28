@@ -511,8 +511,8 @@ mod tests {
         assert_eq!(outcome, NavOutcome::NeedsLoad { index: 30 });
         assert_eq!(
             request.map(|request: FetchRequest| request.range),
-            Some(0..90),
-            "30 ± preload, aligned"
+            Some(30..90),
+            "the first page is already cached"
         );
         assert_eq!(controller.selected().map(|id| &**id), Some("r29"));
     }

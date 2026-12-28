@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::Context;
 use blake3::Hasher;
 use chrono::Utc;
@@ -195,7 +197,11 @@ pub async fn query_items_page(
 ) -> Result<(Vec<ClipboardItem>, i64)> {
     let keyword = KeywordFilter::from_keyword(q.keyword.as_deref());
     let items = fetch_items(pool, q, keyword.clone()).await?;
-    let total = fetch_items_count(pool, q, keyword).await?;
+    let total = if q.offset == 0 && (items.len() as i64) < q.limit {
+        items.len() as i64
+    } else {
+        fetch_items_count(pool, q, keyword).await?
+    };
     Ok((items, total))
 }
 
@@ -640,12 +646,7 @@ pub async fn list_item_refs(
         "SELECT clipboard_items.id, clipboard_items.is_favorite, clipboard_items.is_pinned \
          FROM clipboard_items WHERE 1 = 1",
     );
-    push_filter_clauses(&mut qb, q, &keyword);
-    push_order_clause(
-        &mut qb,
-        q.sort,
-        q.group == Some(ClipboardGroupFilter::Favorite) || q.favorite == Some(true),
-    );
+    push_filter_and_order(&mut qb, q, &keyword);
 
     let refs = qb
         .build_query_as::<ClipboardItemRef>()
@@ -653,6 +654,29 @@ pub async fn list_item_refs(
         .await
         .context("failed to list clipboard item refs")?;
     Ok(refs)
+}
+
+/// 按当前视图顺序读取选中记录的全文。json_each 只占一个绑定参数，跨页全选也能一次排序去重。
+pub(crate) async fn selected_items(
+    pool: &SqlitePool,
+    q: &ClipboardItemQuery,
+    ids: &[String],
+) -> Result<Vec<ClipboardItem>> {
+    let mut qb = QueryBuilder::<Sqlite>::new(SELECT_ITEM);
+    qb.push(" WHERE id IN (SELECT value FROM json_each(")
+        .push_bind(serde_json::to_string(ids).context("failed to serialize selected ids")?)
+        .push("))");
+    push_filter_and_order(
+        &mut qb,
+        q,
+        &KeywordFilter::from_keyword(q.keyword.as_deref()),
+    );
+
+    Ok(qb
+        .build_query_as()
+        .fetch_all(pool)
+        .await
+        .context("failed to read selected items")?)
 }
 
 /// 一批删除的结果：删除行数、其中图片记录的落盘文件名（供调用方删图），
@@ -809,30 +833,44 @@ async fn fetch_items(
     Ok(items)
 }
 
-/// 拼装列表查询：过滤（含可选关键词匹配） + 排序（置顶恒前置） + 分页。
-/// 排序列与 `0003_list_sort_indexes` 的复合索引一一对应，改 ORDER BY 时同步改索引。
-/// 所有 bind 均传入拥有所有权/Copy 的值，避免 `QueryBuilder` 借用 `q` 引发的生命周期问题。
-fn push_list_query(qb: &mut QueryBuilder<Sqlite>, q: &ClipboardItemQuery, keyword: &KeywordFilter) {
-    qb.push(LIST_SELECT_ITEM);
-    qb.push(" WHERE 1 = 1");
-    push_filter_clauses(qb, q, keyword);
-    push_order_clause(
-        qb,
-        q.sort,
-        q.group == Some(ClipboardGroupFilter::Favorite) || q.favorite == Some(true),
-    );
+/// 每页 30 行时，前几页直接查比额外排序一次更快，跳过约 300 行后再延迟回表。
+const DEFERRED_PAGE_OFFSET: i64 = 300;
 
+/// 深分页先在排序索引上跳过前面的行，只为本页读取正文摘要和来源应用。
+fn push_list_query(qb: &mut QueryBuilder<Sqlite>, q: &ClipboardItemQuery, keyword: &KeywordFilter) {
+    let deep = q.offset >= DEFERRED_PAGE_OFFSET;
+    qb.push(LIST_SELECT_ITEM);
+    if deep {
+        qb.push(" WHERE clipboard_items.rowid IN (SELECT rowid FROM clipboard_items");
+    }
+    qb.push(" WHERE 1 = 1");
+    push_filter_and_order(qb, q, keyword);
     qb.push(" LIMIT ").push_bind(q.limit);
     qb.push(" OFFSET ").push_bind(q.offset);
+    if deep {
+        // IN 不保留子查询的顺序，按同一规则排列本页。
+        qb.push(")");
+        push_order_clause(qb, q);
+    }
 }
 
-/// 列表排序：置顶恒前置，其余按 `sort`。列表分页与 [`list_item_refs`] 共用，保证两边顺序一致。
-fn push_order_clause(qb: &mut QueryBuilder<Sqlite>, sort: ClipboardItemSort, favorite_tab: bool) {
+/// 列表、全选和合并选区共用过滤与排序，只有列表再追加分页。
+fn push_filter_and_order(
+    qb: &mut QueryBuilder<Sqlite>,
+    q: &ClipboardItemQuery,
+    keyword: &KeywordFilter,
+) {
+    push_filter_clauses(qb, q, keyword);
+    push_order_clause(qb, q);
+}
+
+/// 与 0007_manual_order 中的排序索引一致，置顶与收藏的手动顺序优先。
+fn push_order_clause(qb: &mut QueryBuilder<Sqlite>, q: &ClipboardItemQuery) {
     qb.push(" ORDER BY clipboard_items.is_pinned DESC, clipboard_items.pin_order DESC, ");
-    if favorite_tab {
+    if q.group == Some(ClipboardGroupFilter::Favorite) || q.favorite == Some(true) {
         qb.push("clipboard_items.favorite_order DESC, ");
     }
-    match sort {
+    match q.sort {
         ClipboardItemSort::CreatedAt => {
             qb.push("clipboard_items.created_at DESC");
         }
@@ -843,6 +881,8 @@ fn push_order_clause(qb: &mut QueryBuilder<Sqlite>, sort: ClipboardItemSort, fav
             qb.push("clipboard_items.use_count DESC, clipboard_items.created_at DESC");
         }
     }
+    // 排序值相同时沿用列表索引的行号顺序，避免按 id 查选区时改成主键顺序。
+    qb.push(", clipboard_items.rowid");
 }
 
 /// 统计满足同样过滤条件的总条数（不参与排序 / 分页），与 [`fetch_items`] 共用 [`push_filter_clauses`]。
@@ -890,28 +930,41 @@ fn push_filter_clauses(
     q: &ClipboardItemQuery,
     keyword: &KeywordFilter,
 ) {
-    if *keyword != KeywordFilter::None {
-        qb.push(" AND (");
-        match keyword {
-            KeywordFilter::Fts(expr) => {
-                qb.push("clipboard_items.rowid IN (SELECT rowid FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ")
-                    .push_bind(expr.clone()).push(")");
+    match keyword {
+        KeywordFilter::Fts(expr) => {
+            qb.push(" AND clipboard_items.rowid IN (SELECT rowid FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ")
+                .push_bind(expr.clone());
+            if q.ocr_enabled {
+                // CROSS JOIN 先查 FTS，否则 SQLite 会按 status 扫描所有图片，逐张执行 MATCH。
+                // 备注和 OCR 都命中时由外层 IN 去重。
+                qb.push(
+                    " UNION ALL SELECT i.rowid FROM image_texts_fts \
+                     CROSS JOIN image_texts t ON t.rowid = image_texts_fts.rowid \
+                     CROSS JOIN clipboard_items i ON i.id = t.item_id \
+                     WHERE i.kind = 'image' AND t.status = 'done' AND image_texts_fts MATCH ",
+                )
+                .push_bind(expr.clone());
             }
-            KeywordFilter::Like(kw) => {
-                let pattern = format!("%{kw}%");
-                qb.push("clipboard_items.search_text LIKE ")
-                    .push_bind(pattern.clone())
-                    .push(" ESCAPE '\\' OR clipboard_items.note LIKE ")
-                    .push_bind(pattern)
-                    .push(" ESCAPE '\\'");
+            qb.push(")");
+        }
+        KeywordFilter::Like(kw) => {
+            let pattern = format!("%{kw}%");
+            qb.push(" AND (clipboard_items.search_text LIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '\\' OR clipboard_items.note LIKE ")
+                .push_bind(pattern.clone())
+                .push(" ESCAPE '\\'");
+            if q.ocr_enabled {
+                qb.push(
+                    " OR clipboard_items.kind = 'image' AND clipboard_items.id IN (\
+                         SELECT item_id FROM image_texts WHERE status = 'done' AND text LIKE ",
+                )
+                .push_bind(pattern)
+                .push(" ESCAPE '\\')");
             }
-            KeywordFilter::None => {}
+            qb.push(")");
         }
-        if q.ocr_enabled {
-            qb.push(" OR ");
-            push_ocr_match(qb, keyword);
-        }
-        qb.push(")");
+        KeywordFilter::None => {}
     }
     // group（UI Tab）覆盖显式 kind；为 None 时回退到显式 kind（单测使用）。
     // 收藏可与分类叠加，所以显式 favorite 在各 Tab 下都生效。
@@ -972,13 +1025,18 @@ fn push_filter_clauses(
     }
 }
 
-/// OCR 匹配作为非相关子查询，FTS 一次求命中集合后用 item_id 主键关联。
-fn push_ocr_match(qb: &mut QueryBuilder<Sqlite>, keyword: &KeywordFilter) {
-    qb.push("clipboard_items.kind = 'image' AND clipboard_items.id IN (SELECT item_id FROM image_texts WHERE status = 'done' AND ");
-    match keyword {
+/// 只返回本页有识别文字的图片，命中关键词时才取正文。CROSS JOIN 让 SQLite
+/// 从这一页的 id 查主键，避免从 status 索引遍历全部已识别的图片。
+pub(crate) async fn list_image_texts(
+    pool: &SqlitePool,
+    ids: &[&str],
+    keyword: Option<&str>,
+) -> Result<HashMap<String, Option<String>>> {
+    let mut qb = QueryBuilder::<Sqlite>::new("SELECT item_id, CASE WHEN ");
+    match KeywordFilter::from_keyword(keyword) {
         KeywordFilter::Fts(expr) => {
-            qb.push("rowid IN (SELECT rowid FROM image_texts_fts WHERE image_texts_fts MATCH ")
-                .push_bind(expr.clone())
+            qb.push("image_texts.rowid IN (SELECT rowid FROM image_texts_fts WHERE image_texts_fts MATCH ")
+                .push_bind(expr)
                 .push(")");
         }
         KeywordFilter::Like(kw) => {
@@ -990,29 +1048,20 @@ fn push_ocr_match(qb: &mut QueryBuilder<Sqlite>, keyword: &KeywordFilter) {
             qb.push("0");
         }
     }
-    qb.push(")");
-}
 
-/// 展示层仅查询布尔值，不把识别正文装入列表；短词与分页/全选共享同一谓词。
-pub(crate) async fn image_text_flags(
-    pool: &SqlitePool,
-    id: &str,
-    keyword: Option<&str>,
-) -> Result<(bool, bool)> {
-    let keyword = KeywordFilter::from_keyword(keyword);
-    let mut qb = QueryBuilder::<Sqlite>::new("SELECT EXISTS(SELECT 1 FROM image_texts WHERE item_id = clipboard_items.id AND status = 'done' AND text <> ''), (");
-    if keyword == KeywordFilter::None {
-        qb.push("0");
-    } else {
-        push_ocr_match(&mut qb, &keyword);
-    }
-    qb.push(") FROM clipboard_items WHERE id = ")
-        .push_bind(id.to_owned());
-    Ok(qb
-        .build_query_as()
-        .fetch_one(pool)
+    qb.push(" THEN text END FROM json_each(")
+        .push_bind(serde_json::to_string(ids).context("failed to serialize image ids")?)
+        .push(
+            ") AS page CROSS JOIN image_texts ON item_id = page.value \
+               WHERE status = 'done' AND text <> ''",
+        );
+
+    let rows = qb
+        .build_query_as::<(String, Option<String>)>()
+        .fetch_all(pool)
         .await
-        .context("failed to read image text flags")?)
+        .context("failed to read image text for list")?;
+    Ok(rows.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -1058,6 +1107,34 @@ mod tests {
 
     fn ids(items: &[ClipboardItem]) -> Vec<&str> {
         items.iter().map(|item| item.id.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn selected_items_filter_deduplicate_and_keep_manual_order_across_pages() {
+        let pool = memory_pool().await;
+        for id in ["z", "a", "not-selected", "filtered"] {
+            let mut item = sample_item(id);
+            item.search_text = Some("included".into());
+            item.is_favorite = id != "filtered";
+            insert_item(&pool, &item).await.unwrap();
+        }
+
+        let q = ClipboardItemQuery {
+            group: Some(ClipboardGroupFilter::Favorite),
+            keyword: Some("included".into()),
+            limit: 1,
+            offset: 2,
+            ..Default::default()
+        };
+        let selected = ["a", "filtered", "z", "a", "missing"].map(String::from);
+        let rows = selected_items(&pool, &q, &selected).await.unwrap();
+        assert_eq!(ids(&rows), ["a", "z"]);
+        assert_eq!(rows[0].content, "content-a");
+
+        // 切回全部，时间戳相同的记录须与列表顺序一致。
+        let all = ClipboardItemQuery::default();
+        let rows = selected_items(&pool, &all, &selected[..3]).await.unwrap();
+        assert_eq!(ids(&rows), ["z", "a", "filtered"]);
     }
 
     #[tokio::test]
@@ -1682,6 +1759,56 @@ mod tests {
             ids(&query_items(&pool, &page(2, 4)).await.unwrap()),
             ["id0"]
         );
+    }
+
+    #[tokio::test]
+    async fn later_pages_keep_filtered_order_and_total() {
+        let pool = memory_pool().await;
+        let count = 2 * DEFERRED_PAGE_OFFSET + 10;
+        for n in 0..count {
+            let mut item = sample_item(&format!("id{n}"));
+            item.is_pinned = n % 5 == 0;
+            item.is_favorite = n % 3 != 0;
+            item.use_count = n % 4;
+            item.search_text = Some(if n % 2 == 0 { "match" } else { "other" }.to_owned());
+            insert_item(&pool, &item).await.unwrap();
+        }
+
+        for q in [
+            ClipboardItemQuery::default(),
+            ClipboardItemQuery {
+                group: Some(ClipboardGroupFilter::Favorite),
+                ..Default::default()
+            },
+            ClipboardItemQuery {
+                keyword: Some("match".into()),
+                sort: ClipboardItemSort::UseCount,
+                ..Default::default()
+            },
+        ] {
+            let all = list_item_refs(&pool, &q).await.unwrap();
+            for offset in [
+                DEFERRED_PAGE_OFFSET - 1,
+                DEFERRED_PAGE_OFFSET,
+                all.len() as i64 - 1,
+                count,
+            ] {
+                let page = ClipboardItemQuery {
+                    offset,
+                    limit: 3,
+                    ..q.clone()
+                };
+                let (items, total) = query_items_page(&pool, &page).await.unwrap();
+                let expected: Vec<_> = all
+                    .iter()
+                    .skip(offset as usize)
+                    .take(3)
+                    .map(|item| item.id.as_str())
+                    .collect();
+                assert_eq!(ids(&items), expected);
+                assert_eq!(total, all.len() as i64);
+            }
+        }
     }
 
     #[tokio::test]
@@ -2575,6 +2702,7 @@ mod tests {
             .join("\n");
         println!("OCR 20k/5k query plan:\n{plan}");
         assert!(plan.contains("VIRTUAL TABLE INDEX"), "{plan}");
+        assert!(!plan.contains("image_texts_retry"), "{plan}");
         assert!(!plan.contains("CORRELATED"), "{plan}");
         let (rows, total) = query_items_page(&pool, &q).await.unwrap();
         assert_eq!(rows.len(), 20);
@@ -2648,6 +2776,16 @@ mod tests {
             assert!(
                 !plan.iter().any(|step| step.contains("TEMP B-TREE")),
                 "{label}: list query sorts in a temp b-tree: {plan:?}"
+            );
+
+            let page = ClipboardItemQuery {
+                offset: 45_000,
+                ..q
+            };
+            let plan = query_plan(&pool, &page).await.join("\n");
+            assert!(
+                plan.contains(&format!("COVERING INDEX {index}")),
+                "{label}: {plan}"
             );
         }
     }

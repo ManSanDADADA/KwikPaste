@@ -53,6 +53,7 @@ pub(crate) use ingest::rewrite_text_content;
 pub use ingest::{build_item_with_settings, SUMMARY_MAX_CHARS};
 pub(crate) use merge_lines::merge_lines_for_app;
 pub use payload::{ClipboardPayload, ImagePayload, TextPayload};
+pub(crate) use read::is_chat_file;
 pub use read::{png_dimensions, ClipboardReader};
 pub use secrets::contains_secret;
 pub(crate) use secrets::{credential_header_spans, secret_spans};

@@ -29,7 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Local};
+use chrono::Local;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context, DispatchPhase,
     Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -256,7 +256,7 @@ pub struct ClipboardList {
     pub(super) snapshot: Rc<RefCell<Snapshot>>,
     seen_seq: u64,
     /// 上一帧画成骨架的列表行。
-    placeholders: Rc<RefCell<HashSet<usize>>>,
+    placeholders: HashSet<usize>,
     heights: HeightSamples,
     hints: Hints,
     pub(super) motion: Motion,
@@ -269,8 +269,6 @@ pub struct ClipboardList {
     rem: Pixels,
     /// 正文字体名：换了要重量行高。
     font: SharedString,
-    /// 本帧的本地时间。
-    now: DateTime<Local>,
     /// 自测时忽略系统的“减少动画”（`KP_FORCE_MOTION=1`）。
     force_motion: bool,
     /// 快捷动作、删除保护、点击行为等用到的设置（core 设置变化时更新）。
@@ -364,7 +362,7 @@ impl ClipboardList {
             visible: false,
             snapshot: Rc::default(),
             seen_seq: 0,
-            placeholders: Rc::default(),
+            placeholders: HashSet::new(),
             heights: HeightSamples::default(),
             hints: Hints::default(),
             motion: Motion::default(),
@@ -375,7 +373,6 @@ impl ClipboardList {
             timing: None,
             rem: window.rem_size(),
             font: theme::ui_family(cx),
-            now: Local::now(),
             force_motion: crate::selftest::active()
                 && std::env::var_os("KP_FORCE_MOTION").is_some_and(|value| value == "1"),
             delete_policy: DeletePolicy::from_settings(&settings.clipboard.content),
@@ -820,14 +817,11 @@ impl ClipboardList {
 
     /// 读上一帧的快照：记录平均行高、第一个可见行，按可见范围补数据。
     fn consume_snapshot(&mut self, cx: &mut Context<Self>) {
-        let snapshot = self.snapshot.borrow().clone();
-        let fresh = snapshot.seq != self.seen_seq;
-        self.seen_seq = snapshot.seq;
-
-        if fresh {
-            let placeholders = self.placeholders.borrow();
+        let snapshot = self.snapshot.borrow();
+        if snapshot.seq != self.seen_seq {
+            self.seen_seq = snapshot.seq;
             for row in &snapshot.rows {
-                if !placeholders.contains(&row.ix) {
+                if !self.placeholders.contains(&row.ix) {
                     self.heights.add(row.ix, row.height);
                 }
             }
@@ -835,11 +829,12 @@ impl ClipboardList {
             self.motion.applied = 0.;
         }
 
-        let top = self.state.logical_scroll_top().item_ix;
-        let (first, last) = match (snapshot.rows.first(), snapshot.rows.last()) {
-            (Some(_), Some(last)) => (top, last.ix.max(top)),
-            _ => (top, top + 10),
-        };
+        let first = self.state.logical_scroll_top().item_ix;
+        let last = snapshot
+            .rows
+            .last()
+            .map_or(first + 10, |row| row.ix.max(first));
+        drop(snapshot);
         self.controller.set_first_visible(first);
 
         if self.model.loaded_initial() && self.rows.count > 0 {
@@ -1603,14 +1598,22 @@ impl ClipboardList {
         .detach();
     }
 
+    /// 每帧按相同的主题与排版参数绘制可见行，缺页时用骨架代替。
     fn render_row(
         &mut self,
         index: usize,
-        env: &CardEnv<'_>,
+        env: &CardEnv,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(item) = self.model.get(index).cloned() else {
+        let item = self.model.get(index).cloned();
+        if let Some(timing) = &self.timing {
+            let mut timing = timing.borrow_mut();
+            timing.items_rendered += 1;
+            timing.placeholders_rendered += u32::from(item.is_none());
+        }
+        let Some(item) = item else {
+            self.placeholders.insert(index);
             return card::placeholder(env);
         };
         let image = self.visual(&item, window, cx);
@@ -1780,43 +1783,6 @@ impl ClipboardList {
             }))
             .into_any_element()
     }
-
-    fn render_list_item(
-        &mut self,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tokens = theme::semantic(cx);
-        let layout = self.layout;
-        let env = CardEnv {
-            tokens,
-            components: theme::components(cx),
-            snippet_colors: self
-                .settings
-                .clipboard
-                .display
-                .quick_snippet_colors
-                .then(|| theme::components(cx).snippet),
-            layout: &layout,
-            now: self.now,
-            reduce_motion: self.reduce_motion(cx),
-            translations: self.settings.extensions.translate.show_on_cards,
-        };
-        let index = ix;
-        let placeholder = self.model.get(index).is_none();
-        if placeholder {
-            self.placeholders.borrow_mut().insert(ix);
-        }
-        let element = self.render_row(index, &env, window, cx);
-
-        if let Some(timing) = &self.timing {
-            let mut timing = timing.borrow_mut();
-            timing.items_rendered += 1;
-            timing.placeholders_rendered += u32::from(placeholder);
-        }
-        element
-    }
 }
 
 /// 滚轮平滑滚动各档的缓动时间常数（秒），约 3τ 走完一格；关闭时为 `None`，每格直接跳到位。
@@ -1893,8 +1859,6 @@ impl Render for ClipboardList {
             self.heights = HeightSamples::default();
             self.hints.dirty = true;
         }
-        // 时间标签每帧按当前本地时间算（附录 D §8 第 4 条）；一帧只取一次时钟。
-        self.now = Local::now();
         if let Some(timing) = &self.timing {
             *timing.borrow_mut() = FrameTiming {
                 render_start: Some(render_start),
@@ -1918,7 +1882,7 @@ impl Render for ClipboardList {
                 self.cancel_reorder(cx);
             }
         }
-        self.placeholders.borrow_mut().clear();
+        self.placeholders.clear();
         // 卡片位置每帧重记，滚出视口的卡片不留旧位置。
         self.previewing.anchors.borrow_mut().clear();
         let painted_reorder_geometry = self.reorder_geometry.borrow().clone();
@@ -1955,18 +1919,19 @@ impl Render for ClipboardList {
         };
 
         let tokens = theme::semantic(cx);
-        let layout = self.layout;
+        let components = theme::components(cx);
         let env = CardEnv {
             tokens,
-            components: theme::components(cx),
+            components,
             snippet_colors: self
                 .settings
                 .clipboard
                 .display
                 .quick_snippet_colors
-                .then(|| theme::components(cx).snippet),
-            layout: &layout,
-            now: self.now,
+                .then_some(components.snippet),
+            layout: self.layout,
+            a11y: window.is_a11y_active(),
+            now: Local::now(),
             reduce_motion: self.reduce_motion(cx),
             translations: self.settings.extensions.translate.show_on_cards,
         };
@@ -1984,7 +1949,7 @@ impl Render for ClipboardList {
         } else {
             let list_element = list(
                 self.state.clone(),
-                cx.processor(|list, ix, window, cx| list.render_list_item(ix, window, cx)),
+                cx.processor(move |list, ix, window, cx| list.render_row(ix, &env, window, cx)),
             )
             .size_full()
             .into_any_element();

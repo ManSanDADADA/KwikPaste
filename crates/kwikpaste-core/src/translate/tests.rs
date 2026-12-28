@@ -175,6 +175,39 @@ fn translation_shows_only_for_the_current_content_while_enabled() {
 }
 
 #[test]
+fn list_keeps_translation_actions_and_snippets_on_eligible_rows_only() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let add = |item| block_on(core.store_item(item, None)).unwrap().id;
+    let translated = add(text_item(&core, "Translate this"));
+    let plain = add(text_item(&core, "Another message"));
+    let long = add(text_item(&core, &"字".repeat(MAX_CHARS + 1)));
+    let mut secret = text_item(&core, "private");
+    secret.is_sensitive = true;
+    let secret = add(secret);
+    save_translation(&core, &translated, "译文");
+    save_translation(&core, &secret, "private translation");
+    install(&fixture, &core);
+
+    let page = block_on(core.list_items(Default::default())).unwrap();
+    let card = |id: &str| page.list.iter().find(|v| v.item.id == id).unwrap();
+    assert_eq!(card(&translated).translation.as_deref(), Some("译文"));
+    assert!(card(&translated)
+        .available_actions
+        .contains(&ClipboardAction::CopyTranslation));
+    assert!(card(&plain)
+        .available_actions
+        .contains(&ClipboardAction::Translate));
+    for id in [&secret, &long] {
+        assert!(card(id).translation.is_none());
+        assert!(!card(id)
+            .available_actions
+            .contains(&ClipboardAction::Translate));
+    }
+    block_on(core.shutdown()).unwrap();
+}
+
+#[test]
 fn auto_mode_queues_re_copied_text_unless_already_translated() {
     let fixture = Fixture::new();
     let core = fixture.start();

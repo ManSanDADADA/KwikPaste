@@ -42,22 +42,22 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// 从 `ListState` 读出当前几何。只在 prepaint 之后调用，这时读到的就是这一帧要画的样子。
-    pub fn capture(state: &ListState, seq: u64) -> Self {
+    fn capture(&mut self, state: &ListState) {
         let viewport = state.viewport_bounds();
         let top = state.logical_scroll_top();
-        let mut rows = Vec::new();
+        self.rows.clear();
         if viewport.size.height > px(0.) {
             let count = state.item_count();
             let mut ix = top.item_ix;
             // 视口最多容纳几十行，设个上限防止异常数据下死循环。
-            while ix < count && rows.len() < 256 {
+            while ix < count && self.rows.len() < 256 {
                 let Some(bounds) = state.bounds_for_item(ix) else {
                     break;
                 };
                 if bounds.top() >= viewport.bottom() {
                     break;
                 }
-                rows.push(RowGeom {
+                self.rows.push(RowGeom {
                     ix,
                     top: (bounds.top() - viewport.top()).as_f32(),
                     height: bounds.size.height.as_f32(),
@@ -66,15 +66,12 @@ impl Snapshot {
             }
         }
 
-        Self {
-            seq,
-            rows,
-            top: (top.item_ix, top.offset_in_item.as_f32()),
-            viewport,
-            scroll_px: -state.scroll_px_offset_for_scrollbar().y.as_f32(),
-            content_height: state.max_offset_for_scrollbar().y.as_f32()
-                + viewport.size.height.as_f32(),
-        }
+        self.seq += 1;
+        self.top = (top.item_ix, top.offset_in_item.as_f32());
+        self.viewport = viewport;
+        self.scroll_px = -state.scroll_px_offset_for_scrollbar().y.as_f32();
+        self.content_height =
+            state.max_offset_for_scrollbar().y.as_f32() + viewport.size.height.as_f32();
     }
 
     /// 完整落在视口里的行（自测判断“露出来了没有”用）。
@@ -191,9 +188,7 @@ impl Element for ListFrame {
             }
         }
 
-        let mut snapshot = self.snapshot.borrow_mut();
-        let seq = snapshot.seq + 1;
-        *snapshot = Snapshot::capture(&self.state, seq);
+        self.snapshot.borrow_mut().capture(&self.state);
     }
 
     fn paint(

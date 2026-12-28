@@ -506,11 +506,10 @@ impl Core {
             let ctx = core.list_context(&pool, &clipboard);
             let mut list = Vec::with_capacity(rows.len());
             for row in rows {
-                let mut view = presenter::present_list_item(&ctx, row).await?;
-                crate::ocr::attach_view(&pool, &mut view, &query).await?;
-                crate::translate::attach_view(&core.0, &pool, &mut view).await?;
-                list.push(view);
+                list.push(presenter::present_list_item(&ctx, row).await?);
             }
+            crate::ocr::attach_views(&pool, &mut list, &query).await?;
+            crate::translate::attach_views(&core.0, &pool, &mut list).await?;
             let has_more = query.offset + (list.len() as i64) < total;
 
             Ok(ClipboardItemPage {
@@ -539,8 +538,9 @@ impl Core {
                 ocr_enabled: core.ocr_enabled(),
                 ..Default::default()
             };
-            crate::ocr::attach_view(&pool, &mut view, &query).await?;
-            crate::translate::attach_view(&core.0, &pool, &mut view).await?;
+            let views = std::slice::from_mut(&mut view);
+            crate::ocr::attach_views(&pool, views, &query).await?;
+            crate::translate::attach_views(&core.0, &pool, views).await?;
             Ok(Some(view))
         })
         .await
