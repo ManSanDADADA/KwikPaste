@@ -81,6 +81,15 @@ pub fn set_trigger(button: Option<TriggerButton>) -> io::Result<()> {
     start_monitor()
 }
 
+/// 监听装着（拦截按键的 tap，或没有授权时只观察的 monitor）。诊断用，在主线程调用。
+pub fn is_running() -> bool {
+    TAP.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|tap| CGEvent::tap_is_enabled(tap))
+    }) || MONITOR.with(|slot| slot.borrow().is_some())
+}
+
 /// 建好（或已经有）能拦截按键的 tap 时返回 `true`。
 fn start_tap() -> bool {
     if TAP.with(|slot| slot.borrow().is_some()) {

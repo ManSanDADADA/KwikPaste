@@ -88,6 +88,11 @@ pub fn set_double_tap(config: DoubleTap) -> io::Result<()> {
     Ok(())
 }
 
+/// 观察器装着，并且收得到按键：没有辅助功能授权时系统不把别的应用里的按键发过来。诊断用，在主线程调用。
+pub fn is_running() -> bool {
+    GLOBAL.with(|slot| slot.borrow().is_some()) && unsafe { AXIsProcessTrusted() } != 0
+}
+
 /// 录制快捷键期间停用双击，并丢弃未完成手势。
 pub fn suspend_double_tap(suspended: bool) {
     SUSPENDED.with(|slot| slot.set(suspended));

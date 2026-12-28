@@ -39,6 +39,10 @@ fn main() -> anyhow::Result<()> {
     if health::run_watchdog_if_requested() {
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if platform::uninstall::delete_data_if_requested() {
+        return Ok(());
+    }
     #[cfg(target_os = "windows")]
     if kwikpaste_os::args().nth(1).as_deref() == Some("--icon-helper") {
         let result =

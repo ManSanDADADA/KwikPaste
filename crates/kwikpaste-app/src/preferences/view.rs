@@ -1456,6 +1456,68 @@ impl Preferences {
             .detach();
     }
 
+    /// 卸载快贴：确认框和 Windows 的卸载程序相同，数据默认保留。
+    #[cfg(target_os = "macos")]
+    fn uninstall(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = |name: &str| {
+            i18n::t(&format!(
+                "preferences:schema.settings.diagnostics.uninstall.{name}"
+            ))
+        };
+        let delete_data = Rc::new(Cell::new(false));
+        let answer = form_dialog(
+            DialogSpec::new(key("confirmTitle"))
+                .ok_text(key("controlLabel"))
+                .cancel_text(i18n::t("common:actions.cancel"))
+                .danger(),
+            {
+                let delete_data = delete_data.clone();
+                move |_, _| {
+                    let flag = delete_data.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space(3.))
+                        .kp_text(TextSize::Sm)
+                        .child(key("confirmContent"))
+                        .child(
+                            Checkbox::new("uninstall-delete-data")
+                                .label(key("deleteData"))
+                                .checked(flag.get())
+                                .on_change(move |checked, window, _| {
+                                    flag.set(checked);
+                                    window.refresh();
+                                }),
+                        )
+                        .into_any_element()
+                }
+            },
+            window,
+            cx,
+        );
+        window
+            .spawn(cx, async move |cx| {
+                if !answer.await.unwrap_or(false) {
+                    return;
+                }
+                let _ = cx.update(|window, cx| {
+                    if let Err(error) = crate::platform::uninstall::uninstall(delete_data.get(), cx)
+                    {
+                        log::warn!("uninstalling failed: {error:#}");
+                        let message = i18n::t_args(
+                            "commands:error",
+                            &[
+                                ("label", &i18n::t("commands:labels.uninstall")),
+                                ("message", &error.to_string()),
+                            ],
+                        );
+                        toast::show(Toast::error(message), window, cx);
+                    }
+                });
+            })
+            .detach();
+    }
+
     /// 数据目录行右侧的打开 / 更改 / 还原；迁移中只能打开，自定义目录不可用时不能更改。
     fn render_storage_actions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let location = self.storage_location.as_ref();
@@ -1831,6 +1893,8 @@ impl Preferences {
                     "about.github" => cx.open_url(text::REPOSITORY_URL),
                     "diagnostics.reportProblem" => this.report_problem(window, cx),
                     "diagnostics.resetPreferences" => this.reset_preferences(window, cx),
+                    #[cfg(target_os = "macos")]
+                    "diagnostics.uninstall" => this.uninstall(window, cx),
                     _ => log::info!("preferences action requested: {id}"),
                 });
             })

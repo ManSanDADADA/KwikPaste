@@ -51,17 +51,32 @@ const CLIPBOARD_READ_RETRY_DELAYS: [Duration; 7] = [
 #[cfg(target_os = "windows")]
 const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(150);
 
+/// macOS 上应用清空剪贴板时序号就变了，内容随后才写进去（序号不再变），马上读会读到空的或只写了一部分的。
+/// 来源应用取的是等待之后的前台应用，所以只等一小会儿。
+#[cfg(target_os = "macos")]
+const CLIPBOARD_SETTLE_DELAY: Duration = Duration::from_millis(40);
+
 /// 剪贴板一直在变时最多等这么多轮，之后照常读取。
-#[cfg(target_os = "windows")]
 const CLIPBOARD_SETTLE_MAX_ROUNDS: usize = 6;
 
+/// 剪贴板序号：Windows `GetClipboardSequenceNumber`（没有剪贴板权限时取不到），macOS `changeCount`。
+fn clipboard_sequence() -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        clipboard_win::seq_num().map(|seq| seq.get())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        u32::try_from(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount()).ok()
+    }
+}
+
 /// 等到剪贴板序号在一个 [`CLIPBOARD_SETTLE_DELAY`] 内不再变化，返回最终序号。
-#[cfg(target_os = "windows")]
-fn wait_for_settled_clipboard() -> Option<std::num::NonZeroU32> {
-    let mut seq = clipboard_win::seq_num();
+fn wait_for_settled_clipboard() -> Option<u32> {
+    let mut seq = clipboard_sequence();
     for _ in 0..CLIPBOARD_SETTLE_MAX_ROUNDS {
         std::thread::sleep(CLIPBOARD_SETTLE_DELAY);
-        let next = clipboard_win::seq_num();
+        let next = clipboard_sequence();
         if next == seq {
             break;
         }
@@ -169,8 +184,7 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
         return None;
     }
 
-    #[cfg(target_os = "windows")]
-    let sequence = clipboard_win::seq_num();
+    let sequence = clipboard_sequence();
 
     let owner = core.platform().clipboard_owner();
     let source = core.platform().clipboard_source_app(owner.as_deref());
@@ -204,17 +218,12 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
 
     // 归属识别或重试期间内容已变，交给下一条变化通知重新过滤来源，不能沿用旧归属。
     // 没有剪贴板权限时两次都取不到序号，照常采集。
-    #[cfg(target_os = "windows")]
-    if clipboard_win::seq_num() != sequence {
+    if clipboard_sequence() != sequence {
         return None;
     }
 
     // 源应用常在有人读时才现场渲染私有格式，渲染会改序号，所以放在上面的核对之后读。
-    #[cfg(target_os = "windows")]
-    let checked = sequence.map(|seq| seq.get());
-    #[cfg(not(target_os = "windows"))]
-    let checked = None;
-    let formats = reader.read_private_formats(&payload, &settings.clipboard.capture, checked);
+    let formats = reader.read_private_formats(&payload, &settings.clipboard.capture, sequence);
 
     let payload = super::merge_lines_for_app(
         payload,
@@ -327,7 +336,6 @@ pub(crate) fn spawn(core: &Arc<CoreInner>) -> Result<WatcherShutdown> {
                 reader,
                 core: weak,
                 repeats: RepeatFilter::new(REPEAT_WINDOW),
-                #[cfg(target_os = "windows")]
                 handled_seq: None,
             });
             running.store(true, Ordering::Relaxed);
@@ -354,8 +362,7 @@ struct ClipboardChangeHandler {
     core: Weak<CoreInner>,
     repeats: RepeatFilter,
     /// 已经读过的剪贴板序号：等待期间排队的通知指向同一次变化，不再重复读取。
-    #[cfg(target_os = "windows")]
-    handled_seq: Option<std::num::NonZeroU32>,
+    handled_seq: Option<u32>,
 }
 
 impl ClipboardHandler for ClipboardChangeHandler {
@@ -366,13 +373,10 @@ impl ClipboardHandler for ClipboardChangeHandler {
             .upgrade()
             .and_then(|core| core.platform().cursor_position());
 
-        #[cfg(target_os = "windows")]
-        {
-            if self.handled_seq.is_some() && clipboard_win::seq_num() == self.handled_seq {
-                return;
-            }
-            self.handled_seq = wait_for_settled_clipboard();
+        if self.handled_seq.is_some() && clipboard_sequence() == self.handled_seq {
+            return;
         }
+        self.handled_seq = wait_for_settled_clipboard();
 
         let Some(core) = self.core.upgrade() else {
             return;

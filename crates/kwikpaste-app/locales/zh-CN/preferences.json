@@ -1351,6 +1351,14 @@
           "controlLabel": "重置",
           "description": "恢复所有偏好默认值，同时保留历史记录。",
           "title": "重置所有偏好"
+        },
+        "uninstall": {
+          "confirmContent": "快贴会退出并移到废纸篓，登录时启动也会关闭。",
+          "confirmTitle": "卸载快贴？",
+          "controlLabel": "卸载",
+          "deleteData": "同时删除历史记录和设置，无法恢复",
+          "description": "把快贴移到废纸篓，可以同时删除本机的历史记录和设置。",
+          "title": "卸载快贴"
         }
       },
       "extensions": {

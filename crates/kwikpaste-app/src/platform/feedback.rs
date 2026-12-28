@@ -149,8 +149,14 @@ fn hooks(settings: &Settings) -> Value {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = settings;
-        json!({"keyboardTrigger":{"expected":null,"running":null}, "panelKeyboard":{"expected":null,"running":null}, "mouse":{"expected":null,"running":null}})
+        use kwikpaste_core::settings::{DoubleTapKey, MouseTrigger};
+        use kwikpaste_os::mac::{double_tap, mouse};
+        // 面板自己收按键，没有单独的键盘监听。
+        json!({
+            "keyboardTrigger": {"expected": settings.shortcuts.double_tap.key != DoubleTapKey::Disabled, "running": double_tap::is_running()},
+            "panelKeyboard": {"expected": null, "running": null},
+            "mouse": {"expected": settings.shortcuts.mouse_trigger != MouseTrigger::Disabled, "running": mouse::is_running()}
+        })
     }
 }
 

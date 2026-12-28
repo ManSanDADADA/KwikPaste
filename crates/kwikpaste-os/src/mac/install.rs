@@ -1,4 +1,5 @@
-//! 从磁盘映像里直接打开快贴时，把它装进「应用程序」（界面见 kwikpaste-app 的 `setup_mac`）。
+//! 从磁盘映像里直接打开快贴时，把它装进「应用程序」（界面见 kwikpaste-app 的 `setup_mac`）；
+//! 卸载时把它移到废纸篓。
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
@@ -9,7 +10,7 @@ use std::{fs, io, thread};
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
-use objc2_foundation::NSString;
+use objc2_foundation::{NSFileManager, NSString, NSURL};
 
 /// 请正在运行的快贴退出后等这么久。
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -41,12 +42,26 @@ impl Bundle {
 /// 正在只读的卷上运行时返回自己的应用包：打开的磁盘映像，或系统给带隔离标记的应用另挂的随机路径
 /// （App Translocation）。这两种地方不能更新，路径下次也不一样。
 pub fn needs_installing() -> Option<Bundle> {
-    let exe = std::env::current_exe().ok()?;
-    let bundle = exe.ancestors().nth(3)?;
-    if bundle.extension()? != "app" || !on_read_only_volume(bundle) {
+    let bundle = running_bundle()?;
+    if !on_read_only_volume(&bundle) {
         return None;
     }
-    Bundle::read(bundle.to_path_buf())
+    Bundle::read(bundle)
+}
+
+/// 正在运行的应用包；直接运行可执行文件（开发构建）时没有。
+pub fn running_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe.ancestors().nth(3)?;
+    (bundle.extension()? == "app").then(|| bundle.to_path_buf())
+}
+
+/// 把应用包移到废纸篓；正在运行的应用也可以移。错误是系统给的、已本地化的说明。
+pub fn move_to_trash(bundle: &Path) -> io::Result<()> {
+    let path = NSString::from_str(&bundle.to_string_lossy());
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&NSURL::fileURLWithPath(&path), None)
+        .map_err(|err| io::Error::other(err.localizedDescription().to_string()))
 }
 
 fn on_read_only_volume(path: &Path) -> bool {

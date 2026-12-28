@@ -133,6 +133,15 @@ pub fn apply(settings: &Settings, delta: &SettingsDelta) {
     }
 }
 
+/// 卸载时去掉登录项；设置不变，重新装上后照旧。
+#[cfg(target_os = "macos")]
+pub fn turn_off() {
+    match entry() {
+        Ok(entry) => set_autostart(&entry, false),
+        Err(err) => log::error!("autostart is unavailable: {err:#}"),
+    }
+}
+
 fn set_autostart(entry: &Autostart, enabled: bool) {
     match entry.set_enabled(enabled) {
         Ok(()) => log::info!(

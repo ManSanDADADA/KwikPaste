@@ -1392,6 +1392,9 @@ fn about_sections() -> Vec<Section> {
                     Control::Action { danger: true },
                 )
                 .keywords(&["reset", "preferences"]),
+                #[cfg(target_os = "macos")]
+                Setting::new("diagnostics.uninstall", Control::Action { danger: true })
+                    .keywords(&["uninstall", "remove", "delete", "data", "删除", "数据"]),
             ],
         },
     ]

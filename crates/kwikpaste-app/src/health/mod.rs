@@ -182,6 +182,12 @@ pub fn run_watchdog_if_requested() -> bool {
     true
 }
 
+/// 等另一个进程退出。
+#[cfg(target_os = "macos")]
+pub fn wait_for_process(pid: u32) {
+    crash::wait_for_process(pid);
+}
+
 /// Start one tiny sibling process that waits for this process without initializing GPUI.
 pub fn start_watchdog() {
     if selftest::active() && !selftest::enabled(selftest::WATCHDOG) {

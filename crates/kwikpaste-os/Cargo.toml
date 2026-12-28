@@ -126,6 +126,7 @@ features = [
     "NSArray",
     "NSData",
     "NSEnumerator",
+    "NSFileManager",
     "NSGeometry",
     "NSLocale",
     "NSNotification",

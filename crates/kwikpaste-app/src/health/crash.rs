@@ -442,7 +442,7 @@ fn running_marker_matches(path: &Path, pid: u32) -> bool {
         .is_some_and(|value| value == u64::from(pid))
 }
 
-fn wait_for_process(pid: u32) {
+pub(super) fn wait_for_process(pid: u32) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::{

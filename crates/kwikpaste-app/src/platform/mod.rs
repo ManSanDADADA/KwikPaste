@@ -52,6 +52,9 @@ mod system;
 mod tray;
 mod trigger_pause;
 mod trim;
+#[cfg(target_os = "macos")]
+#[path = "uninstall_mac.rs"]
+pub mod uninstall;
 pub(crate) mod updater;
 mod watchdog;
 pub mod window_drag;

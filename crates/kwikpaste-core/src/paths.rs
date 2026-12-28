@@ -423,6 +423,60 @@ impl CorePaths {
             .join(LEGACY_WEBVIEW_DIR)
     }
 
+    /// macOS 的 `~/Library` 和本应用在里面用的目录名。
+    #[cfg(any(target_os = "macos", test))]
+    fn library(&self) -> Option<(&Path, &std::ffi::OsStr)> {
+        Some((
+            self.local_data_root.ancestors().nth(2)?,
+            self.local_data_root.file_name()?,
+        ))
+    }
+
+    /// 1.x 的 WKWebView 数据：网站数据和网络缓存。2.0 不用，见 [`crate::legacy`]。
+    #[cfg(any(target_os = "macos", test))]
+    pub fn legacy_webkit_dirs(&self) -> Vec<PathBuf> {
+        self.library()
+            .map(|(library, id)| {
+                vec![
+                    library.join("WebKit").join(id),
+                    library.join("Caches").join(id).join("WebKit"),
+                ]
+            })
+            .unwrap_or_default()
+    }
+
+    /// macOS 卸载时删除本机数据：数据、日志、自定义数据目录，以及系统替应用存的缓存和窗口状态。
+    /// 自定义目录只删自己的 `KwikPasteData/<env>` 这一层。Windows 的在 `kwikpaste-setup` 的卸载引擎里。
+    #[cfg(any(target_os = "macos", test))]
+    pub fn delete_all_data(&self) {
+        if let Some(location) = self.storage_location().ok().filter(|at| at.is_custom) {
+            let custom = PathBuf::from(location.current_path);
+            let _ = fs::remove_dir_all(&custom);
+            if let Some(container) = custom.parent() {
+                let _ = fs::remove_dir(container);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.local_data_root);
+        let _ = fs::remove_dir_all(&self.log_root);
+        let Some((library, id)) = self.library() else {
+            return;
+        };
+        for parent in ["Caches", "HTTPStorages", "WebKit"] {
+            let _ = fs::remove_dir_all(library.join(parent).join(id));
+        }
+        let named = |suffix: &str| {
+            let mut name = id.to_owned();
+            name.push(suffix);
+            name
+        };
+        let _ = fs::remove_dir_all(
+            library
+                .join("Saved Application State")
+                .join(named(".savedState")),
+        );
+        let _ = fs::remove_file(library.join("Preferences").join(named(".plist")));
+    }
+
     /// `<bootstrap>/sync`：局域网同步的设备密钥与已配对设备。
     ///
     /// 放在启动锚点而不是数据根：不随自定义数据目录搬走，也不进备份包——
@@ -571,6 +625,55 @@ mod tests {
             PathBuf::from("unused-logs"),
             None,
         )
+    }
+
+    #[test]
+    fn deleting_all_data_keeps_everything_that_is_not_ours() {
+        let temp = TempDir::new();
+        let library = temp.path().join("Library");
+        let paths = CorePaths::new(
+            AppEnv::Prod,
+            library.join("Application Support").join(APP_IDENTIFIER),
+            library.join("Logs").join(APP_IDENTIFIER),
+            None,
+        );
+        let custom = paths.custom_data_dir(&temp.path().join("Documents"));
+        fs::create_dir_all(&custom).unwrap();
+        paths.write_storage_identity(&custom).unwrap();
+        paths.set_app_data_dir(custom.clone()).unwrap();
+        assert!(paths.storage_location().unwrap().is_custom);
+        for dir in [
+            format!("Logs/{APP_IDENTIFIER}"),
+            format!("WebKit/{APP_IDENTIFIER}/WebsiteData"),
+            format!("Caches/{APP_IDENTIFIER}/WebKit"),
+            format!("Saved Application State/{APP_IDENTIFIER}.savedState"),
+            "Application Support/other".to_owned(),
+            "Caches/other".to_owned(),
+            "Preferences".to_owned(),
+        ] {
+            fs::create_dir_all(library.join(dir)).unwrap();
+        }
+        let preferences = library.join("Preferences");
+        fs::write(preferences.join(format!("{APP_IDENTIFIER}.plist")), "").unwrap();
+        fs::write(preferences.join("other.plist"), "").unwrap();
+
+        paths.delete_all_data();
+
+        let left = |dir: &Path| {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(left(&library.join("Application Support")), ["other"]);
+        assert_eq!(left(&library.join("Caches")), ["other"]);
+        assert_eq!(left(&preferences), ["other.plist"]);
+        for dir in ["Logs", "WebKit", "Saved Application State"] {
+            assert!(left(&library.join(dir)).is_empty(), "{dir}");
+        }
+        assert!(left(&temp.path().join("Documents")).is_empty());
     }
 
     #[test]
