@@ -151,7 +151,7 @@
     "ocr": {
       "description": "Recognizes text in images for search and copying.",
       "feature": "Recognizes the text in images you copy. You can then find an image by its text, use “Copy Text in Image” from the context menu, or switch the preview to Text to pick and copy part of it.",
-      "how": "Uses the system's built-in text recognition: Windows.Media.Ocr on Windows and the Vision framework on macOS. Recognition runs in a separate background process that starts only when there are new images and exits when it is done, so it doesn't stay in memory. Supported languages depend on the language packs installed on the system. On Windows you can also download a more accurate PP-OCRv6 engine.",
+      "how": "Uses the system's built-in text recognition: Windows.Media.Ocr on Windows and the Vision framework on macOS. Recognition runs in a separate background process that starts only when there are new images and exits when it is done, so it doesn't stay in memory. Supported languages depend on the language packs installed on the system. You can also download a PP-OCRv6 engine, which is more accurate than system recognition on Windows.",
       "name": "Text recognition",
       "privacy": "Recognition happens entirely on this device. Neither images nor recognized text are uploaded.",
       "uninstallContent": "New images will no longer be recognized; recognized text is kept."
@@ -164,7 +164,7 @@
       "description": "Select an area of the screen to annotate, copy, save or pin it, take a scrolling capture, recognize its text or translate it.",
       "extensionOpen": "View",
       "feature": "Press the shortcut and the screen freezes; drag to select an area or click a window, then annotate it and copy, save or pin it to the screen, or take a scrolling capture. After capturing you can also recognize the text, or put the translation right over the original.",
-      "how": "Capture and annotations run locally. On Windows x64, choose a PP-OCRv6 model to read text; macOS uses the system's Vision framework. The Translate extension then translates it. Capture on macOS requires version 12.3 or later.",
+      "how": "Capture and annotations run locally. On Windows x64, choose a PP-OCRv6 model to read text; macOS uses the system's Vision framework unless you choose a PP-OCRv6 model. The Translate extension then translates it. Capture on macOS requires version 12.3 or later.",
       "name": "Screenshot",
       "needsMac": "Requires macOS 12.3 or later",
       "openSettings": "Open System Settings",
@@ -538,7 +538,7 @@
     "notSelected": "Not selected",
     "recommended": "Recommended",
     "retryDownload": "Retry download",
-    "screenshotDescription": "Only text recognition and translation need a model. Reuse a clipboard model or choose a different one.",
+    "screenshotDescription": "Used to recognize and translate text in screenshots. Reuse a clipboard model or choose a different one.",
     "screenshotTitle": "Screenshot recognition model",
     "small": {
       "errors": "0.5%",
@@ -553,7 +553,8 @@
       "memory": "~20 MB",
       "name": "System",
       "speed": "0.02 s",
-      "summary": "Built into Windows, no download; often misreads small text and code"
+      "summary": "Built into Windows, no download; often misreads small text and code",
+      "summaryMac": "Built into macOS, no download"
     },
     "tiny": {
       "errors": "1%",
@@ -566,6 +567,7 @@
     "unavailable": "Not available yet",
     "uninstallHistory": "Clipboard history will switch to system recognition.",
     "uninstallScreenshot": "Choose another model to recognize or translate screenshots.",
+    "uninstallScreenshotSystem": "Screenshots will switch to system recognition.",
     "useModel": "Use"
   },
   "overview": {

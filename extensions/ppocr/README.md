@@ -5,9 +5,11 @@ models. Each release executable embeds exactly one tier's ONNX graphs and YAML
 dictionary. Each tier installs as one file. Downloaded tiers coexist. The screenshot
 and clipboard history selectors store their own choices in the local extension
 registry. Existing single-tier installs keep that model for both features.
-Screenshot recognition and translation require the selected PP-OCR helper.
-Missing or failed models never invoke the system OCR helper. Clipboard history
-retains its original system extension gate and system recognition option.
+On Windows, screenshot recognition and translation require the selected PP-OCR
+helper; missing or failed models never invoke the system OCR helper. On macOS,
+screenshots use the system OCR extension until a PP-OCR model is selected.
+Clipboard history retains its original system extension gate and system
+recognition option.
 
 ## Build (Windows x64)
 
@@ -63,8 +65,7 @@ with `lib.exe` for ort's supported single-static-library linking path; ordinary
 linker dead-code elimination still applies. Upstream dependency archive checksums
 come from the pinned ORT `cmake/deps.txt`.
 
-Only **Windows x64** is released. The app does not offer PP-OCR on macOS until the
-Mac builds are published; there, clipboard history and screenshots use system OCR.
+**Windows x64** and, since 2.2.0, **macOS** (arm64 and x64) are released.
 This machine has no MSVC ARM64 compiler, so there is no validated Windows ARM64
 artifact. An ARM64 toolset is required
 before testing the recipe's `--target aarch64-pc-windows-msvc` option; override

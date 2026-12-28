@@ -38,6 +38,13 @@ pub enum OcrTarget {
     Screenshot,
 }
 
+impl OcrTarget {
+    /// Windows x64 的截图只用 PP-OCR；其余情况都能用系统引擎，也就是「图片文字识别」扩展。
+    pub const fn allows_system(self) -> bool {
+        matches!(self, Self::History) || !cfg!(all(target_os = "windows", target_arch = "x86_64"))
+    }
+}
+
 impl InstalledExtension {
     /// 本地整包使用同次构建的截图程序，安装记录则可能仍来自旧版。
     pub fn supports_toolbar_layout(&self) -> bool {
@@ -78,23 +85,18 @@ pub(crate) struct ExtensionStore {
 
 pub const OCR_TIERS: [&str; 3] = ["ocr-tiny", "ocr-small", "ocr-medium"];
 
-/// PP-OCR 只有 Windows x64 的构建；其他平台的截图识别用系统引擎，也就是「图片文字识别」扩展。
-pub const PP_OCR: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+/// PP-OCR 只有 Windows x64 和 macOS 的构建。
+pub const PP_OCR: bool = cfg!(any(
+    target_os = "macos",
+    all(target_os = "windows", target_arch = "x86_64")
+));
 
 fn is_ocr(id: &str) -> bool {
     id == "ocr" || is_ocr_tier(id)
 }
 
 fn is_ocr_tier(id: &str) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        OCR_TIERS.contains(&id)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = id;
-        false
-    }
+    OCR_TIERS.contains(&id)
 }
 
 fn known(id: &str) -> anyhow::Result<u32> {
@@ -235,17 +237,17 @@ impl ExtensionStore {
 
     /// 截图识别用的引擎和它的可执行文件。
     pub(crate) fn resolve_screenshot_ocr(&self) -> Option<(&'static str, PathBuf)> {
-        if PP_OCR {
-            self.resolve_ppocr(OcrTarget::Screenshot)
-        } else {
-            self.resolve("ocr").map(|exe| ("ocr", exe))
-        }
+        let target = OcrTarget::Screenshot;
+        self.resolve_ppocr(target).or_else(|| {
+            let exe = target.allows_system().then(|| self.resolve("ocr"))??;
+            Some(("ocr", exe))
+        })
     }
 
     /// 同一次原子写入切换该用途，保留另一个用途和已下载的其他模型。
     fn select_ocr(&self, target: OcrTarget, id: &str) -> anyhow::Result<()> {
         let mut entries = self.list();
-        if id != "ocr" || target != OcrTarget::History {
+        if id != "ocr" || !target.allows_system() {
             anyhow::ensure!(is_ocr_tier(id), "unknown PP-OCR model");
             let entry = entries
                 .get_mut(id)
@@ -310,12 +312,13 @@ impl ExtensionStore {
         fs::create_dir_all(self.dir.join(id).join("state"))?;
         let mut installed = self.list();
         let enabled = installed.get(id).is_none_or(|entry| entry.enabled);
-        // 更新不能改变选中状态；首次下载只给截图提供默认档，不改变历史识别的选择。
+        // 更新不能改变选中状态；首次下载只在截图没有系统引擎可用时提供默认档。
         let ocr_usage = is_ocr_tier(id).then(|| {
             installed.get(id).map_or_else(
                 || OcrUsage {
                     history: false,
-                    screenshot: !installed.keys().any(|other| is_ocr_tier(other)),
+                    screenshot: !OcrTarget::Screenshot.allows_system()
+                        && !installed.keys().any(|other| is_ocr_tier(other)),
                 },
                 InstalledExtension::usage,
             )

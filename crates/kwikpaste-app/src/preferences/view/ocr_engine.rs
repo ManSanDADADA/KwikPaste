@@ -1,4 +1,4 @@
-//! 截图只使用 PP-OCRv6。历史识别还可以选系统引擎，已下载的档位在两页共用。
+//! Windows 的截图只使用 PP-OCRv6，历史识别和 macOS 的截图还可以选系统引擎。已下载的档位在两页共用。
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
@@ -45,15 +45,14 @@ enum Control {
 }
 
 impl<'a> Selector<'a> {
-    /// 历史识别允许回退到系统引擎，截图未选或文件不可用时不能默认选中推荐档。
+    /// 能用系统引擎的用途默认回退到它，否则未选或文件不可用时不能默认选中推荐档。
     fn new(target: OcrTarget, statuses: &'a [ExtensionStatus], offline: bool) -> Self {
         let tiers: Vec<_> = TIERS
             .into_iter()
             .filter_map(|id| statuses.iter().find(|s| s.id == id).map(|s| (id, s)))
             .collect();
         let failed = shared_catalog_error(statuses);
-        let active =
-            selected_model(statuses, target).or((target == OcrTarget::History).then_some("ocr"));
+        let active = selected_model(statuses, target).or(target.allows_system().then_some("ocr"));
         let other = match target {
             OcrTarget::History => OcrTarget::Screenshot,
             OcrTarget::Screenshot => OcrTarget::History,
@@ -127,6 +126,15 @@ fn selected_model(statuses: &[ExtensionStatus], target: OcrTarget) -> Option<&'s
     })
 }
 
+/// 截图正要用系统识别，但「图片文字识别」扩展没有启用。
+pub(super) fn screenshot_needs_system(statuses: &[ExtensionStatus]) -> bool {
+    OcrTarget::Screenshot.allows_system()
+        && selected_model(statuses, OcrTarget::Screenshot).is_none()
+        && !statuses
+            .iter()
+            .any(|s| s.id == "ocr" && s.installed.as_ref().is_some_and(|entry| entry.enabled))
+}
+
 fn label(key: &str) -> SharedString {
     i18n::t(&format!("preferences:ocrEngine.{key}"))
 }
@@ -139,7 +147,7 @@ fn model_name(id: &str) -> SharedString {
     label(&format!("{}.name", model_key(id)))
 }
 
-/// 仅提示这次卸载实际影响的用途，历史可回退到系统，截图必须另选模型。
+/// 仅提示这次卸载实际影响的用途：有系统引擎的回退到系统，否则必须另选模型。
 pub(super) fn uninstall_content(id: &str, statuses: &[ExtensionStatus]) -> SharedString {
     let name = model_name(id);
     let mut lines = vec![i18n::t_args(
@@ -150,7 +158,11 @@ pub(super) fn uninstall_content(id: &str, statuses: &[ExtensionStatus]) -> Share
         lines.push(label("uninstallHistory"));
     }
     if selected_model(statuses, OcrTarget::Screenshot) == Some(id) {
-        lines.push(label("uninstallScreenshot"));
+        lines.push(label(if OcrTarget::Screenshot.allows_system() {
+            "uninstallScreenshotSystem"
+        } else {
+            "uninstallScreenshot"
+        }));
     }
     lines.join("\n").into()
 }
@@ -279,7 +291,8 @@ impl Preferences {
                     .flex_wrap()
                     .items_center()
                     .gap(space(2.))
-                    .when(picker.is_some(), |row| {
+                    // 对比数据是在 Windows 上测的。
+                    .when(picker.is_some() && cfg!(target_os = "windows"), |row| {
                         row.child(self.model_toggle(COMPARISON, label("compare"), cx))
                     })
                     .child(self.model_toggle(MODELS, label(toggle), cx)),
@@ -308,7 +321,7 @@ impl Preferences {
         };
 
         let mut options = Vec::new();
-        if target == OcrTarget::History {
+        if target.allows_system() {
             options.push(self.render_model("ocr", None, &selector, cx));
         }
         for &(id, model) in &selector.tiers {
@@ -404,7 +417,7 @@ impl Preferences {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(name.clone()),
             )
-            .when(id == RECOMMENDED, |line| {
+            .when(id == RECOMMENDED && cfg!(target_os = "windows"), |line| {
                 line.child(Tag::new(label("recommended")).color(TagColor::Primary))
             })
             .when(selector.other_active == Some(id), |line| {
@@ -422,7 +435,11 @@ impl Preferences {
                 div()
                     .kp_text(TextSize::Xs)
                     .text_color(tokens.text.secondary)
-                    .child(label(&format!("{key}.summary"))),
+                    .child(if id == "ocr" && cfg!(target_os = "macos") {
+                        label("system.summaryMac")
+                    } else {
+                        label(&format!("{key}.summary"))
+                    }),
             );
         let mut row = div()
             .id(SharedString::from(format!("ocr-model-{key}")))

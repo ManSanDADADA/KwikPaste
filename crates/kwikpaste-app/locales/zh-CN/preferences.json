@@ -150,7 +150,7 @@
     "ocr": {
       "description": "识别图片里的文字，用于搜索和复制。",
       "feature": "复制图片后自动识别其中的文字。之后可以用文字搜到这张图片，在右键菜单里「复制图中文字」，或在预览里切换到「文字」挑选部分文字复制。",
-      "how": "使用系统自带的文字识别：Windows 上是 Windows.Media.Ocr，macOS 上是 Vision 框架。识别在单独的后台进程里进行，有新图片时才启动，处理完自动退出，不常驻内存。能识别哪些语言取决于系统安装的语言包。Windows 上还可以另外下载 PP-OCRv6 识别引擎，准确率更高。",
+      "how": "使用系统自带的文字识别：Windows 上是 Windows.Media.Ocr，macOS 上是 Vision 框架。识别在单独的后台进程里进行，有新图片时才启动，处理完自动退出，不常驻内存。能识别哪些语言取决于系统安装的语言包。还可以另外下载 PP-OCRv6 识别引擎，在 Windows 上比系统识别更准。",
       "name": "图片文字识别",
       "privacy": "识别全部在本机完成，图片和识别出的文字都不会上传。",
       "uninstallContent": "卸载后不再识别新图片，已识别的文字会保留。"
@@ -163,7 +163,7 @@
       "description": "框选屏幕上的一块区域，标注后复制、保存或贴到屏幕，也能长截图、识别文字或翻译。",
       "extensionOpen": "查看",
       "feature": "按快捷键后屏幕定格，框选区域或单击选中窗口，可以标注后复制、保存或贴到屏幕，也可以长截图。截完图还能识别文字，或把译文直接盖在原文上。",
-      "how": "截图和标注在本机运行。Windows x64 版可选择 PP-OCRv6 模型识别截图文字，macOS 使用系统的 Vision 框架，识别出的文字再交给翻译扩展。macOS 截图需要 12.3 或更高版本。",
+      "how": "截图和标注在本机运行。Windows x64 版用 PP-OCRv6 模型识别截图文字，macOS 默认用系统的 Vision 框架，也可以改用 PP-OCRv6，识别出的文字再交给翻译扩展。macOS 截图需要 12.3 或更高版本。",
       "name": "截图",
       "needsMac": "需要 macOS 12.3 或更新版本",
       "openSettings": "打开系统设置",
@@ -530,7 +530,7 @@
     "notSelected": "未选择",
     "recommended": "推荐",
     "retryDownload": "重试下载",
-    "screenshotDescription": "仅截图识字和翻译需要模型，可与历史识别共用或另选。",
+    "screenshotDescription": "用于截图识字和翻译，可与历史识别共用或另选。",
     "screenshotTitle": "截图识别模型",
     "small": {
       "errors": "0.5%",
@@ -545,7 +545,8 @@
       "memory": "约 20 MB",
       "name": "系统识别",
       "speed": "0.02 秒",
-      "summary": "Windows 自带，无需下载；小字和代码容易认错"
+      "summary": "Windows 自带，无需下载；小字和代码容易认错",
+      "summaryMac": "macOS 自带，无需下载"
     },
     "tiny": {
       "errors": "1%",
@@ -558,6 +559,7 @@
     "unavailable": "暂不可用",
     "uninstallHistory": "剪贴板历史将改用系统识别。",
     "uninstallScreenshot": "截图识字和翻译需重新选择模型。",
+    "uninstallScreenshotSystem": "截图识字和翻译将改用系统识别。",
     "useModel": "使用"
   },
   "overview": {

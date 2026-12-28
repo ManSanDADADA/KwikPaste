@@ -299,7 +299,7 @@ impl Preferences {
         }
         let mut blocks = vec![section_block(None, None, general, tokens)];
         match status.id.as_str() {
-            "ocr" if enabled && cfg!(target_os = "windows") => {
+            "ocr" if enabled => {
                 let models = self.render_ocr_engines(OcrTarget::History, &statuses(cx), cx);
                 blocks.push(section_block(None, None, vec![models], tokens));
             }

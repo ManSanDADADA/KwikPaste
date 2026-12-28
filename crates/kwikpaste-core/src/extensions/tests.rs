@@ -450,6 +450,25 @@ fn models_coexist_and_switch_independently_across_updates() {
     assert!(store.resolve_ppocr(Screenshot).is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn screenshots_use_the_system_engine_until_a_model_is_selected() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ExtensionStore::load(temp.path().join("extensions"));
+    let engine = || store.resolve_screenshot_ocr().map(|(id, _)| id);
+    for id in ["ocr", "ocr-tiny"] {
+        assert_ne!(engine(), Some(id));
+        store
+            .install(id, "1.0.0", OCR_PROTOCOL, &staged(&temp, "stage", b"x"))
+            .unwrap();
+        assert_eq!(engine(), Some("ocr"));
+    }
+    store.select_ocr(OcrTarget::Screenshot, "ocr-tiny").unwrap();
+    assert_eq!(engine(), Some("ocr-tiny"));
+    store.select_ocr(OcrTarget::Screenshot, "ocr").unwrap();
+    assert_eq!(engine(), Some("ocr"));
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn legacy_single_tier_is_used_for_both_until_explicitly_changed() {

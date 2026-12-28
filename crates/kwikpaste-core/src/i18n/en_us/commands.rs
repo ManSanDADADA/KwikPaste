@@ -1,4 +1,4 @@
-use crate::extensions::PP_OCR;
+use crate::extensions::OcrTarget;
 use crate::i18n::keys::CommandKey as Key;
 
 /// 返回美式英文 操作失败的根因文案。
@@ -28,9 +28,9 @@ pub fn label(key: Key) -> &'static str {
         Key::SplitTextOnly => "Only text records can be split into words",
         Key::SplitSensitiveRedacted => "Sensitive content is redacted and can't be split",
         Key::TranslateUnavailable => "The translation extension is not enabled",
-        Key::ScreenshotNeedsOcr if PP_OCR => "Select a PP-OCR model in Extensions → Screenshot",
+        Key::ScreenshotNeedsOcr if !OcrTarget::Screenshot.allows_system() => "Select a PP-OCR model in Extensions → Screenshot",
         Key::ScreenshotNeedsOcr => "Install and enable Text recognition in Extensions",
-        Key::ScreenshotOcrFailed if PP_OCR => "PP-OCR recognition failed. Retry or change the model in Screenshot settings.",
+        Key::ScreenshotOcrFailed if !OcrTarget::Screenshot.allows_system() => "PP-OCR recognition failed. Retry or change the model in Screenshot settings.",
         Key::ScreenshotOcrFailed => "Text recognition failed. Try again.",
         Key::TranslationMisaligned => "The translation did not match the source paragraphs. The original was kept.",
         Key::TranslateNotTranslatable => {

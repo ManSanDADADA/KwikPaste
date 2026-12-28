@@ -18,11 +18,8 @@ const KNOWN: &[(&str, u32)] = &[
     ("wetype", WETYPE_PROTOCOL),
     ("translate", TRANSLATE_PROTOCOL),
     ("screenshot", SCREENSHOT_PROTOCOL),
-    #[cfg(target_os = "windows")]
     ("ocr-tiny", OCR_PROTOCOL),
-    #[cfg(target_os = "windows")]
     ("ocr-small", OCR_PROTOCOL),
-    #[cfg(target_os = "windows")]
     ("ocr-medium", OCR_PROTOCOL),
 ];
 const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -175,7 +172,7 @@ impl ExtensionManager {
 
     /// 已安装的模型可离线切换；新模型先走既有的下载和签名校验流程。
     pub async fn select_ocr_model(&self, id: String, target: OcrTarget) -> Result<()> {
-        if !(OCR_TIERS.contains(&id.as_str()) || target == OcrTarget::History && id == "ocr") {
+        if !(OCR_TIERS.contains(&id.as_str()) || target.allows_system() && id == "ocr") {
             return Err(other("invalid OCR model"));
         }
         self.change(id, Change::SelectOcr(target)).await

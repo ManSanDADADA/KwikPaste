@@ -11,8 +11,8 @@ use kwikpaste_ui::{
 use kwikpaste_updater::extensions::ExtensionStatus;
 
 use super::{
-    Preferences, choices, extensions, extensions::Action, ocr_engine::busy, section_block,
-    setting_row, text, translate,
+    Preferences, choices, extensions, extensions::Action, ocr_engine::busy,
+    ocr_engine::screenshot_needs_system, section_block, setting_row, text, translate,
 };
 use crate::{i18n, preferences::schema};
 
@@ -124,7 +124,8 @@ impl Preferences {
                 &statuses,
                 cx,
             ));
-        } else {
+        }
+        if !kwikpaste_core::extensions::PP_OCR || screenshot_needs_system(&statuses) {
             recognition.push(self.required_extension(
                 "ocr",
                 &statuses,
@@ -199,7 +200,7 @@ impl Preferences {
                 (missing, view)
             };
         setting_row(
-            id == "ocr",
+            id == "ocr" && !kwikpaste_core::extensions::PP_OCR,
             title,
             description,
             Some(control.into_any_element()),

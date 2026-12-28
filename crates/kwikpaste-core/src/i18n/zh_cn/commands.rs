@@ -1,4 +1,4 @@
-use crate::extensions::PP_OCR;
+use crate::extensions::OcrTarget;
 use crate::i18n::keys::CommandKey as Key;
 
 /// 返回简体中文 操作失败的根因文案。
@@ -24,9 +24,13 @@ pub fn label(key: Key) -> &'static str {
         Key::SplitTextOnly => "只有文本记录可以拆词",
         Key::SplitSensitiveRedacted => "敏感内容已脱敏显示，不能拆词",
         Key::TranslateUnavailable => "翻译扩展没有启用",
-        Key::ScreenshotNeedsOcr if PP_OCR => "请在「扩展 → 截图」中选择 PP-OCR 模型",
+        Key::ScreenshotNeedsOcr if !OcrTarget::Screenshot.allows_system() => {
+            "请在「扩展 → 截图」中选择 PP-OCR 模型"
+        }
         Key::ScreenshotNeedsOcr => "请在「扩展」中安装并启用「图片文字识别」",
-        Key::ScreenshotOcrFailed if PP_OCR => "PP-OCR 识别失败，请重试或在截图设置中更换模型",
+        Key::ScreenshotOcrFailed if !OcrTarget::Screenshot.allows_system() => {
+            "PP-OCR 识别失败，请重试或在截图设置中更换模型"
+        }
         Key::ScreenshotOcrFailed => "识别失败，请重试",
         Key::TranslationMisaligned => "译文与原文段落不匹配，已保留原文",
         Key::TranslateNotTranslatable => {
