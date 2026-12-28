@@ -553,7 +553,12 @@ pub(crate) fn written_by_official_client(core: &CoreInner, owner: Option<&Path>)
     state.running && state.paired && official_client_linked(&state.devices)
 }
 
-const OFFICIAL_CLIENT_PROCESS: &str = "wetype_server.exe";
+/// macOS 版装在 `/Library/Input Methods/WeType.app`。
+const OFFICIAL_CLIENT_PROCESS: &str = if cfg!(target_os = "macos") {
+    "WeType.app"
+} else {
+    "wetype_server.exe"
+};
 
 /// 设备组里有没有可能是本机官方客户端的设备。只装了输入法、没关联设备时组里只有手机。
 /// 官方设备名可以改，所以按平台判断；分不清是本机还是另一台 Windows 电脑时当作有，

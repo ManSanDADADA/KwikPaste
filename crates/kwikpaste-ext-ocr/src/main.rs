@@ -20,7 +20,13 @@ fn run_helper<R: Read + Send + 'static, W: Write>(
     mut reader: R,
     mut writer: W,
 ) -> anyhow::Result<()> {
-    background();
+    // 截图识别有人在等，不降优先级。
+    if std::env::args_os()
+        .nth(1)
+        .is_none_or(|arg| arg != protocol::SCREENSHOT_OCR_ARG)
+    {
+        background();
+    }
     #[cfg(target_os = "macos")]
     watch_parent()?;
     let (sender, receiver) = mpsc::sync_channel(1);

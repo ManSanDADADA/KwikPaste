@@ -8,7 +8,6 @@ use super::{
     protocol::{Outcome, Request, Response, TextLine},
 };
 use crate::{
-    extensions::OcrTarget,
     i18n::commands::{label, Key},
     root::CoreInner,
 };
@@ -38,8 +37,8 @@ pub(crate) async fn recognize_file(
     let _serial = core.ocr.probe_lock.lock().await;
     let (engine, exe) = core
         .extensions
-        .resolve_ppocr(OcrTarget::Screenshot)
-        .ok_or_else(|| anyhow::anyhow!(label(core.language(), Key::ScreenshotNeedsPpOcr)))?;
+        .resolve_screenshot_ocr()
+        .ok_or_else(|| anyhow::anyhow!(label(core.language(), Key::ScreenshotNeedsOcr)))?;
     let path = path.to_owned();
     let (path, digest) = tokio::task::spawn_blocking(move || {
         let hash = blake3::Hasher::new()
@@ -77,7 +76,7 @@ pub(crate) async fn recognize_file(
     );
     let (lines, exe, client) = result?.map_err(|err| {
         log::warn!("screenshot {engine} error: {err:#}");
-        anyhow::anyhow!(label(core.language(), Key::ScreenshotPpOcrFailed))
+        anyhow::anyhow!(label(core.language(), Key::ScreenshotOcrFailed))
     })?;
     {
         let at = Instant::now();

@@ -127,7 +127,7 @@ fn triggers(settings: &Settings) -> Value {
     #[cfg(target_os = "macos")]
     let paused = Some(kwikpaste_os::mac::trigger_pause::is_paused());
     json!({
-        "pauseInFullscreen": settings.shortcuts.pause_in_fullscreen,
+        "pauseInFullscreen": settings.shortcuts.pause_in_fullscreen_here(),
         "pauseAppCount": kwikpaste_core::app_ids::count_apps(settings.shortcuts.pause_app_ids.iter().map(String::as_str)),
         "paused": paused,
         "winV": settings.shortcuts.win_v,

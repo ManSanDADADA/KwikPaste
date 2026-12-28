@@ -21,7 +21,6 @@ fn words_args(key: &str, args: &[(&str, &str)]) -> gpui::SharedString {
 enum Trigger {
     Combo,
     DoubleTap,
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Mouse,
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     WinV,
@@ -50,7 +49,7 @@ impl Trigger {
 /// 「快速切换」二级页里的两个组合键。
 pub(super) const SWITCH_KEYS: [&str; 2] = ["shortcuts.switchPrevious", "shortcuts.switchNext"];
 
-/// 只有「打开剪贴板窗口」能用双击按键、鼠标按键和 Win+V；鼠标和 Win+V 只在 Windows 实现。
+/// 只有「打开剪贴板窗口」能用双击按键、鼠标按键和 Win+V（仅 Windows）。
 fn allowed_triggers(id: &str) -> &'static [Trigger] {
     if id != "shortcuts.openClipboard" {
         return &[Trigger::Combo];
@@ -66,7 +65,7 @@ fn allowed_triggers(id: &str) -> &'static [Trigger] {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        &[Trigger::Combo, Trigger::DoubleTap]
+        &[Trigger::Combo, Trigger::DoubleTap, Trigger::Mouse]
     }
 }
 

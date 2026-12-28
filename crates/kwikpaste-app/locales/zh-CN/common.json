@@ -49,6 +49,7 @@
     "retry": "重试",
     "scope": "安装给",
     "stillRunning": "快贴还在运行，从托盘退出后再试。",
+    "stillRunningMac": "快贴还在运行，从菜单栏图标退出后再试。",
     "updateButton": "更新到 {{version}}",
     "updated": "已更新，正在打开…",
     "updateFailedTitle": "没有更新成功",

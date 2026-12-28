@@ -93,7 +93,7 @@ pub struct Strings {
     pub scroll_too_fast: &'static str,
     pub scroll_full: &'static str,
     /// 识别引擎（扩展 id）和翻译服务的显示名。
-    engines: [(&'static str, &'static str); 3],
+    engines: [(&'static str, &'static str); 4],
     providers: [(&'static str, &'static str); 6],
 }
 
@@ -150,7 +150,7 @@ static ZH_CN: Strings = Strings {
     needs_ocr: if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "请在「扩展 → 截图」中选择 PP-OCR 模型"
     } else {
-        "此平台暂不支持 PP-OCR 截图识别"
+        "需要「图片文字识别」扩展，可在偏好设置 → 扩展里安装"
     },
     needs_translate: "需要「翻译」扩展，可在偏好设置 → 扩展里安装",
     offline: "离线模式下不能翻译",
@@ -228,6 +228,7 @@ static ZH_CN: Strings = Strings {
         ("ocr-tiny", "PP-OCRv6 轻量"),
         ("ocr-small", "PP-OCRv6 标准"),
         ("ocr-medium", "PP-OCRv6 高精度"),
+        ("ocr", "系统识别"),
     ],
     providers: [
         ("google", "谷歌翻译"),
@@ -267,7 +268,7 @@ static EN_US: Strings = Strings {
     needs_ocr: if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         "Choose a PP-OCR model in Extensions → Screenshot"
     } else {
-        "PP-OCR is unavailable on this platform"
+        "Requires the Text recognition extension (Preferences → Extensions)"
     },
     needs_translate: "Requires the Translate extension (Preferences → Extensions)",
     offline: "Translation is unavailable in offline mode",
@@ -356,6 +357,7 @@ static EN_US: Strings = Strings {
         ("ocr-tiny", "PP-OCRv6 Tiny"),
         ("ocr-small", "PP-OCRv6 Small"),
         ("ocr-medium", "PP-OCRv6 Medium"),
+        ("ocr", "System"),
     ],
     providers: [
         ("google", "Google Translate"),

@@ -191,7 +191,6 @@ impl SystemClipboard {
     }
 }
 
-// TODO: macOS 还没保存源应用的私有 pasteboard 类型，用的是 trait 里的空实现。
 impl ClipboardBackend for SystemClipboard {
     fn has(&self, format: ClipboardFormat) -> bool {
         self.ctx.has(match format {
@@ -263,8 +262,8 @@ impl ClipboardBackend for SystemClipboard {
         self.ctx.get_files().map_err(clip_err)
     }
 
-    /// 规范化后才能和剪贴板里的长路径比较：临时目录常是 8.3 短路径，大小写也可能不同。
-    #[cfg(target_os = "windows")]
+    /// 规范化后才能和剪贴板里的长路径比较：Windows 的临时目录常是 8.3 短路径，大小写也可能不同；
+    /// macOS 的 `/var` 是指向 `/private/var` 的链接。
     fn temp_dir(&self) -> Option<PathBuf> {
         std::fs::canonicalize(std::env::temp_dir()).ok()
     }
@@ -327,16 +326,51 @@ impl ClipboardBackend for SystemClipboard {
         self.ctx.set_files(files).map_err(clip_err)
     }
 
-    #[cfg(target_os = "macos")]
-    fn set_png(&self, png: Vec<u8>) -> Result<()> {
-        self.ctx
-            .set(vec![ClipboardContent::Other(PNG_FORMAT.to_owned(), png)])
-            .map_err(clip_err)
-    }
-
-    #[cfg(target_os = "windows")]
     fn set_png(&self, png: Vec<u8>) -> Result<()> {
         self.set_png_with_formats(png, Vec::new())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn get_private_formats(
+        &self,
+        budget: Option<u64>,
+        _sequence: Option<u32>,
+    ) -> Result<Vec<PrivateFormat>> {
+        let found = self
+            .ctx
+            .available_formats()
+            .map_err(clip_err)?
+            .into_iter()
+            .filter(|name| formats::is_kept_on_mac(name))
+            .filter_map(|name| {
+                let data = self.ctx.get_buffer(&name).ok()?;
+                Some(PrivateFormat { name, data })
+            });
+        Ok(formats::within_budget(found, budget))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_png_with_formats(&self, png: Vec<u8>, formats: Vec<PrivateFormat>) -> Result<()> {
+        use objc2_app_kit::NSPasteboard;
+        use objc2_foundation::{NSData, NSString};
+
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        let set = |name: &str, data: Vec<u8>| {
+            pasteboard.setData_forType(Some(&NSData::from_vec(data)), &NSString::from_str(name))
+        };
+        for format in formats {
+            if !set(&format.name, format.data) {
+                log::warn!("the pasteboard refused {}", format.name);
+            }
+        }
+        if set(PNG_FORMAT, png) {
+            Ok(())
+        } else {
+            Err(AppError::Clipboard(
+                "the pasteboard refused the image".to_owned(),
+            ))
+        }
     }
 
     #[cfg(target_os = "windows")]

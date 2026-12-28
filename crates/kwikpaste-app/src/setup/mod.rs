@@ -20,7 +20,7 @@ use kwikpaste_setup::manifest::{FORMAT, Identity, Manifest};
 use kwikpaste_setup::registry::SystemRegistry;
 use kwikpaste_setup::{EXIT_FAILED, logger};
 
-use crate::i18n;
+use crate::intro::install::{self, Kind};
 
 /// GPUI 循环结束后交回外壳的退出码。
 static EXIT_CODE: AtomicI32 = AtomicI32::new(EXIT_FAILED);
@@ -28,15 +28,6 @@ static EXIT_CODE: AtomicI32 = AtomicI32::new(EXIT_FAILED);
 fn finish(code: i32, cx: &mut gpui::App) {
     EXIT_CODE.store(code, Ordering::Relaxed);
     cx.quit();
-}
-
-/// 窗口里要展示的情况。
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Kind {
-    Fresh,
-    Update { installed: String },
-    Reinstall,
-    Downgrade { installed: String },
 }
 
 /// 一次安装的上下文，界面只读。
@@ -197,22 +188,8 @@ fn run(setup: Setup) -> i32 {
     code
 }
 
-/// 建平台、主题和系统语言，跑 GPUI 循环到 [`finish`]，返回它记下的退出码。
+/// 跑 GPUI 循环到 [`finish`]，返回它记下的退出码。
 fn run_app(start: impl FnOnce(&mut gpui::App) + 'static) -> anyhow::Result<i32> {
-    let platform = crate::platform::create()?;
-    let language = if kwikpaste_os::locale::system_locale()
-        .is_some_and(|tag| tag.to_ascii_lowercase().starts_with("zh"))
-    {
-        i18n::Language::ZhCn
-    } else {
-        i18n::Language::EnUs
-    };
-    gpui::Application::with_platform(platform)
-        .with_assets(kwikpaste_ui::Assets)
-        .run(move |cx| {
-            kwikpaste_ui::init(cx);
-            i18n::set_language(language, cx);
-            start(cx);
-        });
+    install::run(start)?;
     Ok(EXIT_CODE.load(Ordering::Relaxed))
 }

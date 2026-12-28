@@ -162,15 +162,19 @@
     "screenshot": {
       "captureFailed": "Screen capture failed",
       "description": "Select an area of the screen to annotate, copy, save or pin it, take a scrolling capture, recognize its text or translate it.",
+      "extensionOpen": "View",
       "feature": "Press the shortcut and the screen freezes; drag to select an area or click a window, then annotate it and copy, save or pin it to the screen, or take a scrolling capture. After capturing you can also recognize the text, or put the translation right over the original.",
-      "how": "Capture and annotations run locally. On Windows x64, choose a PP-OCRv6 model to read text and use the Translate extension to translate it. Capture on macOS requires version 12.3 or later.",
-      "modelUnsupported": "PP-OCR is unavailable on this platform. Capture, scrolling capture and annotations are still available.",
+      "how": "Capture and annotations run locally. On Windows x64, choose a PP-OCRv6 model to read text; macOS uses the system's Vision framework. The Translate extension then translates it. Capture on macOS requires version 12.3 or later.",
       "name": "Screenshot",
       "needsMac": "Requires macOS 12.3 or later",
       "openSettings": "Open System Settings",
       "permission": "Screenshot needs the Screen Recording permission. Turn on KwikPaste under System Settings → Privacy & Security → Screen Recording, then restart KwikPaste.",
       "privacy": "Screenshots are processed on this computer and are not saved by default. Only the recognized text is sent, to the service chosen in the Translate extension; the picture itself is never uploaded.",
+      "recognition": "Screenshot text recognition",
+      "recognitionDisabled": "Enable the Text recognition extension to recognize and translate screenshots.",
       "recognitionGroup": "Text Recognition & Translation",
+      "recognitionMissing": "Install and enable the Text recognition extension to recognize and translate screenshots.",
+      "recognitionSystem": "Uses the system's built-in text recognition. No model to download.",
       "storeHistory": "Save screenshots to clipboard history",
       "storeHistoryDescription": "Every screenshot is saved as an image item with its recognized text, so you can find it by that text later. When off, only what you copy out goes into history.",
       "toolbarCapsule": "Keep common actions in one row. Open Annotate for tools or More for undo, redo and scrolling capture.",
@@ -181,7 +185,6 @@
       "translate": "Translation languages and service",
       "translateDisabled": "Enable the Translate extension to translate screenshots.",
       "translateMissing": "Install and enable the Translate extension to translate screenshots.",
-      "translateOpen": "View",
       "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}",
       "uninstallContent": "After uninstalling, the screenshot shortcuts stop working. Screenshots already saved to history and their recognized text are kept."
     },
@@ -1283,8 +1286,12 @@
           "title": "First-Run Guide"
         },
         "trayClick": {
+          "macos": {
+            "title": "Menu Bar Icon Click Opens"
+          },
           "options": {
             "clipboard": "Clipboard Window",
+            "menu": "Menu",
             "preference": "Preferences"
           },
           "title": "Tray Icon Click Opens"
@@ -1622,6 +1629,9 @@
         },
         "mouseTrigger": {
           "description": "Click the chosen button to open or hide the clipboard window. Its usual click action, like opening a new tab or going back, is turned off.",
+          "macos": {
+            "description": "Click the chosen button to open or hide the clipboard window. With the Accessibility permission, its usual click action, like opening a new tab or going back, is turned off."
+          },
           "options": {
             "back": "Side Button (Back)",
             "disabled": "Disabled",
@@ -1654,6 +1664,9 @@
         },
         "pauseInFullscreen": {
           "description": "When the foreground app is full screen, such as a game, KwikPaste's shortcuts and mouse button trigger go to that app.",
+          "macos": {
+            "description": "When the foreground app is full screen, such as a game or a window expanded with the green button, KwikPaste's shortcuts and mouse button trigger go to that app."
+          },
           "title": "Pause Shortcuts in Full-Screen Apps"
         },
         "quickPaste": {

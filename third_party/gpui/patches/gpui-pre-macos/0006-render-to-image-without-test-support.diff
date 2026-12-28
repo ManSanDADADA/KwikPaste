@@ -1,0 +1,26 @@
+diff --git a/src/window.rs b/src/window.rs
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -2352,10 +2352,19 @@
+         NSBeep()
+     }
+ 
+-    #[cfg(any(test, feature = "test-support"))]
+-    fn render_to_image(&self, scene: &gpui::Scene) -> Result<RgbaImage> {
++    // [kwikpaste patch 0006] Not gated on test-support: the screenshot extension reads back the
++    // frame it just drew to export annotated and translated images. Drawn offscreen: the layer's
++    // drawables are framebuffer-only outside tests.
++    fn render_to_image(&self, scene: &gpui::Scene) -> anyhow::Result<image::RgbaImage> {
+         let mut this = self.0.lock();
+-        this.renderer.render_to_image(scene)
++        let Some(size) = this.renderer.layer().map(|layer| layer.drawable_size()) else {
++            anyhow::bail!("the window has no layer");
++        };
++        let size = gpui::size(
++            gpui::DevicePixels(size.width as i32),
++            gpui::DevicePixels(size.height as i32),
++        );
++        this.renderer.render_scene_to_image(scene, size)
+     }
+ 
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {

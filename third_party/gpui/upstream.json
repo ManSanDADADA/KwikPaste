@@ -29,9 +29,19 @@
       "patches": [
         "0001-ime-shared-application-before-keyboard-layout.diff",
         "0004-panel-cannot-become-main.diff",
-        "0005-image-format-features.diff"
+        "0005-image-format-features.diff",
+        "0006-render-to-image-without-test-support.diff"
       ],
       "sha256": "5a43af845b260b09393e923c4f1e1a67a10fcfc847b4815192bbfd02ed9fe725",
+      "version": "0.3.7",
+      "zedRev": "1a28cff4b409169bac058bca40dfbfeb7621d19b"
+    },
+    {
+      "name": "gpui-pre-apple",
+      "patches": [
+        "0001-render-to-image-without-test-support.diff"
+      ],
+      "sha256": "00053551517815ab169fda28fff78dbebf2712722593c7671c511785cb3f79d5",
       "version": "0.3.7",
       "zedRev": "1a28cff4b409169bac058bca40dfbfeb7621d19b"
     },

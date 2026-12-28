@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 
 use super::icons::PrefIcon;
 use kwikpaste_core::settings::paths::OFFLINE_MODE;
-use kwikpaste_core::settings::{ListDensity, ListStyle, Settings, TrayIconStyle};
+use kwikpaste_core::settings::{
+    ListDensity, ListStyle, PAUSE_IN_FULLSCREEN, Settings, TrayIconStyle,
+};
 
 /// 侧栏分类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -273,9 +275,11 @@ const MIDDLE_CLICK_ACTIONS: &[&str] = &[
     "singleClickCopyPlain",
 ];
 #[cfg(target_os = "windows")]
-const TRAY_CLICK: &[&str] = &["clipboard", "preference"];
-const TRAY_ICON_STYLES: &[&str] = &["default", "white", "black", "custom"];
 #[cfg(target_os = "windows")]
+const TRAY_CLICK: &[&str] = &["clipboard", "preference"];
+#[cfg(target_os = "macos")]
+const TRAY_CLICK: &[&str] = &["menu", "clipboard", "preference"];
+const TRAY_ICON_STYLES: &[&str] = &["default", "white", "black", "custom"];
 const MOUSE_TRIGGERS: &[&str] = &["disabled", "middle", "back", "forward"];
 const SORTS: &[&str] = &["createdAtDesc", "updatedAtDesc", "useCountDesc"];
 const STORAGE_LIMIT_ACTIONS: &[&str] = &["remind", "cleanup"];
@@ -479,13 +483,15 @@ fn general_sections(portable: bool) -> Vec<Section> {
             Setting::new("control.trayIcon", Control::Switch)
                 .path("general.trayIcon")
                 .keywords(&["tray", "menu bar", "system"]),
-            // macOS 单击菜单栏图标弹出菜单，没有可选的单击行为。
-            #[cfg(target_os = "windows")]
             Setting::new(
                 "control.trayClick",
                 Control::Segmented(Options::Values(TRAY_CLICK)),
             )
-            .path("general.trayClick")
+            .path(if cfg!(target_os = "macos") {
+                "general.trayClickMac"
+            } else {
+                "general.trayClick"
+            })
             .keywords(&["tray", "click", "preferences", "clipboard"])
             .child_of("control.trayIcon", |settings| !settings.general.tray_icon),
             Setting::new(
@@ -647,10 +653,8 @@ fn shortcut_sections() -> Vec<Section> {
         Section {
             id: "shortcutPause",
             settings: vec![
-                // TODO: macOS 还没有全屏判断（见 `kwikpaste_os::mac::trigger_pause`），先只在 Windows 显示。
-                #[cfg(target_os = "windows")]
                 Setting::new("shortcuts.pauseInFullscreen", Control::Switch)
-                    .path("shortcuts.pauseInFullscreen")
+                    .path(PAUSE_IN_FULLSCREEN)
                     .keywords(PAUSE_KEYWORDS),
                 Setting::new("shortcuts.pauseApps", Control::AppExclusion)
                     .path("shortcuts.pauseAppIds")
@@ -730,7 +734,6 @@ pub(super) fn shortcut_settings() -> Vec<Setting> {
             .path("shortcuts.openPreference")
             .keywords(&["shortcut", "hotkey", "preference"])
             .advanced(),
-        #[cfg(target_os = "windows")]
         Setting::new(
             "shortcuts.mouseTrigger",
             Control::Select(Options::Values(MOUSE_TRIGGERS)),
@@ -747,10 +750,8 @@ pub(super) fn shortcut_settings() -> Vec<Setting> {
             "wheel",
         ])
         .advanced(),
-        // TODO: macOS 还没有全屏判断（见 `kwikpaste_os::mac::trigger_pause`），先只在 Windows 显示。
-        #[cfg(target_os = "windows")]
         Setting::new("shortcuts.pauseInFullscreen", Control::Switch)
-            .path("shortcuts.pauseInFullscreen")
+            .path(PAUSE_IN_FULLSCREEN)
             .keywords(PAUSE_KEYWORDS)
             .advanced(),
         Setting::new("shortcuts.pauseApps", Control::AppExclusion)

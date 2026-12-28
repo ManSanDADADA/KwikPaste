@@ -1,6 +1,6 @@
 //! macOS 的显示器几何。
 
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, available};
 use objc2_app_kit::NSScreen;
 use objc2_core_graphics::{CGError, CGEvent, CGGetDisplaysWithPoint};
 
@@ -13,6 +13,8 @@ pub struct ScreenFrame {
     pub height: f64,
     /// `backingScaleFactor`。
     pub scale: f64,
+    /// 刘海占去的高度；没有刘海时为 0。
+    pub notch: f64,
 }
 
 /// 光标所在显示器的 `CGDirectDisplayID`，数值就是 GPUI 的 `DisplayId`。
@@ -50,6 +52,11 @@ pub fn screens() -> Vec<ScreenFrame> {
                 width: frame.size.width,
                 height: frame.size.height,
                 scale: screen.backingScaleFactor(),
+                notch: if available!(macos = 12.0) {
+                    screen.safeAreaInsets().top
+                } else {
+                    0.
+                },
             }
         })
         .collect()

@@ -630,7 +630,6 @@ impl Onboarding {
             },
             cx,
         ));
-        #[cfg(target_os = "windows")]
         items.push(self.side_button_row(window, cx));
         items.push(self.try_box(window, cx));
         items
@@ -700,7 +699,6 @@ impl Onboarding {
     }
 
     /// 鼠标侧键：开关，打开后展开选后退键还是前进键。
-    #[cfg(target_os = "windows")]
     fn side_button_row(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         const CHOICES: f32 = 46.;
 

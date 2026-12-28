@@ -43,6 +43,7 @@ const PLATFORM: &[&str] = &[
     "/shortcuts",
     "/general/trayIcon",
     "/general/trayClick",
+    "/general/trayClickMac",
     "/general/dockIcon",
     "/clipboard/filters/excludedAppIds",
     "/clipboard/capture/mergeLinesAppIds",

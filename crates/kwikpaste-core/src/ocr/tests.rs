@@ -344,6 +344,31 @@ fn install_real_paused(fixture: &Fixture, core: &Core) {
     block_on(core.install_extension("ocr", "1.0.0", protocol::OCR_PROTOCOL, &staged)).unwrap();
 }
 
+/// 没有 PP-OCR 的平台上，截图走系统识别扩展。
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+#[test]
+fn screenshots_are_recognized_by_the_system_engine() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    install_real_paused(&fixture, &core);
+    let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kwikpaste-ext-ocr/fixtures/ocr/chinese-english.png");
+    let owner = core.0.clone();
+
+    let (lines, engine) = block_on(core.hop(async move {
+        screenshot::recognize_file(&owner, &image)
+            .await
+            .map_err(crate::AppError::from)
+    }))
+    .unwrap();
+
+    assert_eq!(engine, "ocr");
+    assert!(lines
+        .iter()
+        .any(|line| line.text.to_ascii_lowercase().contains("kwikpaste")));
+    block_on(core.shutdown()).unwrap();
+}
+
 /// 等到会话真正释放连接和 helper，避免测试清理与子进程争用临时文件。
 fn wait_idle(core: &Core) {
     let deadline = Instant::now() + Duration::from_secs(90);

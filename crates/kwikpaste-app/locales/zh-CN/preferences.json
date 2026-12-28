@@ -161,15 +161,19 @@
     "screenshot": {
       "captureFailed": "截屏失败",
       "description": "框选屏幕上的一块区域，标注后复制、保存或贴到屏幕，也能长截图、识别文字或翻译。",
+      "extensionOpen": "查看",
       "feature": "按快捷键后屏幕定格，框选区域或单击选中窗口，可以标注后复制、保存或贴到屏幕，也可以长截图。截完图还能识别文字，或把译文直接盖在原文上。",
-      "how": "截图和标注在本机运行。Windows x64 版可选择 PP-OCRv6 模型识别截图文字，再交给翻译扩展。macOS 截图需要 12.3 或更高版本。",
-      "modelUnsupported": "当前平台暂不支持 PP-OCR。仍可使用截图、长截图和标注。",
+      "how": "截图和标注在本机运行。Windows x64 版可选择 PP-OCRv6 模型识别截图文字，macOS 使用系统的 Vision 框架，识别出的文字再交给翻译扩展。macOS 截图需要 12.3 或更高版本。",
       "name": "截图",
       "needsMac": "需要 macOS 12.3 或更新版本",
       "openSettings": "打开系统设置",
       "permission": "截图需要屏幕录制权限。请在「系统设置 → 隐私与安全性 → 屏幕录制」里打开快贴，然后重新启动快贴。",
       "privacy": "截图只在本机处理，默认不保存。翻译时只把识别出的文字发给「翻译」扩展里选择的服务，图片本身不上传。",
+      "recognition": "识别截图文字",
+      "recognitionDisabled": "图片文字识别扩展已停用，启用后即可识别和翻译截图。",
       "recognitionGroup": "文字识别与翻译",
+      "recognitionMissing": "识别和翻译截图需要安装并启用图片文字识别扩展。",
+      "recognitionSystem": "使用系统自带的文字识别，无需下载模型。",
       "storeHistory": "截图存入剪贴板历史",
       "storeHistoryDescription": "每次截图都存成一条图片记录，识别出的文字跟着它，之后能用文字搜到。关闭时只有复制出去的内容进历史。",
       "toolbarCapsule": "常用操作放在一行。点「标注」选工具，点「更多」撤销、重做或截长图。",
@@ -180,7 +184,6 @@
       "translate": "翻译语言和服务",
       "translateDisabled": "翻译扩展已停用，启用后即可翻译截图。",
       "translateMissing": "翻译截图需要安装并启用翻译扩展。",
-      "translateOpen": "查看",
       "translateSummary": "{{first}} ⇄ {{second}} · {{engine}}",
       "uninstallContent": "卸载后截图快捷键不再生效，已存入历史的截图和识别出的文字会保留。"
     },
@@ -1265,8 +1268,12 @@
           "title": "首次使用引导"
         },
         "trayClick": {
+          "macos": {
+            "title": "单击菜单栏图标打开"
+          },
           "options": {
             "clipboard": "剪贴板窗口",
+            "menu": "菜单",
             "preference": "偏好设置"
           },
           "title": "单击托盘图标打开"
@@ -1604,6 +1611,9 @@
         },
         "mouseTrigger": {
           "description": "单击该按键打开或隐藏剪贴板窗口；它原来的单击功能（如中键开新标签页、侧键后退）会停用。",
+          "macos": {
+            "description": "单击该按键打开或隐藏剪贴板窗口；允许「辅助功能」权限后，它原来的单击功能（如中键开新标签页、侧键后退）会停用。"
+          },
           "options": {
             "back": "侧键（后退）",
             "disabled": "禁用",
@@ -1636,6 +1646,9 @@
         },
         "pauseInFullscreen": {
           "description": "前台应用全屏时（如游戏），快贴的快捷键和鼠标按键唤起都交还给该应用。",
+          "macos": {
+            "description": "前台应用全屏时（如游戏，或点绿色按钮进入全屏的窗口），快贴的快捷键和鼠标按键唤起都交还给该应用。"
+          },
           "title": "全屏应用中停用快捷键"
         },
         "quickPaste": {

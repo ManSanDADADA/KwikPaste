@@ -37,6 +37,35 @@ const SKIPPED: [&str; 17] = [
     "Link Source Descriptor",
 ];
 
+/// macOS 上不保存的类型，按前缀认：系统的标准类型和它们的旧名字（写回时自己会放 PNG）、与原名重复的
+/// 动态类型、nspasteboard.org 的标记。
+#[cfg(any(target_os = "macos", test))]
+const MAC_SKIPPED_PREFIXES: [&str; 8] = [
+    "public.",
+    "com.apple.",
+    "dyn.",
+    "org.nspasteboard.",
+    "Apple ",
+    "NeXT ",
+    "NS",
+    "CorePasteboardFlavorType ",
+];
+
+/// macOS 上不保存的其余类型：通用的图片和 PDF，以及 Office 的 OLE 标记，理由同 [`SKIPPED`]。
+#[cfg(any(target_os = "macos", test))]
+const MAC_SKIPPED: [&str; 10] = [
+    "com.adobe.pdf",
+    "com.compuserve.gif",
+    "com.microsoft.bmp",
+    "com.microsoft.DataObject",
+    "com.microsoft.Ole-Private-Data",
+    "com.microsoft.Embed-Source",
+    "com.microsoft.Object-Descriptor",
+    "com.microsoft.OwnerLink",
+    "com.microsoft.Link-Source",
+    "com.microsoft.Link-Source-Descriptor",
+];
+
 /// 源应用放上剪贴板的一种格式：名字与原始字节。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivateFormat {
@@ -47,6 +76,15 @@ pub struct PrivateFormat {
 /// 收录图片时要不要保存这种注册格式。
 pub(crate) fn is_kept(name: &str) -> bool {
     !SKIPPED.contains(&name)
+}
+
+/// 收录图片时要不要保存这种 macOS 粘贴板类型。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_kept_on_mac(name: &str) -> bool {
+    !MAC_SKIPPED.contains(&name)
+        && !MAC_SKIPPED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// 合计不超过 `budget` 字节时全部收下，超了一个不要（只存图）。迭代器是惰性的：一超就停，后面的不再读。
@@ -114,6 +152,31 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Vec<PrivateFormat>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_standard_types_are_not_private_formats() {
+        let types = [
+            "public.png",
+            "Apple PNG pasteboard type",
+            "public.tiff",
+            "NeXT TIFF v4.0 pasteboard type",
+            "NSStringPboardType",
+            "dyn.ah62d4rv4gu8y6y4grf0gn5xbrzw1gydcr7u1e3cytf2gn",
+            "com.microsoft.DataObject",
+            "com.microsoft.Art--GVML-ClipFormat",
+            "Kingsoft Image Data",
+        ];
+
+        let kept: Vec<_> = types
+            .into_iter()
+            .filter(|name| is_kept_on_mac(name))
+            .collect();
+
+        assert_eq!(
+            kept,
+            ["com.microsoft.Art--GVML-ClipFormat", "Kingsoft Image Data"]
+        );
+    }
 
     /// WPS 文字里同时选中两张浮动图片复制时剪贴板上的注册格式（WPS 12.1 实测）。
     #[test]

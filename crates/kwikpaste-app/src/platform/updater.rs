@@ -707,7 +707,6 @@ use kwikpaste_os::mac::trigger_pause::foreground_is_fullscreen;
 #[cfg(target_os = "windows")]
 use kwikpaste_os::win::trigger_pause::foreground_is_fullscreen;
 
-#[cfg(target_os = "windows")]
 pub(super) fn any_app_window_visible() -> bool {
     any_app_window_visible_except(None)
 }

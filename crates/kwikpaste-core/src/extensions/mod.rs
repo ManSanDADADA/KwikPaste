@@ -78,6 +78,9 @@ pub(crate) struct ExtensionStore {
 
 pub const OCR_TIERS: [&str; 3] = ["ocr-tiny", "ocr-small", "ocr-medium"];
 
+/// PP-OCR 只有 Windows x64 的构建；其他平台的截图识别用系统引擎，也就是「图片文字识别」扩展。
+pub const PP_OCR: bool = cfg!(all(target_os = "windows", target_arch = "x86_64"));
+
 fn is_ocr(id: &str) -> bool {
     id == "ocr" || is_ocr_tier(id)
 }
@@ -228,6 +231,15 @@ impl ExtensionStore {
             .filter_map(|id| entries.get(id).map(|entry| (id, entry)))
             .find(|(_, entry)| entry.selected_for(target))?;
         self.installed_file(id, entry).map(|exe| (id, exe))
+    }
+
+    /// 截图识别用的引擎和它的可执行文件。
+    pub(crate) fn resolve_screenshot_ocr(&self) -> Option<(&'static str, PathBuf)> {
+        if PP_OCR {
+            self.resolve_ppocr(OcrTarget::Screenshot)
+        } else {
+            self.resolve("ocr").map(|exe| ("ocr", exe))
+        }
     }
 
     /// 同一次原子写入切换该用途，保留另一个用途和已下载的其他模型。

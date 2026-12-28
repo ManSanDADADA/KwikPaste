@@ -136,6 +136,7 @@ unexpected_cfgs = "deny"
 [patch.crates-io]
 gpui-pre-windows = { path = "third_party/gpui/gpui-pre-windows" }
 gpui-pre-macos = { path = "third_party/gpui/gpui-pre-macos" }
+gpui-pre-apple = { path = "third_party/gpui/gpui-pre-apple" }
 gpui-pre = { path = "third_party/gpui/gpui-pre" }
 gpui-component = { path = "third_party/gpui/gpui-component" }
 

@@ -221,6 +221,8 @@ fn customized_settings_round_trip_exactly() {
     // 旧版夹具没有暂停字段，读取后应补上新版本默认值。
     let mut expected = original.clone();
     expected["shortcuts"]["pauseInFullscreen"] = Value::Bool(true);
+    expected["shortcuts"]["pauseInFullscreenMac"] = Value::Bool(false);
+    expected["general"]["trayClickMac"] = Value::String("menu".into());
     expected["shortcuts"]["pauseAppIds"] = Value::Array(Vec::new());
     expected["shortcuts"]["pastePlain"] = Value::String(String::new());
     expected["shortcuts"]["doubleTap"] = serde_json::json!({"key": "disabled", "side": "any"});

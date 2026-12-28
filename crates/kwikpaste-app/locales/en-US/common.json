@@ -49,6 +49,7 @@
     "retry": "Try again",
     "scope": "Install for",
     "stillRunning": "KwikPaste is still running. Quit it from the tray and try again.",
+    "stillRunningMac": "KwikPaste is still running. Quit it from the menu bar icon and try again.",
     "updateButton": "Update to {{version}}",
     "updated": "Updated. Opening…",
     "updateFailedTitle": "Update failed",

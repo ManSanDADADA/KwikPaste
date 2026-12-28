@@ -9,12 +9,16 @@ use kwikpaste_core::db::models::Platform;
 use kwikpaste_core::platform::{FrontmostApp, ScannedApp};
 use kwikpaste_core::{AppError, Result};
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSPasteboard, NSRunningApplication, NSWorkspace,
+};
 use objc2_core_foundation::{CFArray, CFDictionary};
 use objc2_core_graphics::{
     CGEvent, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
     kCGWindowOwnerPID,
 };
+
+use objc2_foundation::NSString;
 
 use super::trigger_pause::{window_bounds, window_number};
 
@@ -25,9 +29,28 @@ pub fn clipboard_owner() -> Option<PathBuf> {
     None
 }
 
-/// 目前只用来认 Windows 版官方微信输入法，macOS 不检测。
-pub fn process_running(_exe_name: &str) -> bool {
-    false
+/// 写这次剪贴板内容的应用：写的一方带了 nspasteboard.org 约定的来源标记（bundle id）就按它，
+/// 否则按前台应用。
+pub fn clipboard_source_app(_owner: Option<&Path>) -> Option<FrontmostApp> {
+    autoreleasepool(|_| {
+        let id = NSPasteboard::generalPasteboard()
+            .stringForType(&NSString::from_str("org.nspasteboard.source"))?;
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&id)
+            .iter()
+            .find_map(|app| running_app(&app))
+    })
+    .or_else(frontmost_app)
+}
+
+/// 有没有应用包文件名为 `bundle_name`（如 `WeType.app`）的应用在运行，包括输入法这类后台应用。
+pub fn process_running(bundle_name: &str) -> bool {
+    autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter_map(|app| bundle_path(&app))
+            .any(|path| path.file_name().is_some_and(|name| name == bundle_name))
+    })
 }
 
 pub fn frontmost_app() -> Option<FrontmostApp> {

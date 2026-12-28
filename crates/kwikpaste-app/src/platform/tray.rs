@@ -2,7 +2,7 @@
 //!
 //! 与 1.x 相同：菜单是「打开剪贴板」「偏好设置…」「退出快贴」，文案取 `kwikpaste_core::i18n::tray`，跟随
 //! `appearance.language`；显隐跟随 `general.trayIcon`，图标按 `general.trayIconStyle`；Windows 左键
-//! 单击按 `general.trayClick` 打开窗口，macOS 左键弹菜单。事件经专用线程阻塞 `recv()` 转进 `async_channel`，
+//! 单击按 `general.trayClick` 打开窗口，macOS 按 `general.trayClickMac`，默认弹菜单。事件经专用线程阻塞 `recv()` 转进 `async_channel`，
 //! 线程里只转发、不碰 GPUI。
 //!
 //! 「偏好设置」和 `trayClick = preference` 发 [`HostRequest::OpenPreferences`]，由 UI 打开偏好窗
@@ -13,7 +13,7 @@ use async_channel::Sender;
 use gpui::{App, AsyncApp, Global};
 use image::RgbaImage;
 use kwikpaste_core::i18n::tray::{self as tray_i18n, Key};
-use kwikpaste_core::settings::{Settings, TrayClick, TrayIconStyle};
+use kwikpaste_core::settings::{Settings, TrayClick, TrayClickMac, TrayIconStyle};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -36,10 +36,6 @@ struct Tray {
 impl Global for Tray {}
 
 enum TrayAction {
-    #[cfg_attr(
-        target_os = "macos",
-        expect(dead_code, reason = "macOS 左键弹菜单，不单独处理左键")
-    )]
     LeftClick,
     OpenClipboard,
     Preference,
@@ -59,7 +55,7 @@ pub fn create(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<()
         .with_id(TRAY_ID)
         .with_icon(image)
         .with_icon_as_template(template)
-        .with_menu_on_left_click(cfg!(target_os = "macos"))
+        .with_menu_on_left_click(click_target(&settings).is_none())
         .with_tooltip(crate::identity::display_name())
         .with_menu(Box::new(build_menu(&settings)?))
         .build()?;
@@ -78,7 +74,6 @@ pub fn create(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<()
     .detach();
 
     let (actions, receiver) = async_channel::unbounded();
-    #[cfg(target_os = "windows")]
     bridge_left_click(actions.clone())?;
     std::thread::Builder::new()
         .name("tray-menu-bridge".to_owned())
@@ -114,10 +109,13 @@ pub fn create(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<()
                     let _ = commands.send(PanelCommand::Show(trigger)).await;
                 }
                 TrayAction::LeftClick => {
-                    let click = cx.update(|cx| {
-                        core_host::core(cx).map(|core| core.settings().general.tray_click)
+                    let target = cx.update(|cx| {
+                        core_host::core(cx).and_then(|core| click_target(&core.settings()))
                     });
-                    if click == Some(TrayClick::Preference) {
+                    let Some(target) = target else {
+                        continue;
+                    };
+                    if target == TrayClick::Preference {
                         cx.update(|cx| {
                             host::dispatch(
                                 cx,
@@ -137,6 +135,18 @@ pub fn create(cx: &mut App, commands: Sender<PanelCommand>) -> anyhow::Result<()
     .detach();
 
     Ok(())
+}
+
+/// 左键单击打开哪个窗口；`None` 是弹出菜单（macOS）。
+fn click_target(settings: &Settings) -> Option<TrayClick> {
+    if cfg!(target_os = "windows") {
+        return Some(settings.general.tray_click);
+    }
+    match settings.general.tray_click_mac {
+        TrayClickMac::Menu => None,
+        TrayClickMac::Clipboard => Some(TrayClick::Clipboard),
+        TrayClickMac::Preference => Some(TrayClick::Preference),
+    }
 }
 
 /// 删掉托盘图标：退出前、更新交接时调用，任务栏上不留残影。
@@ -159,6 +169,7 @@ pub fn apply(settings: &Settings, cx: &mut App) {
         Ok(menu) => icon.set_menu(Some(Box::new(menu))),
         Err(err) => log::warn!("tray menu could not be rebuilt: {err}"),
     }
+    icon.set_show_menu_on_left_click(click_target(settings).is_none());
     if let Err(err) = icon.set_visible(settings.general.tray_icon) {
         log::warn!("tray icon visibility could not be set: {err}");
     }
@@ -212,8 +223,7 @@ fn build_menu(settings: &Settings) -> anyhow::Result<Menu> {
     Ok(menu)
 }
 
-/// Windows 左键单击托盘（松开）；macOS 左键弹菜单，不走这里。
-#[cfg(target_os = "windows")]
+/// 左键单击托盘（松开）。
 fn bridge_left_click(actions: Sender<TrayAction>) -> std::io::Result<()> {
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 

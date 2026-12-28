@@ -8,6 +8,7 @@ use kwikpaste_ui::{
     Button, KpStyled as _,
     theme::{self, TextSize, space},
 };
+use kwikpaste_updater::extensions::ExtensionStatus;
 
 use super::{
     Preferences, choices, extensions, extensions::Action, ocr_engine::busy, section_block,
@@ -117,64 +118,36 @@ impl Preferences {
             ));
         }
         let mut recognition = Vec::new();
-        // TODO(macOS/Windows ARM64): 提供对应的 PP-OCR 构建后开放模型下载。
-        if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        if kwikpaste_core::extensions::PP_OCR {
             recognition.push(self.render_ocr_engines(
                 kwikpaste_core::extensions::OcrTarget::Screenshot,
                 &statuses,
                 cx,
             ));
         } else {
-            recognition.push(setting_row(
-                true,
-                i18n::t("preferences:ocrEngine.screenshotTitle"),
-                key("modelUnsupported"),
-                None,
-                tokens,
+            recognition.push(self.required_extension(
+                "ocr",
+                &statuses,
+                key("recognition"),
+                [
+                    key("recognitionSystem"),
+                    key("recognitionDisabled"),
+                    key("recognitionMissing"),
+                ],
+                cx,
             ));
         }
 
-        let translate = statuses.iter().find(|s| s.id == "translate");
-        let (description, control) =
-            if let Some(installed) = translate.and_then(|s| s.installed.as_ref()) {
-                let description = if installed.enabled {
-                    translate::summary(&self.settings)
-                } else {
-                    key("translateDisabled")
-                };
-                let open = Button::new("screenshot-translate-open", key("translateOpen")).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.open_extension_page("translate".to_owned(), window, cx);
-                    }),
-                );
-                (description, open)
-            } else if !self.settings.general.offline_mode
-                && translate.is_some_and(|status| status.catalog.is_some() && !busy(status))
-            {
-                let install = Button::new(
-                    "screenshot-install-translate",
-                    i18n::t("preferences:extensions.install"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.run_extension_action("translate".to_owned(), Action::Install, window, cx);
-                }));
-                (key("translateMissing"), install)
-            } else {
-                let view = Button::new(
-                    "screenshot-view-extensions",
-                    text::tab_title(schema::TabId::Extensions),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.navigate_to(schema::TabId::Extensions, None, window, cx);
-                }));
-                (key("translateMissing"), view)
-            };
-        let translation = setting_row(
-            false,
+        let translation = self.required_extension(
+            "translate",
+            &statuses,
             key("translate"),
-            description,
-            Some(control.into_any_element()),
-            tokens,
+            [
+                translate::summary(&self.settings),
+                key("translateDisabled"),
+                key("translateMissing"),
+            ],
+            cx,
         );
         recognition.push(self.target_row("extensions.screenshot.translate", translation, cx));
         blocks.push(section_block(
@@ -184,5 +157,53 @@ impl Preferences {
             tokens,
         ));
         blocks
+    }
+
+    /// 截图依赖的另一个扩展：装了就能打开它的页面，没装就在这里安装。
+    /// `descriptions` 依次是已启用、已停用、未安装时的说明。
+    fn required_extension(
+        &self,
+        id: &'static str,
+        statuses: &[ExtensionStatus],
+        title: SharedString,
+        [ready, disabled, missing]: [SharedString; 3],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = statuses.iter().find(|status| status.id == id);
+        let (description, control) =
+            if let Some(installed) = status.and_then(|status| status.installed.as_ref()) {
+                let open = Button::new(format!("screenshot-{id}-open"), key("extensionOpen"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_extension_page(id.to_owned(), window, cx);
+                    }));
+                (if installed.enabled { ready } else { disabled }, open)
+            } else if !self.settings.general.offline_mode
+                && status.is_some_and(|status| status.catalog.is_some() && !busy(status))
+            {
+                let install = Button::new(
+                    format!("screenshot-install-{id}"),
+                    i18n::t("preferences:extensions.install"),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_extension_action(id.to_owned(), Action::Install, window, cx);
+                }));
+                (missing, install)
+            } else {
+                let view = Button::new(
+                    format!("screenshot-view-{id}"),
+                    text::tab_title(schema::TabId::Extensions),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.navigate_to(schema::TabId::Extensions, None, window, cx);
+                }));
+                (missing, view)
+            };
+        setting_row(
+            id == "ocr",
+            title,
+            description,
+            Some(control.into_any_element()),
+            theme::semantic(cx),
+        )
     }
 }

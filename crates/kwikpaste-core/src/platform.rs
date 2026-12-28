@@ -61,7 +61,7 @@ pub trait PlatformServices: Send + Sync + 'static {
         None
     }
 
-    /// 有没有文件名为 `exe_name` 的进程在运行（Windows 进程快照）；macOS 不检测，返回 `false`。
+    /// 有没有文件名为 `exe_name` 的进程在运行；macOS 按应用包的文件名（`X.app`）找。
     fn process_running(&self, _exe_name: &str) -> bool {
         false
     }

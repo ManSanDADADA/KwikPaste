@@ -3,6 +3,7 @@
 //! 两个窗口的第一页版心相同，装好后引导直接接在安装窗口的位置上。动效都走
 //! [`kwikpaste_ui::motion`] 的弹簧：中途改主意时从当前画面接着走，静止后不再请求帧。
 
+pub mod install;
 pub mod stage;
 
 use std::sync::Arc;

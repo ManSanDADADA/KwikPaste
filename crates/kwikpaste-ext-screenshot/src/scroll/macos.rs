@@ -3,12 +3,15 @@
 //! 和 Windows 的差别：
 //! - 边框窗口透明、不接收鼠标，点击和滚轮都落到下面的窗口，不用窗口区域。
 //! - 截帧是一个持续的 `SCStream`，整个排除本进程的窗口，不用每个窗口设截屏排除。
-//! - 没有键盘钩子：控制窗口被点过、成为 key window 之后，`Esc`、`Enter`、空格才从 GPUI 来
-//!   （见 `ControlView`）；没点过时只能用按钮。
+//! - 没有键盘钩子：`Esc`、`Enter`（自动滚动时再加空格）在长截图期间注册成全局快捷键，不用额外的权限。
 //!
 //! 只在 CI 编译过；注释里写「实机确认」的地方要在 Mac 上看。
 
-use gpui::{AsyncApp, Entity};
+use std::cell::RefCell;
+
+use global_hotkey::hotkey::{Code, HotKey};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use gpui::{App, AsyncApp, Entity};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGError, CGEvent, CGEventTapLocation, CGPreflightPostEventAccess, CGRequestPostEventAccess,
@@ -19,6 +22,7 @@ use super::view::BorderView;
 use super::{Area, Layout};
 use crate::capture::macos::Stream;
 use crate::geometry::{Point, Rect};
+use crate::keys::Key;
 use crate::overlay::native::Native;
 
 /// 自动滚动一次滚的行数（Windows 滚轮一格默认滚 3 行）。
@@ -90,10 +94,60 @@ impl Grabber {
     }
 }
 
-/// macOS 没有键盘钩子，按键见 `ControlView`。
-pub fn hook(_auto: bool) {}
+thread_local! {
+    /// 长截图期间注册的快捷键，丢掉就全部注销。
+    static HOTKEYS: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) };
+}
 
-pub fn unhook() {}
+fn hotkey(code: Code) -> HotKey {
+    HotKey::new(None, code)
+}
+
+/// 启动时调用一次：把长截图的快捷键交给 [`super::key`]。
+pub fn forward_hotkeys(cx: &mut App) {
+    let keys = [
+        (hotkey(Code::Escape).id(), Key::Escape),
+        (hotkey(Code::Enter).id(), Key::Enter),
+        (hotkey(Code::NumpadEnter).id(), Key::Enter),
+        (hotkey(Code::Space).id(), Key::Space),
+    ];
+    let (sender, receiver) = async_channel::unbounded();
+    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+        if event.state == HotKeyState::Pressed
+            && let Some((_, key)) = keys.iter().find(|(id, _)| *id == event.id)
+        {
+            let _ = sender.try_send(*key);
+        }
+    }));
+    cx.spawn(async move |cx| {
+        while let Ok(key) = receiver.recv().await {
+            cx.update(|cx| super::key(key, cx));
+        }
+    })
+    .detach();
+}
+
+/// 长截图期间只占 `Esc`、`Enter`，自动滚动时再占空格。
+pub fn hook(auto: bool) {
+    unhook();
+    let codes = [Code::Escape, Code::Enter, Code::NumpadEnter]
+        .into_iter()
+        .chain(auto.then_some(Code::Space));
+    let registered = GlobalHotKeyManager::new().and_then(|manager| {
+        for code in codes {
+            manager.register(hotkey(code))?;
+        }
+        Ok(manager)
+    });
+    match registered {
+        Ok(manager) => HOTKEYS.with(|slot| *slot.borrow_mut() = Some(manager)),
+        Err(err) => log::error!("the scrolling capture keys could not be registered: {err}"),
+    }
+}
+
+pub fn unhook() {
+    HOTKEYS.with(|slot| slot.borrow_mut().take());
+}
 
 /// 自动滚动开始：指针移到 `rect` 中央。没有投递事件的权限（辅助功能）时滚轮事件会被系统丢掉，
 /// 这里请求一次（系统弹授权提示）。实机确认：扩展进程是不是沿用主程序的辅助功能权限。

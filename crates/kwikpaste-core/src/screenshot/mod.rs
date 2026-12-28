@@ -103,10 +103,7 @@ fn context(core: &CoreInner) -> ScreenshotContext {
             crate::settings::Language::EnUS => "en-US",
         }
         .to_owned(),
-        ocr: core
-            .extensions
-            .resolve_ppocr(crate::extensions::OcrTarget::Screenshot)
-            .is_some(),
+        ocr: core.extensions.resolve_screenshot_ocr().is_some(),
         translate,
         first_language,
         second_language,

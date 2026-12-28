@@ -6,8 +6,7 @@
 //! 按下），以及鼠标按键唤起（设置 `shortcuts.mouseTrigger`，与 1.x 相同，见
 //! `kwikpaste_os::win::mouse`）。
 //!
-//! macOS：失焦隐藏继续由面板自己的 global / local monitor 处理；鼠标按键唤起用 `NSEvent` 的 global
-//! monitor 观察 `OtherMouseDown`，不吞事件，也不需要 CGEventTap 的辅助功能权限。
+//! macOS：失焦隐藏继续由面板自己的 global / local monitor 处理；鼠标按键唤起见 `kwikpaste_os::mac::mouse`。
 
 use async_channel::Sender;
 use gpui::App;
@@ -90,7 +89,7 @@ pub fn apply(shortcuts: &Shortcuts) {
     }
 }
 
-/// macOS：Win+V 不存在；鼠标按键唤起由 NSEvent global monitor 观察 OtherMouseDown。
+/// macOS：没有 Win+V。
 #[cfg(target_os = "macos")]
 pub fn apply(shortcuts: &Shortcuts) {
     use kwikpaste_core::settings::MouseTrigger;
@@ -105,8 +104,10 @@ pub fn apply(shortcuts: &Shortcuts) {
         MouseTrigger::Back => Some(TriggerButton::Back),
         MouseTrigger::Forward => Some(TriggerButton::Forward),
     };
-    mouse::set_trigger(button);
-    log::info!("mouse trigger: {button:?}");
+    match mouse::set_trigger(button) {
+        Ok(()) => log::info!("mouse trigger: {button:?}"),
+        Err(err) => log::error!("mouse trigger could not be switched: {err}"),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -118,15 +119,10 @@ pub fn serve(cx: &mut App, commands: Sender<PanelCommand>) {
     }) {
         log::error!("macOS double-tap sink could not be installed: {err}");
     }
-    let installed = kwikpaste_os::mac::mouse::set_sink(move |event| {
-        if matches!(event, kwikpaste_os::mac::mouse::MouseEvent::Trigger) {
-            let trigger = super::panel::Trigger::now(super::panel::TriggerSource::MouseButton);
-            let _ = commands.try_send(PanelCommand::Toggle(trigger));
-        }
+    kwikpaste_os::mac::mouse::set_sink(move || {
+        let trigger = super::panel::Trigger::now(super::panel::TriggerSource::MouseButton);
+        let _ = commands.try_send(PanelCommand::Toggle(trigger));
     });
-    if let Err(err) = installed {
-        log::error!("macOS mouse trigger monitor could not be installed: {err}");
-    }
     if let Some(core) = crate::core_host::core(cx) {
         apply(&core.settings().shortcuts);
     }

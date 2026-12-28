@@ -12,6 +12,8 @@ mod windows;
 
 #[cfg(target_os = "macos")]
 use self::macos as platform;
+#[cfg(target_os = "macos")]
+pub use self::macos::forward_hotkeys;
 #[cfg(target_os = "windows")]
 use self::windows as platform;
 
@@ -23,7 +25,6 @@ use kwikpaste_ui::theme;
 
 use crate::capture::Monitor;
 use crate::geometry::{Point, Rect};
-#[cfg(target_os = "windows")]
 use crate::keys::Key;
 use crate::overlay::native::{self, Native};
 use session::{End, Frames, ScrollSession};
@@ -240,7 +241,7 @@ fn open_windows(
 }
 
 /// 建一个隐藏的不激活窗口（在 App 借用里调用），返回窗口、视图和原生部分。两个窗口都不主动成为
-/// key window（macOS 的控制窗口要被点过才收键盘）。
+/// key window。
 fn build<V: Render>(
     bounds: Rect,
     options: WindowOptions,
@@ -266,8 +267,7 @@ pub fn is_open(cx: &App) -> bool {
     open_session(cx).is_some()
 }
 
-/// 键盘钩子转来的键：`Esc` 放弃，`Enter` 复制，空格停止自动滚动。
-#[cfg(target_os = "windows")]
+/// 键盘钩子（macOS 是全局快捷键）转来的键：`Esc` 放弃，`Enter` 复制，空格停止自动滚动。
 pub fn key(key: Key, cx: &mut App) {
     if let Some(session) = open_session(cx) {
         session.update(cx, |session, cx| session.key(key, cx));

@@ -6,7 +6,7 @@
 use async_channel::Receiver;
 use gpui::{App, AppContext as _, Entity, EventEmitter, Global};
 use kwikpaste_core::CoreEvent;
-use kwikpaste_core::settings::{Language, Theme};
+use kwikpaste_core::settings::{Language, PAUSE_IN_FULLSCREEN, Theme};
 use kwikpaste_os::dialogs::{self, DialogButton};
 
 use super::panel::{Panel, PanelCommand};
@@ -122,7 +122,7 @@ pub fn follow(cx: &mut App) {
         {
             crate::clipboard::view::switch_hint::close(cx);
         }
-        if delta.touches("shortcuts.pauseInFullscreen") || delta.touches("shortcuts.pauseAppIds") {
+        if delta.touches(PAUSE_IN_FULLSCREEN) || delta.touches("shortcuts.pauseAppIds") {
             trigger_pause::apply(&settings.shortcuts);
         }
         let language_changed = delta.touches("appearance.language");
@@ -143,6 +143,7 @@ pub fn follow(cx: &mut App) {
         }
         if language_changed
             || delta.touches("general.trayIcon")
+            || delta.touches("general.trayClickMac")
             || delta.touches("general.trayIconStyle")
         {
             tray::apply(settings, cx);

@@ -3055,8 +3055,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00053551517815ab169fda28fff78dbebf2712722593c7671c511785cb3f79d5"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -4346,6 +4344,8 @@ dependencies = [
  "log",
  "markup5ever_rcdom",
  "mdns-sd",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rand 0.8.8",
  "regex",
  "reqwest",
@@ -4408,6 +4408,7 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "futures",
+ "global-hotkey",
  "gpui-pre",
  "gpui-pre-platform",
  "gpui-pre-windows",

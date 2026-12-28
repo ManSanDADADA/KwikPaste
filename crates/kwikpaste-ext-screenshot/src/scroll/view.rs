@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Hsla, ImageSource, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ObjectFit, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, StyledImage as _, Window, div, img, px,
+    IntoElement, ObjectFit, ParentElement as _, Pixels, Render, SharedString, Styled as _,
+    StyledImage as _, Window, div, img, px,
 };
 use kwikpaste_ui::theme::{self, TextSize, space};
 use kwikpaste_ui::{Button, IconName, KpStyled as _};
@@ -19,7 +19,6 @@ use kwikpaste_ui::{Button, IconName, KpStyled as _};
 use super::session::{Command, ScrollSession, Status};
 use super::{BORDER, Layout};
 use crate::geometry::Rect;
-use crate::keys::Key;
 use crate::strings::strings;
 
 /// 预览的逻辑大小（不随文字缩放）。
@@ -223,18 +222,6 @@ impl Render for ControlView {
         div()
             .size_full()
             .track_focus(&self.focus)
-            // macOS 没有键盘钩子：控制窗口被点过、成为 key window 后按键从这里来，没点过只能用按钮。
-            // Windows 的控制窗口不激活，按键由钩子转发（`scroll::key`）。
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let key = match event.keystroke.key.as_str() {
-                    "escape" => Key::Escape,
-                    "enter" => Key::Enter,
-                    "space" => Key::Space,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.session.update(cx, |session, cx| session.key(key, cx));
-            }))
             .flex()
             .flex_col()
             .items_center()

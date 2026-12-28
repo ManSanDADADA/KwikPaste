@@ -17,29 +17,21 @@ use gpui::{
 use kwikpaste_setup::plan::{Plan, default_dir};
 use kwikpaste_setup::registry::{Scope, SystemRegistry};
 use kwikpaste_setup::{Cancelled, EXIT_CANCELLED, EXIT_FAILED, StillRunning, install, process};
-use kwikpaste_ui::motion::{Cascade, Feel, Spring, mix};
+use kwikpaste_ui::motion::{Cascade, Spring, mix};
 use kwikpaste_ui::theme::{self, TextSize, px_rems as unit};
 use kwikpaste_ui::{Button, ButtonSize, Checkbox, Icon, IconName, Input, KpStyled as _, TextInput};
 
-use super::{Kind, Setup, finish};
+use super::{Setup, finish};
 use crate::i18n::{t, t_args};
-use crate::intro::{self, Page, faded, stage};
+use crate::intro::install::{
+    ACTION_BOTTOM, ACTION_HEIGHT, ActionBar, BAR_HEIGHT, DONE_HOLD, Deck, Kind, PROGRESS,
+    PROGRESS_DELAY, PROGRESS_SETTLE, notice,
+};
+use crate::intro::{self, Page, faded};
 use crate::preferences::view::choices::segmented;
 
 const COMPACT_WIDTH: f32 = 440.;
 const COMPACT_HEIGHT: f32 = 136.;
-/// 主按钮（也是进度条所在的那一行）的高度和离窗口底边的距离。
-const ACTION_HEIGHT: f32 = 40.;
-const ACTION_BOTTOM: f32 = 40.;
-const BAR_HEIGHT: f32 = 6.;
-
-const PROGRESS: Feel = Feel::new(0.65, 1.);
-/// 等按钮收成进度条，进度再开始走。
-const PROGRESS_DELAY: Duration = Duration::from_millis(260);
-/// 进度条走到头要的时间；装完了也等它走完，不会一闪而过。
-const PROGRESS_SETTLE: Duration = Duration::from_millis(1100);
-/// 「已装好」停留多久。
-const DONE_HOLD: Duration = Duration::from_millis(900);
 /// 全新安装后等首次引导出现的上限。
 const HANDOFF_TIMEOUT: Duration = Duration::from_millis(2500);
 
@@ -86,12 +78,7 @@ pub(super) struct SetupView {
     /// 失败时按钮让出左半边给「关闭」。
     split: Spring,
     notice: Spring,
-    panel: Spring,
-    cards: Cascade,
-    /// 开始安装时先收走卡片，再一张张落回来。
-    cleared: Spring,
-    dealt: Option<Cascade>,
-    flow: Spring,
+    deck: Deck,
     _subscription: Subscription,
 }
 
@@ -174,11 +161,7 @@ impl SetupView {
             done: gentle(0.),
             split: gentle(0.),
             notice: gentle(0.),
-            panel: Spring::at(0., Feel::new(0.75, 0.82)),
-            cards: Cascade::hidden(intro::LIVELY, Duration::from_millis(80)),
-            cleared: Spring::at(0., Feel::new(0.3, 1.)),
-            dealt: None,
-            flow: Spring::at(0., intro::FLOW),
+            deck: Deck::new(),
             _subscription: subscription,
         };
         view.probe_admin(cx);
@@ -189,9 +172,7 @@ impl SetupView {
     fn begin(&mut self, cx: &mut Context<Self>) {
         self.main.play(cx);
         self.entrance.play(Duration::ZERO, cx);
-        self.panel.to_after(1., Duration::from_millis(80), cx);
-        self.cards.play(Duration::from_millis(240), cx);
-        self.flow.to(1., cx);
+        self.deck.play(cx);
         cx.notify();
 
         if self.setup.options.passive {
@@ -263,7 +244,7 @@ impl SetupView {
             self.options.leave(1., cx);
             self.main.enter(-1., window, cx);
         }
-        self.flow.to(if options { 1.7 } else { 1. }, cx);
+        self.deck.flow.to(if options { 1.7 } else { 1. }, cx);
         cx.notify();
     }
 
@@ -351,11 +332,7 @@ impl SetupView {
         self.bar.to(1., cx);
         self.split.to(0., cx);
         self.notice.to(0., cx);
-        self.cleared.to(1., cx);
-        let mut dealt = Cascade::hidden(intro::LIVELY, Duration::from_millis(150));
-        dealt.play(Duration::from_millis(230), cx);
-        self.dealt = Some(dealt);
-        self.flow.to(intro::HANDOFF_FLOW, cx);
+        self.deck.deal(cx);
         cx.notify();
 
         let source = self.setup.source.clone();
@@ -482,46 +459,11 @@ impl SetupView {
         cx.notify();
     }
 
-    fn texts(&self) -> (SharedString, SharedString, SharedString) {
-        let version = self.setup.manifest.version.as_str();
-        let versions = |installed: &str| SharedString::from(format!("{installed} → {version}"));
-        match &self.setup.kind {
-            Kind::Fresh => (
-                t("common:setup.installTitle"),
-                t("common:setup.installBody"),
-                t_args("common:setup.version", &[("version", version)]),
-            ),
-            Kind::Update { installed } => (
-                t("common:setup.updateTitle"),
-                t("common:setup.keepBody"),
-                versions(installed),
-            ),
-            Kind::Reinstall => (
-                t("common:setup.reinstallTitle"),
-                t("common:setup.keepBody"),
-                t_args("common:setup.version", &[("version", version)]),
-            ),
-            Kind::Downgrade { installed } => (
-                t("common:setup.downgradeTitle"),
-                t("common:setup.downgradeBody"),
-                versions(installed),
-            ),
-        }
-    }
-
     fn primary_label(&self) -> SharedString {
         if self.stage == Stage::Failed {
             return t("common:setup.retry");
         }
-        let version = self.setup.manifest.version.as_str();
-        match &self.setup.kind {
-            Kind::Fresh => t("common:setup.install"),
-            Kind::Update { .. } => t_args("common:setup.updateButton", &[("version", version)]),
-            Kind::Reinstall => t("common:setup.reinstallButton"),
-            Kind::Downgrade { .. } => {
-                t_args("common:setup.downgradeButton", &[("version", version)])
-            }
-        }
+        self.setup.kind.button(&self.setup.manifest.version)
     }
 
     fn status_label(&self) -> SharedString {
@@ -539,7 +481,7 @@ impl SetupView {
 
     fn render_main(&mut self, window: &mut Window, cx: &App) -> Option<AnyElement> {
         let muted = theme::semantic(cx).text.muted;
-        let (title, body, version) = self.texts();
+        let (title, body, version) = self.setup.kind.texts(&self.setup.manifest.version);
         self.main.layer(window, |page, window| {
             let logo = div()
                 .ml(unit(intro::LOGO_INSET))
@@ -731,18 +673,7 @@ impl SetupView {
         } else {
             (tokens.status.warning, IconName::Shield)
         };
-        div()
-            .flex()
-            .gap(unit(8.))
-            .mb(unit(12.))
-            .px(unit(12.))
-            .py(unit(10.))
-            .rounded(theme::radius::MD)
-            .bg(status.subtle)
-            .kp_text(TextSize::Xs)
-            .line_height(unit(18.))
-            .child(Icon::new(icon).size(rems(1.)).color(status.solid))
-            .child(div().flex_1().min_w_0().child(self.message.clone()))
+        notice(self.message.clone(), status, icon)
     }
 
     /// 底部一行：平时是主按钮，安装时原地收成进度条，出错时再变回按钮并让出左半边给「关闭」。
@@ -754,76 +685,13 @@ impl SetupView {
             return self.render_buttons(split, cx);
         }
 
-        let tokens = theme::semantic(cx);
-        let done = self.done.sample(window).clamp(0., 1.);
-        let progress = self.progress.sample(window).clamp(0., 1.);
-        let lerp = |from: f32, to: f32| from + (to - from) * bar;
-        let radius = unit(lerp(8., BAR_HEIGHT / 2.));
-        let status = mix(tokens.text.secondary, tokens.status.success.text, done);
-        let shape = div()
-            .absolute()
-            .right_0()
-            .left(relative(0.5 * split))
-            .ml(unit(4. * split))
-            .top(unit(lerp(0., ACTION_HEIGHT - BAR_HEIGHT)))
-            .h(unit(lerp(ACTION_HEIGHT, BAR_HEIGHT)))
-            .rounded(radius)
-            .overflow_hidden()
-            .bg(mix(tokens.accent.solid, tokens.fill.default, bar))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .w(relative(progress))
-                    .rounded(radius)
-                    .opacity(bar)
-                    .bg(mix(tokens.accent.solid, tokens.status.success.solid, done)),
-            )
-            .child(
-                div()
-                    .kp_text(TextSize::Sm)
-                    .whitespace_nowrap()
-                    .text_color(tokens.text.on_accent)
-                    .opacity((1. - bar * 3.).max(0.))
-                    .child(self.primary_label()),
-            );
-        let caption = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(unit(BAR_HEIGHT + 10.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .kp_text(TextSize::Sm)
-            .text_color(status)
-            .opacity(((bar - 0.5) * 2.).max(0.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(unit(6.))
-                    .when(done > 0., |label| {
-                        label.child(
-                            Icon::new(IconName::CircleCheck)
-                                .size(rems(1.))
-                                .scale(done)
-                                .color(status),
-                        )
-                    })
-                    .child(self.status_label()),
-            )
-            .child(format!("{:.0}%", progress * 100.));
-        div()
-            .relative()
-            .h(unit(ACTION_HEIGHT))
-            .child(shape)
-            .child(caption)
+        ActionBar {
+            bar,
+            split,
+            progress: self.progress.sample(window).clamp(0., 1.),
+            done: self.done.sample(window).clamp(0., 1.),
+        }
+        .render(self.primary_label(), self.status_label(), cx)
     }
 
     fn render_buttons(&self, split: f32, cx: &mut Context<Self>) -> Div {
@@ -893,42 +761,6 @@ impl SetupView {
             })
             .child(faded(action, shown[1], below(shown[1], 18.)))
             .into_any_element()
-    }
-
-    fn render_stage(&mut self, window: &mut Window, cx: &App) -> Div {
-        let rem = window.rem_size();
-        let shown = self.panel.sample(window);
-        let cleared = self.cleared.sample(window).clamp(0., 1.);
-        let mut cards = [(0., 0.); stage::CARDS];
-        for (index, card) in cards.iter_mut().enumerate() {
-            // 重新落下时从最下面一张开始，最新的一张最后到。
-            let dealt = self
-                .dealt
-                .as_ref()
-                .map_or(0., |dealt| dealt.sample(stage::CARDS - 1 - index, window));
-            *card = if dealt > 0. {
-                (dealt, -16. * (1. - dealt))
-            } else {
-                let entered = self.cards.sample(index, window);
-                (
-                    entered * (1. - cleared),
-                    16. * (1. - entered) - 8. * cleared,
-                )
-            };
-        }
-        stage::desktop(self.flow.sample(window), cx).child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(faded(
-                    stage::panel(cards, rem, cx),
-                    shown,
-                    point(px(0.), unit(44.).to_pixels(rem) * (1. - shown)),
-                )),
-        )
     }
 
     /// 应用内更新的小窗：只有进度；没更新成时说明原因，可以重试。
@@ -1081,7 +913,7 @@ impl Render for SetupView {
             [options, main]
         };
         let left = pages.into_iter().flatten().chain([footer]).collect();
-        let stage = self.render_stage(window, cx);
+        let stage = self.deck.render(window, cx);
         intro::frame(left, stage, cx)
     }
 }

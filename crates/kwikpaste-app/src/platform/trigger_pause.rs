@@ -1,4 +1,4 @@
-//! 前台应用让出全局触发（设置 `shortcuts.pauseInFullscreen` / `shortcuts.pauseAppIds`）：前台是全屏应用
+//! 前台应用让出全局触发（设置 `Shortcuts::pause_in_fullscreen_here` / `shortcuts.pauseAppIds`）：前台是全屏应用
 //! 或列表里的应用时，原生侧（`kwikpaste_os::{win,mac}::trigger_pause`）让鼠标唤起和 Win+V 钩子放行，
 //! 这里跟着注销全局热键，前台换走后按最新设置重新注册。
 
@@ -36,7 +36,7 @@ pub fn serve(cx: &mut App) {
 /// 跟随设置起停前台监听。
 pub fn apply(shortcuts: &Shortcuts) {
     if let Err(err) = native::configure(
-        shortcuts.pause_in_fullscreen,
+        shortcuts.pause_in_fullscreen_here(),
         shortcuts.pause_app_ids.clone(),
     ) {
         log::error!("trigger pause could not be configured: {err}");

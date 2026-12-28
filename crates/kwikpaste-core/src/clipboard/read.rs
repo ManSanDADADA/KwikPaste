@@ -181,8 +181,8 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
     /// macOS：QQ、微信复制聊天图片，会同时放图片数据和指向沙盒容器里缓存文件的 URL。
     /// 这个文件是对方应用的内部存储：读它会被系统的「其他 App 的数据」权限拦下，对方清缓存后也会消失，
     /// 所以只在剪贴板也带着这张图时按图片收录，且绝不读文件本身。
-    /// Windows：Snow Shot 等只放一个指向临时目录里图片的文件列表、没有位图，微信、QQ 放的是它们数据目录里的图，
-    /// 剪贴板没带图时直接读这个文件。
+    /// 有的应用（如 Snow Shot）只放一个指向系统临时目录里图片的文件列表、没有位图，Windows 上微信、QQ 放的是
+    /// 它们数据目录里的图：剪贴板没带图时直接读这个文件。
     /// 访达/资源管理器复制文件时放的图片是文件图标，所以只认应用私有目录里的文件。
     fn app_cache_image(&self, capture: &Capture, files: &[String]) -> Option<ImagePayload> {
         let [only] = files else {
@@ -196,7 +196,7 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
 
         if self.backend.has(ClipboardFormat::Image) {
             self.read_image().ok().flatten()
-        } else if cfg!(windows) {
+        } else if cfg!(windows) || is_temp_image(only, self.backend.temp_dir().as_deref()) {
             read_image_file(Path::new(only), capture.max_image_bytes())
         } else {
             None
@@ -288,26 +288,24 @@ fn is_app_cache_image(path: &str, roots: &[PathBuf]) -> bool {
     is_image_path(path) && roots.iter().any(|root| Path::new(path).starts_with(root))
 }
 
-/// `path` 是否是别的应用缓存的图片：macOS 看私有存储根目录，Windows 看系统临时目录和微信、QQ 的数据目录。
+/// `path` 是否是别的应用缓存的图片：两端都看系统临时目录，macOS 再看私有存储根目录，Windows 再看微信、
+/// QQ 的数据目录。
 fn is_app_cache_file(path: &str, temp_dir: Option<&Path>) -> bool {
     is_app_cache_image(path, &app_cache_roots())
-        || (cfg!(windows) && is_windows_app_image(path, temp_dir))
+        || is_temp_image(path, temp_dir)
+        || (cfg!(windows) && is_windows_app_image(path))
 }
 
-/// Windows 上的应用缓存图片：在系统临时目录（后端给出的规范化路径）下，或路径里有微信的数据目录
-/// （4.x `xwechat_files`、3.9 `WeChat Files`）或 QQ 的数据目录（`Tencent Files\<QQ 号>\nt_qq`）。
-/// 这些目录常被用户搬到别的盘，所以按目录名匹配而不是固定根。
+/// Windows 上的应用缓存图片：路径里有微信的数据目录（4.x `xwechat_files`、3.9 `WeChat Files`）或 QQ 的数据
+/// 目录（`Tencent Files\<QQ 号>\nt_qq`）。这些目录常被用户搬到别的盘，所以按目录名匹配而不是固定根。
 /// 官方微信输入法把手机传来的图片放在 `WeType\ClipboardTmp`，收到下一张就删掉上一张。
 /// 动图（GIF、APNG，如微信表情）照常按文件收录：转成图片记录只剩第一帧。
-fn is_windows_app_image(path: &str, temp_dir: Option<&Path>) -> bool {
+fn is_windows_app_image(path: &str) -> bool {
     if !is_image_path(path) {
         return false;
     }
     let path = Path::new(path);
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif") || ext.eq_ignore_ascii_case("apng"))
-    {
+    if is_animated(path) {
         return false;
     }
     let in_chat_dir = path.components().any(|part| {
@@ -323,11 +321,21 @@ fn is_windows_app_image(path: &str, temp_dir: Option<&Path>) -> bool {
                 .and_then(Path::file_name)
                 .is_some_and(|name| name.eq_ignore_ascii_case("WeType"))
     });
-    in_chat_dir
-        || in_wetype_tmp
-        || temp_dir.is_some_and(|temp| {
+    in_chat_dir || in_wetype_tmp
+}
+
+/// `path` 是系统临时目录（后端给出的规范化路径）里的静态图片。
+fn is_temp_image(path: &str, temp_dir: Option<&Path>) -> bool {
+    is_image_path(path)
+        && !is_animated(Path::new(path))
+        && temp_dir.is_some_and(|temp| {
             std::fs::canonicalize(path).is_ok_and(|file| file.starts_with(temp))
         })
+}
+
+fn is_animated(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif") || ext.eq_ignore_ascii_case("apng"))
 }
 
 /// 读图片文件为 PNG 载荷。超过大小上限、读不到或解不开都返回 `None`，调用方退回按文件收录。
@@ -450,7 +458,8 @@ fn temp_image_data_uri(url: &str, temp: &Path) -> Option<String> {
     use base64::Engine as _;
 
     url.get(..5)?.eq_ignore_ascii_case("file:").then_some(())?;
-    let path = Path::new(url[5..].trim_start_matches('/'));
+    // Windows 的盘符路径会整个替换掉前面的 `/`。
+    let path = Path::new("/").join(url[5..].trim_start_matches('/'));
     if !path.is_absolute() {
         return None;
     }
@@ -734,17 +743,15 @@ mod tests {
     fn qq_data_dir_images_are_app_images() {
         let pic = r"D:\Tencent Files\10000\nt_qq\nt_data\Pic\2026-12\Ori";
 
-        assert!(is_windows_app_image(&format!(r"{pic}\ab.png"), None));
-        assert!(is_windows_app_image(&format!(r"{pic}\ab.jpg"), None));
-        assert!(!is_windows_app_image(&format!(r"{pic}\ab.gif"), None));
+        assert!(is_windows_app_image(&format!(r"{pic}\ab.png")));
+        assert!(is_windows_app_image(&format!(r"{pic}\ab.jpg")));
+        assert!(!is_windows_app_image(&format!(r"{pic}\ab.gif")));
         assert!(!is_windows_app_image(
-            r"D:\Tencent Files\10000\FileRecv\ab.png",
-            None
+            r"D:\Tencent Files\10000\FileRecv\ab.png"
         ));
     }
 
     // Snow Shot「复制图片文件」只放一个指向临时目录的文件列表，没有位图。
-    #[cfg(target_os = "windows")]
     #[test]
     fn temp_dir_image_file_without_image_data_is_read_as_image() {
         let dir = std::env::temp_dir().join(format!("kwikpaste-read-test-{}", std::process::id()));
@@ -837,7 +844,6 @@ mod tests {
     }
 
     // WPS 选区带字和图：HTML 里的图指向系统临时目录，收录时内嵌成 data URI；临时目录以外的文件不读。
-    #[cfg(target_os = "windows")]
     #[test]
     fn html_temp_images_are_embedded() {
         use base64::Engine as _;

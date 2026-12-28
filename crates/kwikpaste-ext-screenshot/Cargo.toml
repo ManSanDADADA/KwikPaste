@@ -42,6 +42,7 @@ features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
+global-hotkey.workspace = true
 gpui_platform.workspace = true
 libc.workspace = true
 objc2.workspace = true

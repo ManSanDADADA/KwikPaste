@@ -36,8 +36,11 @@ pub struct General {
     pub run_as_admin: bool,
     /// macOS 菜单栏 / Windows 系统托盘图标。
     pub tray_icon: bool,
-    /// Windows：左键单击托盘图标打开的窗口。macOS 单击托盘弹出菜单，不读这一项。
+    /// Windows：左键单击托盘图标打开的窗口。
     pub tray_click: TrayClick,
+    /// macOS：左键单击菜单栏图标做什么；不是弹菜单时，菜单在右键。单独一项，因为 `tray_click` 没有「弹菜单」，
+    /// 而已有的设置文件里都是没生效过的 `clipboard`。
+    pub tray_click_mac: TrayClickMac,
     /// 托盘图标的样子；`Custom` 用配置目录里导入的图片，见 `Core::import_tray_icon`。
     pub tray_icon_style: TrayIconStyle,
     /// macOS Dock / Windows 任务栏图标。
@@ -60,6 +63,7 @@ impl Default for General {
             run_as_admin: in_program_files(),
             tray_icon: true,
             tray_click: TrayClick::Clipboard,
+            tray_click_mac: TrayClickMac::Menu,
             tray_icon_style: TrayIconStyle::Default,
             dock_icon: false,
             offline_mode: false,
@@ -71,6 +75,15 @@ impl Default for General {
 #[serde(rename_all = "camelCase")]
 pub enum TrayClick {
     #[default]
+    Clipboard,
+    Preference,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TrayClickMac {
+    #[default]
+    Menu,
     Clipboard,
     Preference,
 }
@@ -197,13 +210,15 @@ pub struct Shortcuts {
     pub paste_plain: String,
     /// 仅 Windows：用 Win+V 唤起剪贴板窗口，替代系统剪贴板历史面板。默认关闭。
     pub win_v: bool,
-    /// 仅 Windows：单击这个鼠标按键打开或隐藏剪贴板窗口，按键原有的单击功能随之停用。默认关闭。
+    /// 单击这个鼠标按键打开或隐藏剪贴板窗口，按键原有的单击功能随之停用。默认关闭。
     pub mouse_trigger: MouseTrigger,
     /// 双击修饰键开合剪贴板窗口。默认关闭。
     pub double_tap: DoubleTap,
-    /// 仅 Windows（macOS 待实现）：前台应用全屏时（如游戏），全局快捷键、鼠标按键唤起和 Win+V
-    /// 都交还给它。默认开启。
+    /// Windows：前台应用全屏时（如游戏），全局快捷键、鼠标按键唤起和 Win+V 都交还给它。默认开启。
     pub pause_in_fullscreen: bool,
+    /// 同上，macOS 用。单独一项、默认关闭：macOS 上全屏是日常的窗口用法，而已有的设置文件里
+    /// `pause_in_fullscreen` 都是没生效过的 `true`。
+    pub pause_in_fullscreen_mac: bool,
     /// 前台是这些应用时同样交还。id 写法与 `clipboard.filters.excludedAppIds` 相同（Windows 为
     /// exe 路径，macOS 为 bundle id）。默认为空。
     pub pause_app_ids: Vec<String>,
@@ -239,6 +254,7 @@ impl Default for Shortcuts {
             mouse_trigger: MouseTrigger::Disabled,
             double_tap: DoubleTap::default(),
             pause_in_fullscreen: true,
+            pause_in_fullscreen_mac: false,
             pause_app_ids: Vec::new(),
             quick_paste: QuickPaste::default(),
             switch_previous: String::new(),
@@ -264,6 +280,24 @@ impl Default for Shortcuts {
                 "Alt+Shift+T"
             }
             .into(),
+        }
+    }
+}
+
+/// 本机平台用的全屏暂停设置的路径。
+pub const PAUSE_IN_FULLSCREEN: &str = if cfg!(target_os = "macos") {
+    "shortcuts.pauseInFullscreenMac"
+} else {
+    "shortcuts.pauseInFullscreen"
+};
+
+impl Shortcuts {
+    /// 本机平台的全屏暂停设置，见 [`PAUSE_IN_FULLSCREEN`]。
+    pub fn pause_in_fullscreen_here(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            self.pause_in_fullscreen_mac
+        } else {
+            self.pause_in_fullscreen
         }
     }
 }

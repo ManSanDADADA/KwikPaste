@@ -15,6 +15,8 @@ mod preferences;
 mod selftest;
 #[cfg(target_os = "windows")]
 mod setup;
+#[cfg(target_os = "macos")]
+mod setup_mac;
 mod update_toast;
 
 use gpui::{App, Application};
@@ -24,6 +26,10 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     if let Some(code) = setup::run_if_requested() {
         std::process::exit(code);
+    }
+    #[cfg(target_os = "macos")]
+    if setup_mac::run_if_needed()? {
+        return Ok(());
     }
     platform::feedback::mark_started();
     #[cfg(target_os = "windows")]

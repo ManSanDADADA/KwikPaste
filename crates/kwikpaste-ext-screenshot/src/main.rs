@@ -38,7 +38,10 @@ fn main() -> anyhow::Result<()> {
             #[cfg(target_os = "windows")]
             overlay::forward_hook_keys(cx);
             #[cfg(target_os = "macos")]
-            overlay::set_accessory();
+            {
+                overlay::set_accessory();
+                scroll::forward_hotkeys(cx);
+            }
             host::serve(selftest.is_some(), cx);
             if let Some(request) = selftest {
                 selftest::run(request, cx);

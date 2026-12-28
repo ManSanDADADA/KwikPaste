@@ -113,7 +113,7 @@ features = [
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-core-foundation]
 workspace = true
-features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"]
+features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"]
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-core-text]
 workspace = true
@@ -132,6 +132,7 @@ features = [
     "NSObject",
     "NSOperation",
     "NSString",
+    "NSTimer",
     "NSURL",
     "NSValue",
     "NSDictionary",

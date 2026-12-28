@@ -100,6 +100,7 @@ jobs:
           node scripts/gpui/vendor.mjs gpui-pre --check
           node scripts/gpui/vendor.mjs gpui-pre-windows --check
           node scripts/gpui/vendor.mjs gpui-pre-macos --check
+          node scripts/gpui/vendor.mjs gpui-pre-apple --check
           node scripts/gpui/vendor.mjs gpui-component --check
 
       # 2.0 打开 1.x 的数据库：core 的迁移文件必须与 src-tauri 已发布的逐字节一致（git blob、检出字节、换行属性）。
@@ -152,7 +153,7 @@ jobs:
           set -euo pipefail
 
           # 版本对不上时 [patch] 只给一条警告、退出码仍是 0，构建会悄悄换回 crates.io 上没打补丁的版本。
-          for crate in gpui-pre-windows gpui-pre-macos; do
+          for crate in gpui-pre-windows gpui-pre-macos gpui-pre-apple; do
             source="$(cargo metadata --locked --format-version 1 | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .source')"
             if [[ "${source}" != "null" ]]; then
               echo "::error::${crate} resolves to ${source}, not third_party/gpui."

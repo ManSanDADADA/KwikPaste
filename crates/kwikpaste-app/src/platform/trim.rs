@@ -1,4 +1,4 @@
-//! 常驻闲置时收缩工作集（Windows）。
+//! 常驻闲置时收缩工作集；macOS 没有工作集可收，改为让堆把空闲的页还给系统。
 //!
 //! 面板和其它窗口都关着时进程什么也不画，专用工作集里多半是启动、渲染时碰过之后就不再用的页
 //! （GPU 驱动、字体、堆）。面板隐藏、窗口关闭、启动完成后各等 [`IDLE_DELAY`]，期间没有
@@ -40,9 +40,15 @@ fn schedule(cx: &mut App) {
         {
             return;
         }
+        #[cfg(target_os = "windows")]
         if let Err(err) = kwikpaste_os::win::trim_working_set() {
             log::warn!("could not trim the working set: {err}");
         }
+        #[cfg(target_os = "macos")]
+        log::debug!(
+            "returned {} KiB of free heap to the system",
+            kwikpaste_os::mac::release_free_heap() / 1024
+        );
     })
     .detach();
 }
