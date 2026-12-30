@@ -100,7 +100,7 @@
   </picture>
 </a>
 
-**截图翻译**需要 Windows x64 和 PP-OCRv6 模型。原图留在本机，只有待译文字会发给你选定的翻译服务。Windows 和 macOS 都支持识别已复制的图片。
+**截图翻译**支持 macOS 和 Windows x64。Windows 需要 PP-OCRv6 模型，macOS 默认使用系统自带的文字识别。原图留在本机，只有待译文字会发给你选定的翻译服务。Windows 和 macOS 都支持识别已复制的图片。
 
 ## 本机保存，按需同步
 

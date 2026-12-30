@@ -100,7 +100,7 @@ Enable **Text in Images** to search the words in a picture on your device. With 
   </picture>
 </a>
 
-**Screenshot translation** requires Windows x64 and a PP-OCRv6 model. Only the text goes to your chosen translation provider. The original image stays on your device. Both Windows and macOS support local text recognition for images copied to the clipboard.
+**Screenshot translation** works on macOS and Windows x64. Windows needs a PP-OCRv6 model; macOS uses the system's text recognition by default. Only the text goes to your chosen translation provider. The original image stays on your device. Both Windows and macOS support local text recognition for images copied to the clipboard.
 
 ## Choose what to keep and what to share
 
