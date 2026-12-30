@@ -275,7 +275,6 @@ const MIDDLE_CLICK_ACTIONS: &[&str] = &[
     "singleClickCopyPlain",
 ];
 #[cfg(target_os = "windows")]
-#[cfg(target_os = "windows")]
 const TRAY_CLICK: &[&str] = &["clipboard", "preference"];
 #[cfg(target_os = "macos")]
 const TRAY_CLICK: &[&str] = &["menu", "clipboard", "preference"];

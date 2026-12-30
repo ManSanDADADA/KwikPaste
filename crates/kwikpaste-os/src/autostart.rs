@@ -39,6 +39,10 @@ impl Autostart {
             .set_args(&[AUTO_LAUNCH_ARG]);
         #[cfg(target_os = "windows")]
         builder.set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser);
+        // 默认情况下快贴一退出，launchd 会把同组的子进程一起结束：更新后负责重新打开的脚本、卸载时
+        // 删数据的进程都等不到自己动手。
+        #[cfg(target_os = "macos")]
+        builder.set_agent_extra_config("<key>AbandonProcessGroup</key>\n  <true/>");
         let inner = builder.build().map_err(io::Error::other)?;
 
         Ok(Self {
@@ -76,5 +80,40 @@ impl Autostart {
                 self.inner.disable().map_err(io::Error::other)
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Command;
+    use std::time::Duration;
+    use std::{fs, thread};
+
+    use super::*;
+
+    #[test]
+    fn a_child_outlives_the_app_started_at_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, marker) = (dir.path().join("app"), dir.path().join("done"));
+        let script = format!("#!/bin/sh\n(sleep 1; touch '{}') &\n", marker.display());
+        fs::write(&exe, script).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let name = format!("kwikpaste-test-{}", std::process::id());
+        let entry = Autostart::new(&name, &exe).unwrap();
+        entry.set_enabled(true).unwrap();
+        let plist = Path::new(&std::env::var("HOME").unwrap())
+            .join(format!("Library/LaunchAgents/{name}.plist"));
+        let launchctl = |action: &str| {
+            let output = Command::new("launchctl").arg(action).arg(&plist).output();
+            println!("launchctl {action}: {output:?}");
+        };
+
+        launchctl("load");
+        thread::sleep(Duration::from_secs(4));
+        launchctl("unload");
+        entry.set_enabled(false).unwrap();
+
+        assert!(marker.exists());
     }
 }
