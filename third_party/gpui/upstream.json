@@ -50,7 +50,8 @@
       "patches": [
         "0001-image-format-features.diff",
         "0002-anchored-snap-drawn-bounds.diff",
-        "0003-render-to-image-without-test-support.diff"
+        "0003-render-to-image-without-test-support.diff",
+        "0004-line-wrapper-punctuation-width.diff"
       ],
       "sha256": "0e87a42bb37c7cb4e76dd1ac0ce88851e46e976e0373a47ab3e0757abffee54d",
       "version": "0.3.7",

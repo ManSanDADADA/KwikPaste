@@ -1,4 +1,4 @@
-use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
+use crate::{FontId, FontRun, Pixels, SharedString, TextRun, TextSystem, px};
 use collections::HashMap;
 use std::{borrow::Cow, iter, sync::Arc};
 
@@ -504,9 +504,20 @@ impl LineWrapper {
         } else if let Some(cached_width) = self.cached_other_char_widths.get(&c) {
             *cached_width
         } else {
-            let width = self
-                .text_system
-                .layout_width(self.font_id, self.font_size, c);
+            // [kwikpaste patch 0004] When the system language is Chinese, CoreText halves CJK
+            // punctuation at the edges of a line, so `，` laid out alone is narrower than inside a
+            // line. Measure the character between two ideographs instead.
+            let layout_width = |text: &str| {
+                let run = FontRun {
+                    len: text.len(),
+                    font_id: self.font_id,
+                };
+                self.text_system
+                    .platform_text_system
+                    .layout_line(text, self.font_size, &[run])
+                    .width
+            };
+            let width = layout_width(&format!("中{c}中")) - layout_width("中中");
             self.cached_other_char_widths.insert(c, width);
             width
         }
