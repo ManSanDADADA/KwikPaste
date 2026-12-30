@@ -2,6 +2,25 @@
 
 All notable changes to KwikPaste are documented here.
 
+## 2.2.0 - 2026-12-30
+
+- Choose the interface font: Preferences → Look & Layout → Font lists the fonts installed on your computer.
+- macOS: open the downloaded `.dmg`, double-click KwikPaste inside it, and one click installs it to Applications. If an older version is already installed, it is updated in place and your history and settings are kept.
+- macOS: the Screenshot extension can recognize and translate the text in a screenshot. It uses the system's text recognition by default, with no model to download, and you can copy and save screenshots with annotations or translations. During a long screenshot, press Return to finish or Esc to cancel. The Screenshot and Image Text Recognition extensions update themselves.
+- macOS: Image Text Recognition can use the PP-OCRv6 models; system recognition stays the default.
+- macOS: open the clipboard window with the middle or a side mouse button; clicking the menu bar icon can open the clipboard window or Preferences instead of the menu; KwikPaste's shortcuts can pause while the app in front is full screen (off by default).
+- macOS: Preferences → About & Help has a new Uninstall option, which can also delete your history and settings.
+- Pictures taken with a screenshot tool can be credited to the app you captured: add your tool to Screenshot Tools under Preferences → Capture & Privacy → Size limits, line breaks and screenshot sources.
+- WeType sync now also sends content recognized as keys or tokens by default, for existing users too. To stop that, turn off "Send sensitive content such as keys" under Preferences → Extensions → WeType sync.
+- WeType sync is more reliable: it no longer keeps reconnecting over an item it can't receive, it works when the WeType input method is installed on the computer but not in the same group, and copying the same content again after a failed send sends it again.
+- With pasting files as paths turned on, videos and files from WeChat and QQ chats are still pasted as files instead of a path.
+- Searching, scrolling and selecting all are faster with a large history.
+- The character count in the preview is now the actual number of characters; Chinese text used to be counted too high.
+- Fixed Win+V on Windows still sometimes opening the system clipboard panel too when Take Over Win+V is on and another program also listens to the keyboard.
+- macOS: KwikPaste waits a moment for an app to finish writing to the clipboard before recording it, so fewer copies are missed or recorded only in part.
+- Fixed KwikPaste sometimes not reopening after an update on macOS when it had been started at login. Updating from an older version to this one can still run into it; just open KwikPaste once.
+- macOS: web caches left behind by 1.x are cleaned up automatically.
+
 ## 2.1.3 - 2026-12-22
 
 - Fixed the Windows clipboard panel sometimes opening together with KwikPaste when you press Win+V with Take Over Win+V turned on.
