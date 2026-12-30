@@ -4374,7 +4374,7 @@ dependencies = [
 
 [[package]]
 name = "kwikpaste-ext-ocr"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "image",
@@ -4400,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "kwikpaste-ext-screenshot"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
