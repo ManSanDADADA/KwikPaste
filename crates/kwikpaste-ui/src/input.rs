@@ -10,7 +10,10 @@ use gpui::{
 };
 use gpui_component::{
     FocusableExt as _, Sizable as _,
-    input::{Input as KitInput, InputEvent, InputState, Textarea as KitTextarea, TextareaState},
+    input::{
+        Input as KitInput, InputEvent, InputState, Redo, Replace, Search, Textarea as KitTextarea,
+        TextareaState, Undo,
+    },
 };
 
 use crate::{
@@ -411,12 +414,13 @@ impl TextAreaInput {
         Self { state }
     }
 
-    /// 不随内容增高、超出时滚动的文本框，光标在开头；渲染时配 [`TextArea::fill`] 撑满父元素。
+    /// 不随内容增高、超出时滚动的文本框，光标在开头，带查找替换面板（Ctrl+F / Ctrl+H）；渲染时配 [`TextArea::fill`] 撑满父元素。
     pub fn filling(value: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> Self {
         let value = value.into();
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .context_menu(false)
+                .searchable(true)
                 .default_value(value)
         });
 
@@ -473,6 +477,32 @@ impl TextAreaInput {
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.state.read(cx).focus_handle(cx)
+    }
+
+    /// 撤销上一步编辑。
+    pub fn undo(&self, window: &mut Window, cx: &mut App) {
+        self.dispatch(Box::new(Undo), window, cx);
+    }
+
+    /// 重做被撤销的编辑。
+    pub fn redo(&self, window: &mut Window, cx: &mut App) {
+        self.dispatch(Box::new(Redo), window, cx);
+    }
+
+    /// 打开查找面板；需要 [`Self::filling`] 创建的文本框。
+    pub fn find(&self, window: &mut Window, cx: &mut App) {
+        self.dispatch(Box::new(Search), window, cx);
+    }
+
+    /// 打开查找替换面板；需要 [`Self::filling`] 创建的文本框。
+    pub fn replace(&self, window: &mut Window, cx: &mut App) {
+        self.dispatch(Box::new(Replace), window, cx);
+    }
+
+    /// 先把焦点给文本框，再让它处理动作：按钮点击后焦点不在文本框上。
+    fn dispatch(&self, action: Box<dyn gpui::Action>, window: &mut Window, cx: &mut App) {
+        self.focus(window, cx);
+        window.dispatch_action(action, cx);
     }
 }
 

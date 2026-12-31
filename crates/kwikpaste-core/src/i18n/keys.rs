@@ -37,6 +37,8 @@ pub enum CommandKey {
     FragmentUnavailable,
     SelectionMixedKinds,
     SelectionFilesMissing,
+    MergeEditTextOnly,
+    ContentNotCaptured,
     QrCodeNotFound,
     SplitTextOnly,
     SplitSensitiveRedacted,

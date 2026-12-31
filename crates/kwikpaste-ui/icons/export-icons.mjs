@@ -72,6 +72,7 @@ const ICONS = [
   "lucide:eraser",
   "lucide:undo-2",
   "lucide:redo-2",
+  "lucide:replace",
   "lucide:scroll-text",
   "lucide:play",
   "lucide:pause",
