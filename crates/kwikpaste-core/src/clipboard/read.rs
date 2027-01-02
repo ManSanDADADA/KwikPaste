@@ -38,7 +38,7 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
 
     /// 读取当前剪贴板，按用户配置的内容类型顺序归类为单一载荷。
     ///
-    /// 同一次复制可能同时存在文件、图片、HTML、RTF、纯文本表示；这里只返回第一个启用且可读取的类型。
+    /// 默认顺序下，表格选区附送的位图排在单元格数据之后；手动调整的格式顺序优先。
     /// 源应用声明不要记录的内容（见 [`ClipboardBackend::is_excluded`]）按设置跳过，返回 `None`。
     pub fn read_with_capture(&self, capture: &Capture) -> Result<Option<ClipboardPayload>> {
         if capture.skip_marked && self.backend.is_excluded()? {
@@ -49,7 +49,8 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
         // 文件读取失败不能丢掉同一次复制里的图片和文本：先记下，其余类型都没有载荷时再报出，交外层重试。
         let mut files_error = None;
 
-        for kind in capture.ordered_kinds() {
+        let order = capture.ordered_kinds();
+        for &kind in &order {
             if !capture.is_enabled(kind) {
                 continue;
             }
@@ -67,6 +68,10 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
                 },
                 CaptureKind::Image => {
                     if self.backend.has(ClipboardFormat::Image) {
+                        if let Some(cells) = self.spreadsheet_cells(capture, &order) {
+                            let text = self.embed_temp_images(cells, capture);
+                            return Ok(Some(ClipboardPayload::Text(text)));
+                        }
                         if let Some(image) = self.read_image()? {
                             return Ok(Some(ClipboardPayload::Image(image)));
                         }
@@ -102,6 +107,24 @@ impl<B: ClipboardBackend> ClipboardReader<B> {
         }
 
         files_error.map_or(Ok(None), Err)
+    }
+
+    /// WPS 表格复制单元格时还会附送选区位图。只在默认顺序下识别，取不到可收录的
+    /// 单元格时仍按图片处理，避免影响「复制为图片」、空选区或只开启图片收录的用户。
+    fn spreadsheet_cells(&self, capture: &Capture, order: &[CaptureKind]) -> Option<TextPayload> {
+        if !(capture.html || capture.rtf || capture.text)
+            || !self.backend.has(ClipboardFormat::Text)
+            || !self.backend.has(ClipboardFormat::Html)
+            || order != CaptureKind::default_order()
+        {
+            return None;
+        }
+
+        let text = self.read_text_payload().ok().flatten()?;
+        let enabled = order
+            .iter()
+            .any(|&kind| capture.is_enabled(kind) && text_contains_kind(&text, kind));
+        (enabled && is_spreadsheet(&text)).then_some(text)
     }
 
     /// 收录成图片时随图保存的源应用私有格式（见 [`super::formats`]），与图片合计计入图片大小上限，
@@ -526,6 +549,19 @@ fn read_optional(available: bool, read: impl FnOnce() -> Result<String>) -> Opti
     read().ok().filter(|value| !value.is_empty())
 }
 
+/// WPS 的单个单元格也带 Excel 命名空间。多列选区即使只保留了 HTML 片段，
+/// 也能用单元格标签和纯文本列分隔符相互印证，避免把普通图文或仅带图片的网页当成表格。
+fn is_spreadsheet(text: &TextPayload) -> bool {
+    let Some(html) = text.html.as_deref() else {
+        return false;
+    };
+    (html.contains("urn:schemas-microsoft-com:office:excel") || text.text.contains('\t'))
+        && html.split('<').skip(1).any(|tag| {
+            tag.split_once([' ', '>', '\t', '\r', '\n'])
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("td"))
+        })
+}
+
 /// 判断文本载荷中是否实际带有指定文本族表示。
 fn text_contains_kind(text: &TextPayload, kind: CaptureKind) -> bool {
     let has_plain = !text.text.trim().is_empty();
@@ -618,6 +654,72 @@ mod tests {
                 rtf: None,
             })
         );
+    }
+
+    #[test]
+    fn spreadsheet_cells_require_table_markup_and_respect_capture_preferences() {
+        let sheet = MemoryState {
+            text: Some("一格\r\n".into()),
+            html: Some(r#"<html xmlns:x="urn:schemas-microsoft-com:office:excel"><table><tr><td x:str>一格</td></tr></table></html>"#.into()),
+            png: Some(sample_png(7, 5)),
+            ..MemoryState::default()
+        };
+        let defaults = Capture::default();
+        assert!(matches!(
+            read(sheet.clone(), &defaults),
+            Some(ClipboardPayload::Text(_))
+        ));
+        let fragment = MemoryState {
+            text: Some("甲\t乙\r\n".into()),
+            html: Some("<TABLE><TR><TD>甲</TD><TD>乙</TD></TR></TABLE>".into()),
+            ..sheet.clone()
+        };
+        assert!(matches!(
+            read(fragment, &defaults),
+            Some(ClipboardPayload::Text(_))
+        ));
+
+        for capture in [
+            Capture {
+                order: vec![CaptureKind::Image],
+                ..Capture::default()
+            },
+            Capture {
+                html: false,
+                text: false,
+                ..Capture::default()
+            },
+        ] {
+            assert!(matches!(
+                read(sheet.clone(), &capture),
+                Some(ClipboardPayload::Image(_))
+            ));
+        }
+        for state in [
+            MemoryState {
+                text: Some("\t\r\n".into()),
+                ..sheet.clone()
+            },
+            MemoryState {
+                text: Some("标题\t说明".into()),
+                html: Some("<img src='a.png'>".into()),
+                ..sheet.clone()
+            },
+            MemoryState {
+                html: Some("<table><tr><td>图注</td></tr></table>".into()),
+                ..sheet.clone()
+            },
+            MemoryState {
+                html: None,
+                text: None,
+                ..sheet
+            },
+        ] {
+            assert!(matches!(
+                read(state, &defaults),
+                Some(ClipboardPayload::Image(_))
+            ));
+        }
     }
 
     #[test]

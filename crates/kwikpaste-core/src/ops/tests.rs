@@ -11,7 +11,7 @@ use crate::clipboard::{
     html_read_back, ClipboardBackend, ClipboardFragment, ClipboardReader, MemoryClipboard,
     MemoryState, PrivateFormat,
 };
-use crate::db::models::{ClipboardItemQuery, ClipboardKind};
+use crate::db::models::{ClipboardItemQuery, ClipboardKind, ClipboardSubKind};
 use crate::db::overview::{ClearScope, ContentCategory};
 use crate::events::CoreEvent;
 use crate::presenter::ClipboardAction;
@@ -749,6 +749,42 @@ fn captured_images_store_the_origin_and_thumbnail_lazily() {
     assert!(block_on(core.ensure_thumbnail(&item.content))
         .unwrap()
         .is_file());
+}
+
+/// WPS 表格同时放上选区位图和可编辑的单元格。存表格、用纯文本搜索，写回仍保留行列。
+#[test]
+fn wps_cells_round_trip_as_a_table_instead_of_a_bitmap() {
+    let fixture = Fixture::new();
+    let core = fixture.start();
+    let plain = "项目\t数量\r\n甲\t42\r\n";
+    let html = concat!(
+        r#"<html xmlns:x="urn:schemas-microsoft-com:office:excel"><body><table border=0>"#,
+        "<tr><td x:str>项目</td><td x:str>数量</td></tr>",
+        r#"<tr><td x:str>甲</td><td x:num="42">42</td></tr></table></body></html>"#
+    );
+    let id = copy_in(
+        &core,
+        MemoryState {
+            png: Some(sample_png(192, 56)),
+            text: Some(plain.into()),
+            html: Some(html.into()),
+            rtf: Some(r"{\rtf1\trowd\cell\row}".into()),
+            ..MemoryState::default()
+        },
+    )
+    .unwrap();
+    let item = block_on(core.find_item(&id)).unwrap().unwrap();
+    assert_eq!(item.kind, ClipboardKind::Text);
+    assert_eq!(item.sub_kind, Some(ClipboardSubKind::Html));
+    assert_eq!(item.content, html);
+    assert_eq!(item.search_text.as_deref(), Some(plain));
+
+    block_on(core.copy_item(&id, false)).unwrap();
+    let written = fixture.clipboard.snapshot();
+    assert_eq!(written.html, Some(html_read_back(html)));
+    assert_eq!(written.text.as_deref(), Some(plain));
+    assert!(written.png.is_none());
+    assert!(copy_in(&core, written).is_none());
 }
 
 /// WPS 多选几张图复制时剪贴板上的位图只是一张合成图，各张图在它的私有格式里：
