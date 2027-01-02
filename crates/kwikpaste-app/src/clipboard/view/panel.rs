@@ -1238,6 +1238,15 @@ impl Render for ClipboardPanel {
         let tokens = theme::semantic(cx);
         let surface = crate::platform::material::panel_surface(cx);
 
+        // 两个工具栏高度固定，滚动时复用布局与绘制结果。各自的 notify 仍会刷新输入、筛选和动画。
+        let toolbar = |height: gpui::Rems| {
+            gpui::StyleRefinement::default()
+                .flex_none()
+                .w_full()
+                .h(height)
+        };
+        let header = toolbar(theme::control_height::SM + theme::space(3. + 2.));
+        let groups = toolbar(theme::space(7. + 1.5));
         let root = div()
             .id("clipboard-panel")
             .key_context(KEY_CONTEXT)
@@ -1426,7 +1435,7 @@ impl Render for ClipboardPanel {
             .on_action(cx.listener(unless_menu(|panel, _: &NewGroup, window, cx| {
                 panel.edit_group(None, window, cx);
             })))
-            .child(self.header.clone());
+            .child(self.header.clone().cached(header));
 
         // 按下列表区就把按键交给这一栏：Windows 面板从不激活，GPUI 不发焦点事件，`on_focus_in`
         // 不会触发。
@@ -1438,7 +1447,7 @@ impl Render for ClipboardPanel {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .child(bar)
+                .child(bar.cached(groups.clone()))
                 .child(
                     div()
                         .flex()

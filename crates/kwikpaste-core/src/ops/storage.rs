@@ -26,8 +26,6 @@ use crate::settings::{Settings, SettingsDelta};
 const STORAGE_CONTENT_DIRS: [&str; 4] = ["db", "resources", "config", "state"];
 const CUSTOM_STORAGE_CONTAINER_DIR: &str = "KwikPasteData";
 const CLIPBOARD_IMAGES_DIR: &str = "clipboard-images";
-const APP_ICONS_DIR: &str = "app-icons";
-const FILE_ICONS_DIR: &str = "file-icons";
 /// 数据迁移时启动锚点需保留的清单、本机同步身份、扩展和下载字体。
 const BOOTSTRAP_KEEP: [&str; 4] = [
     "storage.json",
@@ -646,8 +644,8 @@ async fn storage_breakdown(
     let database_bytes = file_size(&crate::db::db_path(&core.paths)?)?
         .saturating_sub(crate::db::items::reusable_page_bytes(pool).await?);
     let image_bytes = dir_size(&resources_dir.join(CLIPBOARD_IMAGES_DIR))?;
-    let icon_bytes = dir_size(&resources_dir.join(APP_ICONS_DIR))?
-        + dir_size(&resources_dir.join(FILE_ICONS_DIR))?;
+    let icon_bytes = dir_size(&resources_dir.join(clipboard::AppIconStore::DIR))?
+        + dir_size(&resources_dir.join(clipboard::FileIconStore::DIR))?;
     let other_bytes = total_bytes
         .saturating_sub(database_bytes)
         .saturating_sub(image_bytes)
@@ -704,13 +702,13 @@ async fn sweep_resource_cache(
         &mut stats,
     )?;
     clean_flat_files(
-        &resources_dir.join(APP_ICONS_DIR),
+        &resources_dir.join(clipboard::AppIconStore::DIR),
         &app_icon_files,
         sweep,
         &mut stats,
     )?;
     clean_flat_files(
-        &resources_dir.join(FILE_ICONS_DIR),
+        &resources_dir.join(clipboard::FileIconStore::DIR),
         &file_icon_files,
         sweep,
         &mut stats,

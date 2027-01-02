@@ -18,7 +18,8 @@
         "0013-gpu-recovery-unlock-before-notify.diff",
         "0014-vsync-refresh-ratio-arithmetic.diff",
         "0015-preserve-composition-on-recovery.diff",
-        "0016-render-to-image-without-test-support.diff"
+        "0016-render-to-image-without-test-support.diff",
+        "0017-png-encoder.diff"
       ],
       "sha256": "f05592a6f9e3e6bb7a9f2a0d4779271cf747a948db1c07b02448de777ffff8f3",
       "version": "0.3.7",
@@ -61,7 +62,8 @@
       "name": "gpui-component",
       "patches": [
         "0001-popover-elevation-from-app.diff",
-        "0002-popup-menu-scrollbar-style.diff"
+        "0002-popup-menu-scrollbar-style.diff",
+        "0003-share-svg-renderer.diff"
       ],
       "sha256": "ac246c9f3d9771e56fbf90bd7d8656d0992d83940b580debf2efab4c44fe91df",
       "version": "0.7.0"

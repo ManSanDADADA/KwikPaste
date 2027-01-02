@@ -28,8 +28,8 @@ pub(crate) struct ListContext<'a, Tz: TimeZone> {
     pub image_max_height: u16,
     pub redact_sensitive: bool,
     pub quick_snippets: bool,
-    pub snippets: SnippetPreferences,
-    pub rules: crate::clipboard::rules::CompiledRules,
+    pub snippets: &'a SnippetPreferences,
+    pub rules: &'a crate::clipboard::rules::CompiledRules,
     /// 已配对（含已移除）设备，同步收到的记录据此显示「来自 xxx」。
     pub devices: Option<&'a PeerStore>,
     pub wetype_devices: Option<&'a crate::wetype::DeviceNames>,
@@ -44,22 +44,23 @@ impl<'a, Tz: TimeZone> ListContext<'a, Tz> {
         images: &'a ImageStore,
         app_icons: &'a AppIconStore,
         file_icons: &'a FileIconStore,
-        clipboard: &Clipboard,
+        clipboard: &'a Clipboard,
+        group: Option<&str>,
         now: DateTime<Tz>,
     ) -> Self {
+        let display = clipboard.display_for(group);
         Self {
             pool,
             images,
             app_icons,
             file_icons,
             now,
-            file_entry_limit: clipboard.display.file_entry_limit(),
-            image_max_height: clipboard.display.image_max_height,
+            file_entry_limit: display.file_entry_limit(),
+            image_max_height: display.image_max_height,
             redact_sensitive: clipboard.sensitive.redact_secrets,
-            quick_snippets: clipboard.display.quick_snippets
-                && clipboard.display.snippet_rows != SnippetRows::Preview,
-            snippets: clipboard.snippets.clone(),
-            rules: clipboard.compiled_rules().clone(),
+            quick_snippets: display.quick_snippets && display.snippet_rows != SnippetRows::Preview,
+            snippets: &clipboard.snippets,
+            rules: clipboard.compiled_rules(),
             devices: None,
             wetype_devices: None,
             remote_devices: None,
@@ -103,8 +104,8 @@ where
         &mut view,
         ctx.quick_snippets,
         ctx.redact_sensitive,
-        &ctx.rules,
-        &ctx.snippets,
+        ctx.rules,
+        ctx.snippets,
     );
     let mut span_masked = false;
     if ctx.redact_sensitive && view.item.is_sensitive && view.item.kind == ClipboardKind::Text {
@@ -150,7 +151,7 @@ async fn masked_summary<Tz: TimeZone>(
         return Ok(None);
     };
 
-    let mut masked = super::text::mask_with_rules(&prefix, &ctx.rules);
+    let mut masked = super::text::mask_with_rules(&prefix, ctx.rules);
     if prefix.chars().count() >= MASK_PREFIX_CHARS
         && (masked.trim().chars().count() < SUMMARY_MAX_CHARS
             || masked == super::text::mask_sensitive_text(&prefix))
@@ -158,7 +159,7 @@ async fn masked_summary<Tz: TimeZone>(
         let Some(full) = crate::db::items::find_item_by_id(ctx.pool, &item.id).await? else {
             return Ok(None);
         };
-        masked = super::text::mask_with_rules(crate::clipboard::fragment_source(&full), &ctx.rules);
+        masked = super::text::mask_with_rules(crate::clipboard::fragment_source(&full), ctx.rules);
     }
     Ok(Some(
         masked.trim().chars().take(SUMMARY_MAX_CHARS).collect(),
@@ -532,6 +533,7 @@ mod tests {
             &app_icons,
             &file_icons,
             &clipboard,
+            None,
             Utc::now(),
         );
         let key = "sk-abcdefghijklmnopqrstuvwxyzABCDE1234567890";
@@ -550,7 +552,7 @@ mod tests {
             item.content = content;
             crate::db::items::insert_item(&pool, &item).await.unwrap();
 
-            let expected: String = super::super::text::mask_with_rules(&item.content, &ctx.rules)
+            let expected: String = super::super::text::mask_with_rules(&item.content, ctx.rules)
                 .trim()
                 .chars()
                 .take(SUMMARY_MAX_CHARS)

@@ -44,11 +44,11 @@ fn original_fields(base: &Value, changed: &Value) -> Option<Value> {
 
 impl DesignState {
     /// 只记住当前页签中实际修改的字段，连续调整同一项始终保留第一次修改前的值。
-    pub(super) fn remember(&mut self, settings: &Settings, section: usize, patch: &Value) {
-        let allowed = section_values(settings, section);
-        let Some(previous) = original_fields(&allowed, patch) else {
+    pub(super) fn remember(&mut self, settings: &Value, section: usize, patch: &Value) {
+        let previous = section_values(settings, section, Some(patch));
+        if previous.as_object().is_none_or(|map| map.is_empty()) {
             return;
-        };
+        }
         self.undo = if self.undo.is_object() {
             values::merge(previous, std::mem::take(&mut self.undo))
         } else {
@@ -58,7 +58,7 @@ impl DesignState {
 }
 
 /// 撤销和恢复默认值共用页签的字段范围，弹窗管理的子项也随所在页签重置。
-fn section_values(settings: &Settings, id: usize) -> Value {
+fn section_values(snapshot: &Value, id: usize, changes: Option<&Value>) -> Value {
     let Some(section) = schema::tabs(false)
         .iter()
         .find(|tab| tab.id == TabId::Appearance)
@@ -66,7 +66,6 @@ fn section_values(settings: &Settings, id: usize) -> Value {
     else {
         return json!({});
     };
-    let snapshot = values::to_json(settings);
     let extra: &[&str] = match section.id {
         "layout" => &["clipboard.display.customLayout"],
         "cards" => &[
@@ -84,7 +83,12 @@ fn section_values(settings: &Settings, id: usize) -> Value {
         .filter_map(|row| row.path)
         .chain(extra.iter().copied())
         .filter_map(|path| {
-            values::get(&snapshot, path).map(|value| values::patch(path, value.clone()))
+            let current = values::get(snapshot, path)?;
+            let value = match changes {
+                Some(patch) => original_fields(current, values::get(patch, path)?)?,
+                None => current.clone(),
+            };
+            Some(values::patch(path, value))
         })
         .fold(json!({}), values::merge)
 }
@@ -484,7 +488,11 @@ impl Preferences {
             entity
                 .update(cx, |this, cx| {
                     this.apply_patch(
-                        section_values(&Settings::default(), this.appearance_section),
+                        section_values(
+                            &values::to_json(&Settings::default()),
+                            this.appearance_section,
+                            None,
+                        ),
                         cx,
                     );
                 })
@@ -501,14 +509,14 @@ mod tests {
 
     #[test]
     fn undo_only_restores_fields_edited_in_this_session() {
-        let mut settings = Settings::default();
+        let mut settings = values::to_json(&Settings::default());
         let mut state = DesignState::default();
         state.remember(
             &settings,
             2,
             &json!({"clipboard":{"display":{"textMaxLines":1}}}),
         );
-        settings.clipboard.display.text_max_lines = 1;
+        settings["clipboard"]["display"]["textMaxLines"] = json!(1);
         state.remember(
             &settings,
             2,
@@ -523,24 +531,24 @@ mod tests {
 
     #[test]
     fn tab_reset_only_includes_the_settings_for_that_tab() {
-        let defaults = Settings::default();
+        let defaults = values::to_json(&Settings::default());
         assert!(
-            section_values(&defaults, 0)
+            section_values(&defaults, 0, None)
                 .pointer("/clipboard/display/density")
                 .is_none()
         );
         assert!(
-            section_values(&defaults, 1)
+            section_values(&defaults, 1, None)
                 .pointer("/clipboard/display/information")
                 .is_none()
         );
         assert!(
-            section_values(&defaults, 2)
+            section_values(&defaults, 2, None)
                 .pointer("/clipboard/content/actionOverrides")
                 .is_some()
         );
         for section in 0..3 {
-            let patch = section_values(&defaults, section);
+            let patch = section_values(&defaults, section, None);
             assert!(patch.pointer("/appearance/presets").is_none());
             assert!(patch.pointer("/clipboard/content/autoPaste").is_none());
             assert!(patch.pointer("/clipboard/history").is_none());

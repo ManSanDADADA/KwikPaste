@@ -208,18 +208,41 @@ pub fn pack(
         BufWriter::new(File::create(out).with_context(|| format!("failed to create {out:?}"))?);
     file.write_all(stub)?;
 
+    let mut json = serde_json::to_vec(manifest)?;
     let mut options = XzOptions::with_preset(9);
-    // 相当于 xz 的 -9e：最长匹配、更深的搜索。
-    options.lzma_options.nice_len = 273;
-    options.lzma_options.depth_limit = 512;
+    let lzma = &mut options.lzma_options;
+    lzma.nice_len = 273;
+    lzma.depth_limit = 512;
     let filter = match bcj {
-        Bcj::X86 => FilterType::BcjX86,
-        Bcj::Arm64 => FilterType::BcjArm64,
+        Bcj::X86 => {
+            lzma.lc = 4;
+            lzma.pb = 1;
+            FilterType::BcjX86
+        }
+        Bcj::Arm64 => {
+            // BCJ 每四字节处理一条指令。长度前缀占四字节，JSON 尾部空格保证 PE 也对齐。
+            json.resize(json.len().next_multiple_of(4), b' ');
+            lzma.lc = 2;
+            lzma.lp = 2;
+            FilterType::BcjArm64
+        }
     };
+    if json.len() as u64 > MAX_MANIFEST_LEN {
+        bail!("manifest exceeds the installer's size limit");
+    }
+    // 常规安装包的完整内容都能放进 24 MiB，带本地扩展的大包仍可使用 64 MiB。
+    let size = manifest
+        .files
+        .iter()
+        .fold(4 + json.len() as u64, |n, entry| {
+            n.saturating_add(entry.size)
+        });
+    if size <= 24 << 20 {
+        lzma.dict_size = 24 << 20;
+    }
     options.prepend_pre_filter(filter, 0);
 
-    let mut writer = XzWriter::new(Counting::new(file), options)?;
-    let json = serde_json::to_vec(manifest)?;
+    let mut writer = XzWriter::new(file, options)?;
     writer.write_all(&(json.len() as u32).to_le_bytes())?;
     writer.write_all(&json)?;
     for (source, entry) in sources.iter().zip(&manifest.files) {
@@ -232,36 +255,12 @@ pub fn pack(
             );
         }
     }
-    let counting = writer.finish()?;
-    let data_len = counting.written;
-    let mut file = counting.inner;
+    let mut file = writer.finish()?;
+    let data_len = file.stream_position()? - stub.len() as u64;
     file.write_all(SETUP_MAGIC)?;
     file.write_all(&data_len.to_le_bytes())?;
     file.flush()?;
     Ok(())
-}
-
-struct Counting<W> {
-    inner: W,
-    written: u64,
-}
-
-impl<W> Counting<W> {
-    fn new(inner: W) -> Self {
-        Self { inner, written: 0 }
-    }
-}
-
-impl<W: Write> Write for Counting<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let written = self.inner.write(buf)?;
-        self.written += written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
 }
 
 #[cfg(test)]
@@ -332,6 +331,30 @@ mod tests {
             inspect(&out.join(STUB_FILE)).unwrap(),
             Embedded::Bare
         ));
+    }
+
+    #[test]
+    fn arm64_executable_starts_at_an_instruction_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let (manifest, sources) = sample(dir.path());
+        let setup = dir.path().join("arm64.exe");
+        pack(b"MZ", &manifest, &sources, Bcj::Arm64, &setup).unwrap();
+        let Embedded::Setup { stub_len, data_len } = inspect(&setup).unwrap() else {
+            panic!("missing setup payload");
+        };
+        let mut reader = xz_reader(&setup, stub_len, data_len).unwrap();
+        let mut size = [0; 4];
+        reader.read_exact(&mut size).unwrap();
+        assert_eq!(u32::from_le_bytes(size) % 4, 0);
+        let dest = dir.path().join("out");
+        assert_eq!(
+            extract(&setup, stub_len, data_len, &dest).unwrap(),
+            manifest
+        );
+        assert_eq!(
+            fs::read(dest.join(&manifest.files[0].path)).unwrap(),
+            fs::read(&sources[0]).unwrap()
+        );
     }
 
     #[test]

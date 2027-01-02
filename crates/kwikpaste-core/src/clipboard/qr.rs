@@ -3,15 +3,14 @@
 use std::path::Path;
 
 use anyhow::Context as _;
-use image::ImageReader;
 
 /// 读出图片里全部二维码的内容；没有二维码（或都读不出）时为空。
 pub fn decode_qr_codes(path: &Path) -> anyhow::Result<Vec<String>> {
-    let image = ImageReader::open(path)
-        .with_context(|| format!("open {}", path.display()))?
-        .with_guessed_format()?
-        .decode()?
-        .into_luma8();
+    let mut reader =
+        crate::imaging::open(path).with_context(|| format!("open {}", path.display()))?;
+    // 扫码只读取灰度像素，不生成 GPU 纹理，仍使用 image 的默认解码预算。
+    reader.limits(image::Limits::default());
+    let image = reader.decode()?.into_luma8();
     let (width, height) = image.dimensions();
     let mut prepared =
         rqrr::PreparedImage::prepare_from_greyscale(width as usize, height as usize, |x, y| {

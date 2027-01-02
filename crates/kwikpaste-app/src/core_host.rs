@@ -158,7 +158,7 @@ fn seed_ocr_demo(core: &Core) -> anyhow::Result<()> {
     }
     for path in paths {
         let bytes = std::fs::read(&path)?;
-        let (width, height) = image::image_dimensions(&path)?;
+        let (width, height) = kwikpaste_core::imaging::from_bytes(&bytes)?.into_dimensions()?;
         let payload = ClipboardPayload::Image(ImagePayload {
             bytes,
             width,

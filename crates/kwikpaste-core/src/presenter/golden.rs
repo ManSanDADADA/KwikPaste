@@ -304,13 +304,14 @@ async fn scene() -> Scene {
 }
 
 impl Scene {
-    fn context(&self, clipboard: &Clipboard) -> ListContext<'_, FixedOffset> {
+    fn context<'a>(&'a self, clipboard: &'a Clipboard) -> ListContext<'a, FixedOffset> {
         ListContext::new(
             &self.pool,
             &self.images,
             &self.app_icons,
             &self.file_icons,
             clipboard,
+            None,
             now(),
         )
     }

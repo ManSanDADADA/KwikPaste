@@ -9,7 +9,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use clipboard_rs::common::{RustImage, RustImageData};
+#[cfg(target_os = "macos")]
+use clipboard_rs::common::RustImage;
 use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, ContentFormat};
 
 use super::formats::{self, PrivateFormat};
@@ -162,20 +163,10 @@ pub(super) const PNG_FORMAT: &str = "PNG";
 #[cfg(target_os = "macos")]
 const TIFF_FORMAT: &str = "public.tiff";
 
-/// 解码好的图片重新编码成 PNG。编码在 clipboard-rs 里做：image 的编码是泛型，在哪个 crate 里展开
-/// 就跟哪个 crate 的优化级别，clipboard-rs 在根 Cargo.toml 的 opt-level 3 名单上，core 是 z，
-/// 在 core 里编码一张 4K 图要慢好几倍。
-fn encode_image(image: RustImageData) -> Result<DecodedImage> {
-    let (width, height) = image.get_size();
-    if width == 0 || height == 0 {
-        return Ok(DecodedImage {
-            width,
-            height,
-            png: Vec::new(),
-        });
-    }
-
-    let png = image.to_png().map_err(clip_err)?.get_bytes().to_vec();
+/// 保持系统剪贴板的 RGBA8 PNG 格式，像素和编码后的字节都不再复制。
+fn encode_image(image: image::DynamicImage) -> Result<DecodedImage> {
+    let (width, height) = (image.width(), image.height());
+    let png = crate::imaging::rgba_png(image).map_err(clip_err)?;
     Ok(DecodedImage { width, height, png })
 }
 
@@ -197,7 +188,13 @@ impl ClipboardBackend for SystemClipboard {
             ClipboardFormat::Text => ContentFormat::Text,
             ClipboardFormat::Html => ContentFormat::Html,
             ClipboardFormat::Rtf => ContentFormat::Rtf,
+            #[cfg(target_os = "macos")]
             ClipboardFormat::Image => ContentFormat::Image,
+            #[cfg(target_os = "windows")]
+            ClipboardFormat::Image => return windows_png::image_format().is_some(),
+            #[cfg(target_os = "windows")]
+            ClipboardFormat::Png => return windows_png::available_png().is_some(),
+            #[cfg(target_os = "macos")]
             ClipboardFormat::Png => ContentFormat::Other(PNG_FORMAT.to_owned()),
             ClipboardFormat::Files => ContentFormat::Files,
         })
@@ -279,8 +276,7 @@ impl ClipboardBackend for SystemClipboard {
         encode_image(windows_png::read_image()?)
     }
 
-    /// 原始 PNG / TIFF 先只读图片头、按 [`crate::imaging`] 的上限核对宽高与缓冲，再交给 clipboard-rs
-    /// 解（解码是泛型，在它那里展开才跑 opt-level 3；它用 image 的默认上限，分配不超过 512 MiB）。
+    /// 原始 PNG / TIFF 先按 [`crate::imaging`] 核对 RGBA 缓冲，保留 image 对高位深原图的默认解码上限。
     /// 都没有时才让 clipboard-rs 经 NSImage 转出 TIFF 再解，解出来超过宽高上限的照样不要。
     #[cfg(target_os = "macos")]
     fn get_image_as_png(&self) -> Result<DecodedImage> {
@@ -295,15 +291,20 @@ impl ClipboardBackend for SystemClipboard {
                 .and_then(image::ImageReader::into_dimensions)
                 .map_err(clip_err)?;
             crate::imaging::check_rgba_size(width, height).map_err(clip_err)?;
-            return encode_image(RustImageData::from_bytes(&bytes).map_err(clip_err)?);
+            return encode_image(image::load_from_memory(&bytes).map_err(clip_err)?);
         }
 
         let image = self.ctx.get_image().map_err(clip_err)?;
         let (width, height) = image.get_size();
-        if width > 0 && height > 0 {
-            crate::imaging::check_rgba_size(width, height).map_err(clip_err)?;
+        if width == 0 || height == 0 {
+            return Ok(DecodedImage {
+                width,
+                height,
+                png: Vec::new(),
+            });
         }
-        encode_image(image)
+        crate::imaging::check_rgba_size(width, height).map_err(clip_err)?;
+        encode_image(image.to_rgba8().map_err(clip_err)?.into())
     }
 
     fn set_text(&self, text: String) -> Result<()> {
@@ -535,10 +536,9 @@ mod windows_html {
 
 #[cfg(target_os = "windows")]
 mod windows_png {
-    use clipboard_rs::common::{RustImage, RustImageData};
-
     use super::{clip_err, formats, PrivateFormat};
     use crate::error::{AppError, Result};
+    use crate::imaging::decode_dib;
 
     /// 注册格式（`RegisterClipboardFormat` 得到的）从这个编号开始，再往下是系统标准格式。
     const FIRST_REGISTERED_FORMAT: u32 = 0xC000;
@@ -597,93 +597,43 @@ mod windows_png {
     /// `BITMAPINFOHEADER` 的字节长度。
     pub(super) const DIB_HEADER_LEN: usize = 40;
 
-    /// `BITMAPINFOHEADER` 的 `biCompression`：未压缩、按位掩码。
-    const BI_RGB: u32 = 0;
-    const BI_BITFIELDS: u32 = 3;
-
-    /// 读剪贴板上的图片并按 [`crate::imaging`] 的上限解码。格式的先后与 clipboard-rs 相同：
-    /// 注册格式 `PNG`，再 `CF_DIBV5`、`CF_DIB`（系统会在几种位图格式之间互相合成）。
-    pub(super) fn read_image() -> Result<RustImageData> {
-        use clipboard_win::formats::{RawData, CF_DIB, CF_DIBV5};
-
-        if let Some(format) = clipboard_win::register_format(super::PNG_FORMAT) {
-            if clipboard_win::is_format_avail(format.get()) {
-                let png: Vec<u8> =
-                    clipboard_win::get_clipboard(RawData(format.get())).map_err(clip_err)?;
-                return crate::imaging::from_bytes(&png)
-                    .and_then(image::ImageReader::decode)
-                    .map(RustImageData::from_dynamic_image)
-                    .map_err(clip_err);
+    /// 格式编号在当前登录会话中固定。只缓存注册成功的编号，可用性每次重新检查。
+    pub(super) fn available_png() -> Option<u32> {
+        static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        let id = match ID.get() {
+            Some(&id) => id,
+            None => {
+                let id = clipboard_win::register_format(super::PNG_FORMAT)?.get();
+                let _ = ID.set(id);
+                id
             }
-        }
-        for format in [CF_DIBV5, CF_DIB] {
-            if clipboard_win::is_format_avail(format) {
-                let dib: Vec<u8> =
-                    clipboard_win::get_clipboard(RawData(format)).map_err(clip_err)?;
-                return decode_dib(&dib);
-            }
-        }
-        Err(AppError::Clipboard("no image data in clipboard".to_owned()))
+        };
+        clipboard_win::is_format_avail(id).then_some(id)
     }
 
-    /// 截图等常见的 DIB（24/32 位，未压缩或位掩码，40/108/124 字节的头）：返回宽、高和像素数据
-    /// 在 DIB 里的起点。起点的算法与 image 解无文件头 DIB 时一致：头之后，`BI_BITFIELDS` 再跳过
-    /// 3 个掩码。其余格式返回 `None`。
-    pub(super) fn common_dib_layout(dib: &[u8]) -> Option<(u32, u32, u32)> {
-        let u32_at = |offset: usize| -> Option<u32> {
-            Some(u32::from_le_bytes(
-                dib.get(offset..offset + 4)?.try_into().ok()?,
-            ))
-        };
-        let header_len = u32_at(0)?;
-        if !matches!(header_len, 40 | 108 | 124) || dib.len() < header_len as usize {
-            return None;
-        }
-        let width = u32_at(4)? as i32;
-        let height = u32_at(8)? as i32;
-        let bit_count = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
-        let compression = u32_at(16)?;
-        if width <= 0 || height == 0 || !matches!(bit_count, 24 | 32) {
-            return None;
-        }
-        let masks = match compression {
-            BI_RGB => 0,
-            BI_BITFIELDS => 12,
-            _ => return None,
-        };
-        Some((
-            width.unsigned_abs(),
-            height.unsigned_abs(),
-            header_len + masks,
-        ))
+    /// 探测与读取使用同一优先级，先取原始 PNG，再取系统位图。
+    pub(super) fn image_format() -> Option<u32> {
+        use clipboard_win::formats::{CF_DIB, CF_DIBV5};
+
+        available_png().or_else(|| {
+            [CF_DIBV5, CF_DIB]
+                .into_iter()
+                .find(|&id| clipboard_win::is_format_avail(id))
+        })
     }
 
-    /// 解码 `CF_DIB` / `CF_DIBV5`（没有 `BITMAPFILEHEADER` 的 BMP），按 [`crate::imaging`] 的上限。
-    ///
-    /// 常见布局先从头里读宽高、核对上限，再补上文件头交给 clipboard-rs 解：image 的解码是泛型
-    /// （`load_from_memory` 也是 `inline(always)`），在 clipboard-rs 里展开才跑 opt-level 3，
-    /// 在 core 里解一张 4K 截图要慢 5 倍以上。clipboard-rs 用 image 的默认上限（分配不超过 512 MiB）。
-    /// 少见的格式（调色板、RLE、旧式头）在 core 里按上限解。
-    pub(super) fn decode_dib(dib: &[u8]) -> Result<RustImageData> {
-        let Some((width, height, data_offset)) = common_dib_layout(dib) else {
-            let decoder =
-                image::codecs::bmp::BmpDecoder::new_without_file_header(std::io::Cursor::new(dib))
-                    .map_err(clip_err)?;
-            return crate::imaging::decode(decoder)
-                .map(RustImageData::from_dynamic_image)
-                .map_err(clip_err);
-        };
-
-        crate::imaging::check_rgba_size(width, height).map_err(clip_err)?;
-        let file_len = u32::try_from(14 + dib.len())
-            .map_err(|_| AppError::Clipboard("the bitmap is too large".to_owned()))?;
-        let mut file = Vec::with_capacity(14 + dib.len());
-        file.extend_from_slice(b"BM");
-        file.extend_from_slice(&file_len.to_le_bytes());
-        file.extend_from_slice(&[0; 4]);
-        file.extend_from_slice(&(14 + data_offset).to_le_bytes());
-        file.extend_from_slice(dib);
-        RustImageData::from_bytes(&file).map_err(clip_err)
+    /// 注册格式是 PNG，标准格式是无文件头的 DIB。两者均按图片预算解码。
+    pub(super) fn read_image() -> Result<image::DynamicImage> {
+        let format = image_format()
+            .ok_or_else(|| AppError::Clipboard("no image data in clipboard".to_owned()))?;
+        let bytes: Vec<u8> = clipboard_win::get_clipboard(clipboard_win::formats::RawData(format))
+            .map_err(clip_err)?;
+        if format < FIRST_REGISTERED_FORMAT {
+            return decode_dib(&bytes).map_err(clip_err);
+        }
+        crate::imaging::from_bytes(&bytes)
+            .and_then(image::ImageReader::decode)
+            .map_err(clip_err)
     }
 
     /// 解码 PNG 为 `CF_DIB` 数据：`BITMAPINFOHEADER` + 自下而上的 32 位 BGRA 行（`BI_RGB`）。
@@ -713,10 +663,9 @@ mod windows_png {
         dib.extend_from_slice(&[0; 16]);
 
         for row in rgba.as_raw().chunks_exact(row_len).rev() {
-            for pixel in row.chunks_exact(4) {
-                dib.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-            }
+            dib.extend_from_slice(row);
         }
+        crate::imaging::swap_red_blue(&mut dib[DIB_HEADER_LEN..]);
         Ok(dib)
     }
 
@@ -772,7 +721,7 @@ mod windows_png {
         fn as_v5_bitfields(dib: &[u8]) -> Vec<u8> {
             let mut header = dib[..DIB_HEADER_LEN].to_vec();
             header[0..4].copy_from_slice(&124u32.to_le_bytes());
-            header[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+            header[16..20].copy_from_slice(&3u32.to_le_bytes());
             let masks: [u32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000];
             for mask in masks {
                 header.extend_from_slice(&mask.to_le_bytes());
@@ -786,30 +735,30 @@ mod windows_png {
         }
 
         #[test]
-        fn dibs_decode_through_both_paths_alike() {
+        fn dib_and_v5_bitfields_decode_to_original_pixels() {
             let png = sample_png(5, 3);
             let expected = image::load_from_memory(&png).unwrap().into_rgba8();
             let dib = png_to_dib(&png).unwrap();
             let v5 = as_v5_bitfields(&dib);
 
-            assert_eq!(common_dib_layout(&dib), Some((5, 3, 40)));
-            assert_eq!(common_dib_layout(&v5), Some((5, 3, 136)));
             for dib in [&dib, &v5] {
-                let fast = decode_dib(dib)
-                    .unwrap()
-                    .get_dynamic_image()
-                    .unwrap()
-                    .into_rgba8();
-                assert_eq!(fast, expected);
-                let generic = image::codecs::bmp::BmpDecoder::new_without_file_header(
-                    std::io::Cursor::new(dib.as_slice()),
-                )
-                .unwrap();
-                let generic = image::DynamicImage::from_decoder(generic)
-                    .unwrap()
-                    .into_rgba8();
-                assert_eq!(fast, generic);
+                let decoded = decode_dib(dib).unwrap().into_rgba8();
+                assert_eq!(decoded, expected);
             }
+        }
+
+        #[test]
+        fn top_down_bgr24_respects_row_padding() {
+            let mut dib = vec![0; DIB_HEADER_LEN];
+            dib[..4].copy_from_slice(&40u32.to_le_bytes());
+            dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+            dib[8..12].copy_from_slice(&(-2i32).to_le_bytes());
+            dib[12] = 1;
+            dib[14] = 24;
+            dib.extend_from_slice(&[3, 2, 1, 0, 6, 5, 4, 0]);
+            let image = decode_dib(&dib).unwrap().into_rgba8();
+            assert_eq!(image.as_raw(), &[1, 2, 3, 255, 4, 5, 6, 255]);
+            assert!(decode_dib(&dib[..43]).is_err());
         }
 
         #[test]
@@ -821,7 +770,6 @@ mod windows_png {
 
             // 少见格式（8 位调色板）走 image 的无文件头解码，同样按上限。
             dib[14..16].copy_from_slice(&8u16.to_le_bytes());
-            assert_eq!(common_dib_layout(&dib), None);
             assert!(decode_dib(&dib).is_err());
 
             assert!(decode_dib(&[]).is_err());

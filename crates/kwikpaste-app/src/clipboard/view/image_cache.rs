@@ -341,9 +341,7 @@ fn decode_pixels(
     };
 
     let mut pixels = image.into_rgba8();
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
+    kwikpaste_core::imaging::swap_red_blue(&mut pixels);
 
     Ok(pixels)
 }

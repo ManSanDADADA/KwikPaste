@@ -206,10 +206,11 @@ impl Core {
         let excluded = self
             .0
             .settings
-            .snapshot()
+            .shared()
             .clipboard
             .filters
-            .excluded_app_ids;
+            .excluded_app_ids
+            .clone();
         self.0.rt.spawn(async move {
             if let Err(err) = clipboard::apps_registry::add_apps_from_ids(&core.0, excluded).await {
                 log::warn!("apps registry: excluded app materialization failed: {err}");
@@ -401,14 +402,14 @@ impl Core {
 
     /// 按当前的采集设置读取剪贴板，返回第一个启用且有内容的表示。
     pub fn read_payload(&self, backend: &dyn ClipboardBackend) -> Result<Option<ClipboardPayload>> {
-        let capture = self.0.settings.snapshot().clipboard.capture;
-        ClipboardReader::with_backend(backend).read_with_capture(&capture)
+        let capture = &self.0.settings.shared().clipboard.capture;
+        ClipboardReader::with_backend(backend).read_with_capture(capture)
     }
 
     /// 按当前设置把载荷转成待入库记录：类型过滤、大小上限、敏感内容、子类型识别，图片原图落盘。
     /// 返回 `None` 表示按设置不收录。
     pub fn build_item(&self, payload: &ClipboardPayload) -> Result<Option<ClipboardItem>> {
-        let settings = self.0.settings.snapshot();
+        let settings = self.0.settings.shared();
         clipboard::build_item_with_settings(
             &self.0.images,
             payload,
@@ -500,11 +501,10 @@ impl Core {
         self.hop(async move {
             let pool = core.0.db.pool().await;
             let mut query = query;
-            let mut clipboard = core.0.settings.snapshot().clipboard;
-            clipboard.display = clipboard.display_for(query.group_id.as_deref());
+            let clipboard = &core.0.settings.shared().clipboard;
             query.ocr_enabled = core.ocr_enabled();
             let (rows, total) = db::items::query_items_page(&pool, &query).await?;
-            let ctx = core.list_context(&pool, &clipboard);
+            let ctx = core.list_context(&pool, clipboard, query.group_id.as_deref());
             let mut list = Vec::with_capacity(rows.len());
             for row in rows {
                 list.push(presenter::present_list_item(&ctx, row).await?);
@@ -532,9 +532,10 @@ impl Core {
             let Some(item) = db::items::find_item_for_list_by_id(&pool, &id).await? else {
                 return Ok(None);
             };
-            let clipboard = core.0.settings.snapshot().clipboard;
+            let clipboard = &core.0.settings.shared().clipboard;
             let mut view =
-                presenter::present_list_item(&core.list_context(&pool, &clipboard), item).await?;
+                presenter::present_list_item(&core.list_context(&pool, clipboard, None), item)
+                    .await?;
             let query = ClipboardItemQuery {
                 ocr_enabled: core.ocr_enabled(),
                 ..Default::default()
@@ -556,13 +557,13 @@ impl Core {
             let Some(item) = db::items::find_item_by_id(&pool, &id).await? else {
                 return Ok(None);
             };
-            let clipboard = core.0.settings.snapshot().clipboard;
+            let clipboard = &core.0.settings.shared().clipboard;
             let payload = presenter::build_preview_payload(
                 &pool,
                 &core.0.images,
                 &core.0.file_icons,
                 item,
-                &clipboard,
+                clipboard,
             )
             .await?;
             Ok(Some(payload))
@@ -579,7 +580,7 @@ impl Core {
         let core = self.clone();
         let id = id.to_owned();
         self.hop(async move {
-            let clipboard = core.0.settings.snapshot().clipboard;
+            let clipboard = &core.0.settings.shared().clipboard;
             if !core.ocr_enabled() {
                 return Ok(None);
             }
@@ -612,8 +613,8 @@ impl Core {
             let Some(item) = db::items::find_item_by_id(&pool, &id).await? else {
                 return Ok(None);
             };
-            let clipboard = core.0.settings.snapshot().clipboard;
-            Ok(Some(presenter::preview_content_metrics(&item, &clipboard)))
+            let clipboard = &core.0.settings.shared().clipboard;
+            Ok(Some(presenter::preview_content_metrics(&item, clipboard)))
         })
         .await
     }
@@ -720,7 +721,8 @@ impl Core {
     fn list_context<'a>(
         &'a self,
         pool: &'a sqlx::SqlitePool,
-        clipboard: &crate::settings::Clipboard,
+        clipboard: &'a crate::settings::Clipboard,
+        group: Option<&str>,
     ) -> presenter::ListContext<'a, chrono::Local> {
         presenter::ListContext::new(
             pool,
@@ -728,6 +730,7 @@ impl Core {
             &self.0.app_icons,
             &self.0.file_icons,
             clipboard,
+            group,
             chrono::Local::now(),
         )
         .with_devices(self.0.sync.peers())
@@ -782,7 +785,7 @@ impl CoreInner {
     }
 
     pub(crate) fn offline(&self) -> bool {
-        self.settings.snapshot().general.offline_mode
+        self.settings.shared().general.offline_mode
     }
 
     pub(crate) fn ensure_online(&self) -> Result<()> {

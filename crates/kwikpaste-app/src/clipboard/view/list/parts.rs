@@ -27,24 +27,66 @@ use crate::{
     platform::window_drag::WindowDragArea as _,
 };
 
-/// 快捷动作的常规图标和文案（未激活态），卡片按钮和偏好设置里的快捷动作管理共用。
+/// 快捷动作的元素 ID、图标和文案键。偏好页和卡片共用，悬停时不再拼文案键。
+fn action_meta(action: QuickAction) -> (&'static str, IconName, &'static str) {
+    use QuickAction::*;
+
+    match action {
+        Paste => (
+            "paste",
+            IconName::ClipboardPaste,
+            "clipboard:quickActions.paste",
+        ),
+        PastePlain => (
+            "paste-plain",
+            IconName::ClipboardType,
+            "clipboard:quickActions.pastePlain",
+        ),
+        PastePath => (
+            "paste-path",
+            IconName::FileSymlink,
+            "clipboard:quickActions.pastePath",
+        ),
+        Copy => ("copy", IconName::Copy, "clipboard:quickActions.copy"),
+        CopyPlain => (
+            "copy-plain",
+            IconName::CopyCheck,
+            "clipboard:quickActions.copyPlain",
+        ),
+        SplitWords => (
+            "split-words",
+            IconName::TextSelect,
+            "clipboard:quickActions.splitWords",
+        ),
+        OpenLink => (
+            "open-link",
+            IconName::SquareArrowOutUpRight,
+            "clipboard:quickActions.openLink",
+        ),
+        SendEmail => (
+            "send-email",
+            IconName::Mail,
+            "clipboard:quickActions.sendEmail",
+        ),
+        Reveal => (
+            "reveal",
+            IconName::FolderOpen,
+            "clipboard:quickActions.reveal",
+        ),
+        Note => ("note", IconName::NotebookPen, "clipboard:quickActions.note"),
+        Star => ("star", IconName::Star, "clipboard:quickActions.star"),
+        PinItem => (
+            "pin-item",
+            IconName::PushPin,
+            "clipboard:quickActions.pinItem",
+        ),
+        Delete => ("delete", IconName::Trash, "clipboard:quickActions.delete"),
+    }
+}
+
 pub(crate) fn quick_action_glyph(action: QuickAction) -> (IconName, SharedString) {
-    let (icon, key) = match action {
-        QuickAction::Paste => (IconName::ClipboardPaste, "paste"),
-        QuickAction::PastePlain => (IconName::ClipboardType, "pastePlain"),
-        QuickAction::PastePath => (IconName::FileSymlink, "pastePath"),
-        QuickAction::Copy => (IconName::Copy, "copy"),
-        QuickAction::CopyPlain => (IconName::CopyCheck, "copyPlain"),
-        QuickAction::SplitWords => (IconName::TextSelect, "splitWords"),
-        QuickAction::OpenLink => (IconName::SquareArrowOutUpRight, "openLink"),
-        QuickAction::SendEmail => (IconName::Mail, "sendEmail"),
-        QuickAction::Reveal => (IconName::FolderOpen, "reveal"),
-        QuickAction::Note => (IconName::NotebookPen, "note"),
-        QuickAction::Star => (IconName::Star, "star"),
-        QuickAction::PinItem => (IconName::PushPin, "pinItem"),
-        QuickAction::Delete => (IconName::Trash, "delete"),
-    };
-    (icon, t(&format!("clipboard:quickActions.{key}")))
+    let (_, icon, key) = action_meta(action);
+    (icon, t(key))
 }
 
 /// 一个快捷动作按钮的图标、文案和颜色（1.x `resolveItemActionPresentation`）。
@@ -93,21 +135,66 @@ fn presentation(
     (icon, label, color)
 }
 
-fn action_name(action: QuickAction) -> &'static str {
-    match action {
-        QuickAction::Paste => "paste",
-        QuickAction::PastePlain => "paste-plain",
-        QuickAction::PastePath => "paste-path",
-        QuickAction::Copy => "copy",
-        QuickAction::CopyPlain => "copy-plain",
-        QuickAction::SplitWords => "split-words",
-        QuickAction::OpenLink => "open-link",
-        QuickAction::SendEmail => "send-email",
-        QuickAction::Reveal => "reveal",
-        QuickAction::Note => "note",
-        QuickAction::Star => "star",
-        QuickAction::PinItem => "pin-item",
-        QuickAction::Delete => "delete",
+/// 只有序号随滚动变化。右栏只放多选入口，左栏另有快捷键和偏好设置。
+pub(super) struct FooterTools(pub(super) gpui::WeakEntity<ClipboardList>);
+
+impl gpui::Render for FooterTools {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = div().flex().flex_none().items_center().gap(space(1.));
+        let Some(owner) = self.0.upgrade() else {
+            return row;
+        };
+        let list = owner.read(cx);
+        let hint = |action| {
+            list.key_hints
+                .then(|| shortcut::panel_hint(&list.settings.shortcuts, action))
+                .flatten()
+                .map(SharedString::from)
+        };
+        let button = |id: &'static str, icon, key, action| {
+            icon_button(cx, id, Glyph::Icon(icon), t(key), hint(action), Look::Text)
+        };
+        let select = button(
+            "footer-select",
+            IconName::ListChecks,
+            "clipboard:footer.select",
+            PanelAction::SelectAll,
+        )
+        .when(list.model.total() == 0, |button| {
+            button
+                .opacity(theme::components(cx).quick_action.disabled_opacity)
+                .cursor_default()
+        })
+        .on_click(window.listener_for(&owner, |list, _, _, cx| {
+            if list.model.total() != 0 {
+                list.enter_selection(cx);
+            }
+        }));
+
+        row.child(select).when(!list.side, |row| {
+            row.child(
+                button(
+                    "footer-shortcuts",
+                    IconName::Keyboard,
+                    "clipboard:footer.shortcuts",
+                    PanelAction::ShowShortcuts,
+                )
+                .on_click(window.listener_for(&owner, |_, _, _, cx| {
+                    cx.emit(super::ListIntent::ShowShortcuts)
+                })),
+            )
+            .child(
+                button(
+                    "footer-preferences",
+                    IconName::SettingLine,
+                    "clipboard:footer.preferences",
+                    PanelAction::OpenPreference,
+                )
+                .on_click(window.listener_for(&owner, |_, _, _, cx| {
+                    cx.emit(super::ListIntent::OpenPreferences)
+                })),
+            )
+        })
     }
 }
 
@@ -188,7 +275,7 @@ impl ClipboardList {
             }
             let item = item.clone();
             button
-                .id(ElementId::Name(action_name(action).into()))
+                .id(ElementId::Name(action_meta(action).0.into()))
                 .role(gpui::Role::Button)
                 .aria_label(label.clone())
                 .map(|button| {
@@ -408,31 +495,40 @@ impl ClipboardList {
 
     /// 页脚：左侧当前项序号与总条数，右侧多选入口、快捷键列表和偏好设置（1.x `Footer.tsx`）；
     /// 多选时换成多选栏。
-    pub(super) fn render_footer(&self, progress: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_footer(&mut self, progress: f32, cx: &mut Context<Self>) -> AnyElement {
         if self.selection.active() {
             return self.render_selection_bar(cx);
         }
 
         let tokens = theme::semantic(cx);
         let total = i64::try_from(self.model.total()).unwrap_or(i64::MAX);
-        let hint = |action| {
-            self.key_hints
-                .then(|| shortcut::panel_hint(&self.settings.shortcuts, action))
-                .flatten()
-                .map(SharedString::from)
-        };
-        let empty = total == 0;
-        let status = if !self.model.loaded_initial() && !self.footer_status.borrow().is_empty() {
-            self.footer_status.borrow().clone()
-        } else {
-            let status = if empty {
+        if self.model.loaded_initial() || self.footer_status.is_empty() {
+            self.footer_status = if total == 0 {
                 t_count("clipboard:footer.total", total, &[])
             } else {
                 let index = (self.controller.active_index(&self.model) + 1).to_string();
                 t_count("clipboard:footer.position", total, &[("index", &index)])
             };
-            *self.footer_status.borrow_mut() = status.clone();
-            status
+        }
+        // 空态、按键提示及进场动画需要当帧更新。平时只缓存固定尺寸的按钮，页码仍随列表更新。
+        let tools = self.footer_tools.clone();
+        let tools = if total == 0 || self.key_hints || progress < 1. {
+            tools.into_any_element()
+        } else {
+            let size = theme::control_height::SM;
+            let width = if self.side {
+                size
+            } else {
+                size * 3. + space(2.)
+            };
+            tools
+                .cached(
+                    gpui::StyleRefinement::default()
+                        .flex_none()
+                        .w(width)
+                        .h(size),
+                )
+                .into_any_element()
         };
 
         footer()
@@ -449,69 +545,9 @@ impl ClipboardList {
                     .window_drag_area()
                     .kp_text(TextSize::Xs)
                     .text_color(tokens.text.muted)
-                    .child(div().min_w_0().truncate().child(status)),
+                    .child(div().min_w_0().truncate().child(self.footer_status.clone())),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(space(1.))
-                    .child(
-                        icon_button(
-                            cx,
-                            "footer-select",
-                            Glyph::Icon(IconName::ListChecks),
-                            t("clipboard:footer.select"),
-                            hint(PanelAction::SelectAll),
-                            Look::Text,
-                        )
-                        .when(empty, |button| {
-                            button
-                                .opacity(theme::components(cx).quick_action.disabled_opacity)
-                                .cursor_default()
-                        })
-                        .on_click(cx.listener(move |list, _, _, cx| {
-                            if !empty {
-                                list.enter_selection(cx);
-                            }
-                        })),
-                    )
-                    // 双栏的右栏只留位置和多选，快捷键、偏好设置按钮在左栏的页脚上。
-                    .when(!self.side, |tools| {
-                        tools
-                            .child(
-                                icon_button(
-                                    cx,
-                                    "footer-shortcuts",
-                                    Glyph::Icon(IconName::Keyboard),
-                                    t("clipboard:footer.shortcuts"),
-                                    hint(PanelAction::ShowShortcuts),
-                                    Look::Text,
-                                )
-                                .on_click(cx.listener(
-                                    |_, _, _, cx| {
-                                        cx.emit(super::ListIntent::ShowShortcuts);
-                                    },
-                                )),
-                            )
-                            .child(
-                                icon_button(
-                                    cx,
-                                    "footer-preferences",
-                                    Glyph::Icon(IconName::SettingLine),
-                                    t("clipboard:footer.preferences"),
-                                    hint(PanelAction::OpenPreference),
-                                    Look::Text,
-                                )
-                                .on_click(cx.listener(
-                                    |_, _, _, cx| {
-                                        cx.emit(super::ListIntent::OpenPreferences);
-                                    },
-                                )),
-                            )
-                    }),
-            )
+            .child(tools)
             .into_any_element()
     }
 

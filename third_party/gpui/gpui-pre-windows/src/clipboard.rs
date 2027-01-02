@@ -220,7 +220,8 @@ fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
         .ok()?;
     let mut buf = Vec::new();
     image
-        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+        // [kwikpaste patch 0017] The compatibility copy is always PNG. Avoid linking every encoder.
+        .write_with_encoder(image::codecs::png::PngEncoder::new(&mut buf))
         .map_err(|e| log::warn!("Failed to encode PNG: {e}"))
         .ok()?;
     Some(buf)

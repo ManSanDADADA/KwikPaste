@@ -189,7 +189,7 @@ pub(crate) fn capture_change<B: ClipboardBackend>(
     let owner = core.platform().clipboard_owner();
     let source = core.platform().clipboard_source_app(owner.as_deref());
     log::debug!("clipboard change: owner {owner:?}");
-    let settings = core.settings.snapshot();
+    let settings = core.settings.shared();
 
     // 用户在偏好里勾选了「过滤此应用」时整条丢弃，省掉无效的读取与图片解码。按应用比较：
     // 商店、Squirrel 应用升级后路径换了版本号，勾选时存下的旧版本 id 照样命中。

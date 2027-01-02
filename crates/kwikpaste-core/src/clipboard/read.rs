@@ -489,12 +489,8 @@ fn image_payload(bytes: Vec<u8>) -> Option<ImagePayload> {
     }
 
     let image = crate::imaging::from_bytes(&bytes).ok()?.decode().ok()?;
-    let mut png = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
     Some(ImagePayload {
-        bytes: png,
+        bytes: crate::imaging::encode_png(&image).ok()?,
         width: image.width(),
         height: image.height(),
     })

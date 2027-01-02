@@ -175,10 +175,11 @@ fn dimensions(index: usize) -> (u32, u32) {
 
 /// 图像字节只在隔离生成进程中存在；两种测量模式使用同一确定性图集。
 fn generate(root: &std::path::Path) -> anyhow::Result<()> {
-    let text = image::load_from_memory(include_bytes!(
+    let text = kwikpaste_core::imaging::from_bytes(include_bytes!(
         "../../kwikpaste-ext-ocr/fixtures/ocr/chinese-english.png"
     ))?
-    .to_rgba8();
+    .decode()?
+    .into_rgba8();
     for index in 0..30 {
         let (width, height) = dimensions(index);
         let mut image =
@@ -193,7 +194,7 @@ fn generate(root: &std::path::Path) -> anyhow::Result<()> {
             path.parent()
                 .ok_or_else(|| anyhow::anyhow!("invalid fixture path"))?,
         )?;
-        image.save(path)?;
+        kwikpaste_core::imaging::save_png(&path, image)?;
     }
     Ok(())
 }

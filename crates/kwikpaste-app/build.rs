@@ -1,4 +1,4 @@
-//! Windows 的 exe 资源：图标组与 VERSIONINFO。macOS 不需要（图标与版本在 .app 的 Info.plist 里）。
+//! 两端共用的界面文案表，以及 Windows 的图标组与 VERSIONINFO。
 //!
 //! - 图标组必须是 ID 1：GPUI 用 `LoadImageW(module, 1, IMAGE_ICON)` 取窗口类图标，取不到时静默不显示；
 //!   卸载项、快捷方式、`.kwikpastebak` 文件关联取的是第 0 个图标组，只有这一个组时也是它。
@@ -11,6 +11,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+mod locales;
+
 const ICON: &str = "assets/icons/icon.ico";
 const COMPANY: &str = "fastthree";
 const COPYRIGHT: &str = "Copyright 2026 FastThree";
@@ -19,6 +21,16 @@ const BINARY: &str = "KwikPaste";
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={ICON}");
+    println!("cargo:rerun-if-changed=locales.rs");
+    println!("cargo:rerun-if-changed=locales");
+
+    let messages = locales::compile(|language, namespace| {
+        let file = format!("locales/{language}/{namespace}.json");
+        fs::read_to_string(&file).unwrap_or_else(|error| panic!("{file}: {error}"))
+    })
+    .expect("invalid translations");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("messages.bin"), messages).expect("write translations");
 
     // 裁掉没有引用的框架对应的 load command。
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

@@ -1,0 +1,17 @@
+[package]
+name = "kwikpaste-imaging"
+description = "Bounded image decoding and pixel conversion for KwikPaste."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+image = { workspace = true, features = ["bmp"] }
+
+[lints]
+workspace = true

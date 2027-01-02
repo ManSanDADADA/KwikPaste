@@ -2,16 +2,15 @@
 //!
 //! 直接调用 Win32 / AppKit 的部分（前台应用识别、应用扫描、提示音）经 [`crate::platform`] 由平台层提供。
 
-mod app_store;
 pub(crate) mod apps_registry;
 mod backend;
 pub(crate) mod cleanup;
 mod detect;
-mod file_icon_store;
 mod formats;
 mod fragment;
 mod guard;
 pub mod icon;
+mod icon_store;
 mod ingest;
 mod merge_lines;
 mod payload;
@@ -25,7 +24,6 @@ mod text_tools;
 pub(crate) mod watcher;
 mod write;
 
-pub use app_store::AppIconStore;
 pub use apps_registry::{materialize_source, AppsRegistry};
 #[cfg(test)]
 pub(crate) use backend::html_read_back;
@@ -35,7 +33,6 @@ pub use backend::{
 };
 pub use cleanup::{CleanupPreview, CleanupReport, CleanupStatus, RulePreview, StorageCheck};
 pub use detect::{detect_text_sub_kind, sanitize_css_color};
-pub use file_icon_store::FileIconStore;
 pub use formats::PrivateFormat;
 pub(crate) use fragment::{card_snippets, preview_snippets, select_words};
 pub use fragment::{
@@ -47,6 +44,7 @@ pub use guard::WritebackGuard;
 #[cfg(target_os = "windows")]
 pub use icon::set_helper_exe;
 pub use icon::{get_icon_cache_key, icon_png, DIR_CACHE_KEY};
+pub use icon_store::{AppIconStore, FileIconStore};
 #[cfg(test)]
 pub use ingest::build_item;
 pub(crate) use ingest::rewrite_text_content;

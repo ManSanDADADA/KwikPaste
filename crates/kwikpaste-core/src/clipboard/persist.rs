@@ -64,7 +64,7 @@ pub(crate) async fn persist_and_notify(
             Err(err) => log::warn!("sync skipped because capture state is unavailable: {err}"),
         }
     }
-    let feedback = core.settings.snapshot().clipboard.feedback;
+    let feedback = &core.settings.shared().clipboard.feedback;
     if feedback.copy_sound {
         core.platform().play_copy_sound(
             feedback.copy_sound_tone,

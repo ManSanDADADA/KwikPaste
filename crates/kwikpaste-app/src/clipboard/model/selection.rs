@@ -74,8 +74,8 @@ impl Selection {
         self.checked.contains_key(id)
     }
 
-    pub fn ids(&self) -> Vec<Arc<str>> {
-        self.checked.keys().cloned().collect()
+    pub fn first_id(&self) -> Option<Arc<str>> {
+        self.checked.keys().next().cloned()
     }
 
     pub fn refs(&self) -> impl Iterator<Item = &ItemRef> {
@@ -132,12 +132,15 @@ pub fn loaded_range(model: &ListModel, from: &str, to: &str) -> Option<Vec<ItemR
 }
 
 /// 从当前视图的完整顺序里截出两条记录之间（含两端）的部分（1.x `fetchRangeRefs`）。
-pub fn range_in(refs: &[ItemRef], from: &str, to: &str) -> Option<Vec<ItemRef>> {
+pub fn range_in(refs: Vec<ItemRef>, from: &str, to: &str) -> Option<impl Iterator<Item = ItemRef>> {
     let from = refs.iter().position(|item| &*item.id == from)?;
     let to = refs.iter().position(|item| &*item.id == to)?;
 
-    refs.get(from.min(to)..=from.max(to))
-        .map(<[ItemRef]>::to_vec)
+    Some(
+        refs.into_iter()
+            .skip(from.min(to))
+            .take(from.abs_diff(to) + 1),
+    )
 }
 
 #[cfg(test)]
@@ -191,18 +194,17 @@ mod tests {
 
     #[test]
     fn ranges_are_inclusive_in_either_direction() {
-        let all = refs(&["a", "b", "c", "d"]);
-        let ids = |range: Option<Vec<ItemRef>>| -> Vec<String> {
-            range
-                .unwrap_or_default()
-                .into_iter()
+        let range = |from, to| range_in(refs(&["a", "b", "c", "d"]), from, to);
+        let ids = |from, to| {
+            range(from, to)
+                .unwrap()
                 .map(|item| item.id.to_string())
-                .collect()
+                .collect::<Vec<_>>()
         };
 
-        assert_eq!(ids(range_in(&all, "b", "d")), ["b", "c", "d"]);
-        assert_eq!(ids(range_in(&all, "d", "b")), ["b", "c", "d"]);
-        assert_eq!(ids(range_in(&all, "c", "c")), ["c"]);
-        assert!(range_in(&all, "a", "gone").is_none());
+        assert_eq!(ids("b", "d"), ["b", "c", "d"]);
+        assert_eq!(ids("d", "b"), ["b", "c", "d"]);
+        assert_eq!(ids("c", "c"), ["c"]);
+        assert!(range("a", "gone").is_none());
     }
 }

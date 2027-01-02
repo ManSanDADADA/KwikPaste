@@ -291,9 +291,7 @@ impl Pic {
     fn decode(png: Arc<[u8]>) -> anyhow::Result<Self> {
         let mut pixels =
             image::load_from_memory_with_format(&png, image::ImageFormat::Png)?.into_rgba8();
-        for pixel in pixels.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
+        kwikpaste_core::imaging::swap_red_blue(&mut pixels);
         let size = pixels.dimensions();
         Ok(Self {
             png,

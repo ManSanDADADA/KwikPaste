@@ -178,9 +178,7 @@ mod exe_icon {
                 pixel[3] = if mask[0] == 0 { 255 } else { 0 };
             }
         }
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
+        crate::imaging::swap_red_blue(&mut pixels);
 
         Some(Icon {
             width,

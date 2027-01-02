@@ -542,11 +542,10 @@ impl Render for GroupBar {
             }
         }
 
-        let mut visible: Vec<Group> = self
+        let mut visible: Vec<_> = self
             .groups
             .iter()
             .filter(|group| !group.is_hidden)
-            .cloned()
             .collect();
         let (inline, gap) = bar_layout(
             width - reserved,
@@ -563,16 +562,15 @@ impl Render for GroupBar {
         {
             visible.swap(inline - 1, index);
         }
-        let overflow: Vec<Group> = visible.iter().skip(inline).cloned().collect();
-
         let customs: Vec<AnyElement> = visible
             .iter()
             .take(inline)
             .map(|group| self.custom_button(group, window, cx))
             .collect();
-        let action = if overflow.is_empty() {
+        let action = if inline == visible.len() {
             self.create_button(cx)
         } else {
+            let overflow = visible.into_iter().skip(inline).cloned().collect();
             self.more_button(overflow, window, cx)
         };
 

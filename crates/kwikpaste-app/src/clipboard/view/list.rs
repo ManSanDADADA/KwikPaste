@@ -223,7 +223,7 @@ struct ReorderDrag {
 
 /// Bounds painted during an in-panel reorder. This is deliberately separate from
 /// preview anchors: preview visibility and hover timing must not affect drop geometry.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct ReorderGeometry {
     root: Option<Bounds<Pixels>>,
     area: Option<Bounds<Pixels>>,
@@ -287,8 +287,9 @@ pub struct ClipboardList {
     pub(super) hovered_snippet: Option<(Arc<str>, Arc<str>, SnippetKind)>,
     /// 按住修饰键：显示数字角标。
     pub(super) key_hints: bool,
-    /// 页脚上一次显示的状态文案：重新加载首页期间沿用，不闪「共 0 项」。
-    footer_status: RefCell<SharedString>,
+    footer_tools: Entity<parts::FooterTools>,
+    /// 重新加载首页期间沿用上次的文案，不闪「共 0 项」。
+    footer_status: SharedString,
     /// 刚复制成功的快捷动作按钮，1 秒后复原。
     copied: Option<(Arc<str>, QuickAction)>,
     copied_reset: Option<Task<()>>,
@@ -352,6 +353,7 @@ impl ClipboardList {
         }
 
         let settings = source.settings();
+        let owner = cx.weak_entity();
         let mut list = Self {
             source,
             model: ListModel::new(),
@@ -389,7 +391,8 @@ impl ClipboardList {
             overflow_owner: None,
             hovered_snippet: None,
             key_hints: false,
-            footer_status: RefCell::default(),
+            footer_tools: cx.new(|_| parts::FooterTools(owner)),
+            footer_status: SharedString::default(),
             copied: None,
             copied_reset: None,
             time_refresh: None,
@@ -1955,12 +1958,9 @@ impl Render for ClipboardList {
             }
         }
         self.placeholders.clear();
-        // 卡片位置每帧重记，滚出视口的卡片不留旧位置。
         self.previewing.anchors.borrow_mut().clear();
-        let painted_reorder_geometry = self.reorder_geometry.borrow().clone();
         {
             let mut geometry = self.reorder_geometry.borrow_mut();
-            geometry.cards.clear();
             geometry.ghost = None;
             geometry.indicator = None;
         }
@@ -2095,37 +2095,47 @@ impl Render for ClipboardList {
 
         let reorder_overlay: Vec<AnyElement> = self
             .reorder
-            .clone()
+            .as_ref()
             .filter(|drag| drag.active)
+            .cloned()
             .and_then(|drag| {
                 let item = drag.item.clone();
-                let (root, area, (source, mut section_cards, mut all_section_cards)) = {
-                    let geometry = &painted_reorder_geometry;
+                let (root, area, source, indicator_card, gap) = {
+                    // 用上一帧的实测边界求插入线。源卡片不能当锚点，但仍参与相邻间距计算。
+                    let mut geometry = self.reorder_geometry.borrow_mut();
                     let root = geometry.root?;
                     let area = geometry.area?;
-                    let source = geometry
-                        .cards
+                    let cards = &mut geometry.cards;
+                    cards.retain(|(_, section, _)| *section == drag.section);
+                    cards.sort_by_key(|(_, _, bounds)| bounds.origin.y);
+                    let source = cards
                         .iter()
-                        .find(|(id, _, _)| id.as_ref() == drag.id.as_ref())
-                        .map(|(_, _, bounds)| *bounds)
-                        .unwrap_or(drag.source_bounds);
-                    let cards: Vec<_> = geometry
-                        .cards
-                        .iter()
-                        .filter(|(_, section, _)| *section == drag.section)
-                        .filter(|(id, _, _)| id.as_ref() != drag.id.as_ref())
-                        .cloned()
-                        .collect();
-                    let all_cards: Vec<_> = geometry
-                        .cards
-                        .iter()
-                        .filter(|(_, section, _)| *section == drag.section)
-                        .cloned()
-                        .collect();
-                    (root, area, (source, cards, all_cards))
+                        .find(|(id, _, _)| id == &drag.id)
+                        .map_or(drag.source_bounds, |entry| entry.2);
+                    let anchor = drag
+                        .anchor
+                        .as_ref()
+                        .filter(|id| *id != &drag.id)
+                        .and_then(|anchor| cards.iter().position(|entry| &entry.0 == anchor));
+                    let indicator_card = anchor
+                        .and_then(|i| cards.get(i))
+                        .or_else(|| cards.iter().rev().find(|entry| entry.0 != drag.id))
+                        .map_or(source, |entry| entry.2);
+                    let gap = anchor.map(|i| {
+                        if drag.after {
+                            cards.get(i + 1).map_or(indicator_card.bottom(), |next| {
+                                (indicator_card.bottom() + next.2.origin.y) / 2.
+                            })
+                        } else {
+                            i.checked_sub(1)
+                                .and_then(|prev| cards.get(prev))
+                                .map_or(indicator_card.origin.y, |prev| {
+                                    (prev.2.bottom() + indicator_card.origin.y) / 2.
+                                })
+                        }
+                    });
+                    (root, area, source, indicator_card, gap)
                 };
-                section_cards.sort_by_key(|left| left.2.origin.y);
-                all_section_cards.sort_by_key(|left| left.2.origin.y);
                 let ghost_top = (drag.pointer.y - drag.grab_offset)
                     .max(area.origin.y)
                     .min((area.bottom() - source.size.height).max(area.origin.y));
@@ -2167,54 +2177,7 @@ impl Render for ClipboardList {
                 .h(source.size.height)
                 .opacity(theme::components(cx).reorder.ghost_opacity)
                 .into_any_element();
-                /*
-                 * The source is excluded above. Walking the painted bounds gives
-                 * the same slot in card and seamless styles, including variable
-                 * image/text heights.
-                 */
-                let anchor_index = drag
-                    .anchor
-                    .as_ref()
-                    .and_then(|anchor| section_cards.iter().position(|(id, _, _)| id == anchor));
-                let indicator_y = anchor_index
-                    .and_then(|index| {
-                        let anchor_id = section_cards.get(index)?.0.clone();
-                        let all_index = all_section_cards
-                            .iter()
-                            .position(|(id, _, _)| id == &anchor_id)?;
-                        let anchor_bounds = all_section_cards.get(all_index)?.2;
-                        if drag.after {
-                            Some(
-                                all_section_cards
-                                    .get(all_index + 1)
-                                    .map(|(_, _, next)| {
-                                        (anchor_bounds.bottom() + next.origin.y) / 2.
-                                    })
-                                    .unwrap_or(anchor_bounds.bottom()),
-                            )
-                        } else {
-                            Some(
-                                all_section_cards
-                                    .get(all_index.checked_sub(1).unwrap_or(usize::MAX))
-                                    .map(|(_, _, previous)| {
-                                        (previous.bottom() + anchor_bounds.origin.y) / 2.
-                                    })
-                                    .unwrap_or(anchor_bounds.origin.y),
-                            )
-                        }
-                    })
-                    .unwrap_or(ghost_top);
-                let indicator_card = anchor_index
-                    .and_then(|index| {
-                        section_cards.get(index).and_then(|(id, _, _)| {
-                            all_section_cards
-                                .iter()
-                                .find(|(candidate, _, _)| candidate == id)
-                                .map(|(_, _, bounds)| *bounds)
-                        })
-                    })
-                    .or_else(|| section_cards.last().map(|(_, _, bounds)| *bounds))
-                    .unwrap_or(source);
+                let indicator_y = gap.unwrap_or(ghost_top);
                 let left_inset = px_rems(
                     self.layout.item_padding_x
                         + self.layout.card_padding_x
@@ -2249,6 +2212,8 @@ impl Render for ClipboardList {
             })
             .unwrap_or_default();
 
+        // 行的 prepaint 会重新记录可见卡片。保留 Vec 的分配，普通滚动无需克隆上一帧。
+        self.reorder_geometry.borrow_mut().cards.clear();
         let geometry = self.reorder_geometry.clone();
         let event_entity = cx.entity().downgrade();
         let root_bounds = canvas(

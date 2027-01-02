@@ -11,8 +11,8 @@ use std::sync::{Arc, RwLock};
 use anyhow::anyhow;
 use chrono::Utc;
 
-use super::app_store::AppIconStore;
 use super::icon::icon_png;
+use super::AppIconStore;
 use crate::app_ids::app_family_key;
 use crate::db::apps;
 use crate::db::models::ClipboardApp;
@@ -258,12 +258,7 @@ pub(crate) fn merge_app_versions(apps: Vec<ClipboardApp>) -> Vec<ClipboardApp> {
 
 /// 按名称（不区分大小写）和 id 稳定排序来源应用列表。
 pub(crate) fn sort_clipboard_apps(apps: &mut [ClipboardApp]) {
-    apps.sort_by(|left, right| {
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-            .then_with(|| left.id.cmp(&right.id))
-    });
+    apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
 }
 
 #[cfg(test)]

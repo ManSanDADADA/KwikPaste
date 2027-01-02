@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, Entity, FocusHandle, Global,
-    ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window, div, img, point, prelude::FluentBuilder as _, px, rems,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    point, prelude::FluentBuilder as _, px, rems,
 };
 use kwikpaste_core::app_ids;
 use kwikpaste_core::events::CoreEvent;
@@ -25,9 +25,7 @@ use kwikpaste_ui::{
 use serde_json::json;
 
 use super::{text, values, view};
-use crate::clipboard::view::image_cache::{
-    ImageKey, ImageState, KpImageCache, ResizeMode, path_of,
-};
+use crate::clipboard::view::image_cache::KpImageCache;
 use crate::i18n::{t, t_args};
 use crate::intro::{self, Dissolve, Page, faded, stage};
 use crate::platform::{self, PanelCommand, PanelEvent, Trigger, TriggerSource, hotkey};
@@ -1076,7 +1074,13 @@ impl Onboarding {
                     .cursor_pointer()
                     .hover(|style| style.bg(tokens.fill.hover))
                     .on_click(move |_, _, cx| clicked(cx))
-                    .child(self.app_icon(app.icon_path.as_deref(), window, cx))
+                    .child(view::cached_app_icon(
+                        &self.icons,
+                        app.icon_path.as_deref(),
+                        tokens,
+                        window,
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1104,38 +1108,6 @@ impl Onboarding {
                     .pb(unit(8.))
                     .children(rows),
             )
-    }
-
-    /// 应用图标只解码到物理显示尺寸。
-    fn app_icon(
-        &self,
-        path: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let size = rems(1.25);
-        let tokens = theme::semantic(cx);
-        let Some(path) = path.filter(|path| !path.is_empty()) else {
-            return view::app_icon(None, tokens);
-        };
-        let physical = (size.to_pixels(window.rem_size()).as_f32() * window.scale_factor()).ceil();
-        let key = ImageKey {
-            modified: None,
-            path: path_of(path),
-            width: physical as u32,
-            height: physical as u32,
-            resize: ResizeMode::Contain,
-        };
-        match self
-            .icons
-            .update(cx, |icons, cx| icons.request(key, window, cx))
-        {
-            ImageState::Ready(image) => img(ImageSource::Render(image))
-                .size(size)
-                .into_any_element(),
-            ImageState::Loading => div().size(size).into_any_element(),
-            ImageState::Failed => view::app_icon(None, tokens),
-        }
     }
 }
 

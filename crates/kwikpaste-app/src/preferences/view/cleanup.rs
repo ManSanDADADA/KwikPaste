@@ -246,12 +246,12 @@ impl Preferences {
     pub(super) fn apply_patch(&mut self, patch: Value, cx: &mut Context<Self>) {
         if self.tab == TabId::Appearance {
             self.design
-                .remember(&self.settings, self.appearance_section, &patch);
+                .remember(self.settings.json(), self.appearance_section, &patch);
         }
         let Some(core) = core_host::core(cx).cloned() else {
             let merged = values::merge(values::to_json(&self.settings), patch);
             if let Ok(settings) = serde_json::from_value(merged) {
-                self.settings = settings;
+                self.settings = values::Snapshot::new(settings);
             }
             cx.notify();
             return;
@@ -293,7 +293,7 @@ impl Preferences {
             async move |this, cx| match core.update_settings(patch.clone()).await {
                 Ok(_) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.settings = core.settings();
+                        this.settings = values::Snapshot::new(core.settings());
                         cx.notify();
                     });
                 }

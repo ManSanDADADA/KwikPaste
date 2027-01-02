@@ -366,6 +366,17 @@ impl ExtensionStore {
     }
 }
 
+/// 各类变更共用一次停止、写入和恢复流程，操作锁覆盖整个过程。
+enum ExtensionChange {
+    Install {
+        version: String,
+        protocol: u32,
+        staged: PathBuf,
+    },
+    Uninstall,
+    SetEnabled(bool),
+}
+
 impl Core {
     pub fn installed_extensions(&self) -> InstalledExtensions {
         self.0.extensions.list()
@@ -411,127 +422,45 @@ impl Core {
         protocol: u32,
         staged_path: &Path,
     ) -> Result<()> {
-        known(id)?;
-        validate_version(version)?;
-        let core = self.clone();
-        let (id, version, staged_path) =
-            (id.to_owned(), version.to_owned(), staged_path.to_owned());
-        self.hop(async move {
-            let _operation = core.0.extensions.operations.lock().await;
-            let _probe = if is_ocr(&id) {
-                Some(core.0.ocr.probe_lock.lock().await)
-            } else {
-                None
-            };
-            let pause = if is_ocr(&id) {
-                Some(core.0.ocr.suspend().await)
-            } else {
-                None
-            };
-            if id == "wetype" {
-                core.0.wetype.stop().await;
-            }
-            if id == "screenshot" {
-                core.0.screenshot.stop().await;
-            }
-            let _translate = if id == "translate" {
-                Some(core.0.translate.stop().await)
-            } else {
-                None
-            };
-            let result = core
-                .0
-                .extensions
-                .install(&id, &version, protocol, &staged_path);
-            if is_ocr(&id) {
-                core.0.ocr.clear_support();
-            }
-            drop(pause);
-            core.0.events.emit(CoreEvent::ExtensionsChanged);
-            crate::screenshot::context_changed(&core.0);
-            if is_ocr(&id) {
-                core.0.ocr.nudge();
-            }
-            if id == "wetype" {
-                core.0.wetype.apply(&core.0).await;
-            }
-            if id == "screenshot" {
-                core.0.screenshot.apply(&core.0).await;
-            }
-            result.map_err(Into::into)
-        })
+        self.change_extension(
+            id,
+            ExtensionChange::Install {
+                version: version.to_owned(),
+                protocol,
+                staged: staged_path.to_owned(),
+            },
+        )
         .await
     }
 
     /// 先停止子进程，再删除所有版本目录和扩展自有状态，但不删除数据库中的识别文本。
     pub async fn uninstall_extension(&self, id: &str) -> Result<()> {
-        known(id)?;
-        let core = self.clone();
-        let id = id.to_owned();
-        self.hop(async move {
-            let _operation = core.0.extensions.operations.lock().await;
-            let _probe = if is_ocr(&id) {
-                Some(core.0.ocr.probe_lock.lock().await)
-            } else {
-                None
-            };
-            let pause = if is_ocr(&id) {
-                Some(core.0.ocr.suspend().await)
-            } else {
-                None
-            };
-            if id == "wetype" {
-                core.0.wetype.stop().await;
-            }
-            if id == "screenshot" {
-                core.0.screenshot.stop().await;
-            }
-            let _translate = if id == "translate" {
-                Some(core.0.translate.stop().await)
-            } else {
-                None
-            };
-            let result = core.0.extensions.uninstall(&id);
-            if id == "wetype" && result.is_ok() {
-                core.0.wetype.uninstalled();
-                core.0.events.emit(CoreEvent::WeTypeChanged);
-            }
-            if is_ocr(&id) {
-                core.0.ocr.clear_support();
-            }
-            drop(pause);
-            core.0.events.emit(CoreEvent::ExtensionsChanged);
-            crate::screenshot::context_changed(&core.0);
-            if is_ocr(&id) {
-                core.0.ocr.nudge();
-            }
-            if id == "wetype" {
-                core.0.wetype.apply(&core.0).await;
-            }
-            if id == "screenshot" {
-                core.0.screenshot.apply(&core.0).await;
-            }
-            result.map_err(Into::into)
-        })
-        .await
+        self.change_extension(id, ExtensionChange::Uninstall).await
     }
 
     /// 立即生效；禁用会停止任务，启用会唤醒持久化的 OCR 队列。
     pub async fn set_extension_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        self.change_extension(id, ExtensionChange::SetEnabled(enabled))
+            .await
+    }
+
+    /// 先校验参数再暂停任务。文件操作失败时同样恢复旧扩展，并通知界面重新读取实际状态。
+    async fn change_extension(&self, id: &str, change: ExtensionChange) -> Result<()> {
         known(id)?;
+        if let ExtensionChange::Install { version, .. } = &change {
+            validate_version(version)?;
+        }
         let core = self.clone();
         let id = id.to_owned();
         self.hop(async move {
-            let _operation = core.0.extensions.operations.lock().await;
-            let _probe = if is_ocr(&id) {
-                Some(core.0.ocr.probe_lock.lock().await)
+            let extensions = &core.0.extensions;
+            let _operation = extensions.operations.lock().await;
+            let ocr = is_ocr(&id);
+            let (_probe, pause) = if ocr {
+                let probe = core.0.ocr.probe_lock.lock().await;
+                (Some(probe), Some(core.0.ocr.suspend().await))
             } else {
-                None
-            };
-            let pause = if is_ocr(&id) {
-                Some(core.0.ocr.suspend().await)
-            } else {
-                None
+                (None, None)
             };
             if id == "wetype" {
                 core.0.wetype.stop().await;
@@ -544,14 +473,31 @@ impl Core {
             } else {
                 None
             };
-            let result = core.0.extensions.set_enabled(&id, enabled);
-            if is_ocr(&id) {
+
+            let result = match change {
+                ExtensionChange::Install {
+                    version,
+                    protocol,
+                    staged,
+                } => extensions.install(&id, &version, protocol, &staged),
+                ExtensionChange::Uninstall => {
+                    let result = extensions.uninstall(&id);
+                    if id == "wetype" && result.is_ok() {
+                        core.0.wetype.uninstalled();
+                        core.0.events.emit(CoreEvent::WeTypeChanged);
+                    }
+                    result
+                }
+                ExtensionChange::SetEnabled(enabled) => extensions.set_enabled(&id, enabled),
+            };
+
+            if ocr {
                 core.0.ocr.clear_support();
             }
             drop(pause);
             core.0.events.emit(CoreEvent::ExtensionsChanged);
             crate::screenshot::context_changed(&core.0);
-            if is_ocr(&id) {
+            if ocr {
                 core.0.ocr.nudge();
             }
             if id == "wetype" {

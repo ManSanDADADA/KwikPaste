@@ -5,9 +5,10 @@
 //! 所以解码一律先按这里的上限核对宽高与缓冲大小，超了返回错误、不去分配。
 
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufRead, BufReader, Cursor, Seek};
 use std::path::Path;
 
+use image::codecs::png::PngEncoder;
 use image::error::{LimitError, LimitErrorKind};
 use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, ImageResult, Limits};
 
@@ -40,16 +41,28 @@ pub fn check_rgba_size(width: u32, height: u32) -> ImageResult<()> {
     Ok(())
 }
 
-/// 打开图片文件，按内容判断格式，装上解码上限。
-pub fn open(path: &Path) -> ImageResult<ImageReader<BufReader<File>>> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
-    reader.limits(limits());
-    Ok(reader)
+/// 文件和内存走同一套解码器，避免每种输入都生成整套图片格式的泛型代码。
+pub trait Input: BufRead + Seek + Send + Sync {}
+impl<T: BufRead + Seek + Send + Sync> Input for T {}
+pub type Reader<'a> = ImageReader<Box<dyn Input + 'a>>;
+
+/// 文件内容优先，猜不出时保留扩展名对应的格式。大文件继续按需读取。
+pub fn open(path: &Path) -> ImageResult<Reader<'static>> {
+    let file = BufReader::new(File::open(path)?);
+    let mut reader = Reader::new(Box::new(file));
+    if let Ok(format) = image::ImageFormat::from_path(path) {
+        reader.set_format(format);
+    }
+    limited(reader)
 }
 
 /// 内存里的图片字节，按内容判断格式，装上解码上限。
-pub fn from_bytes(bytes: &[u8]) -> ImageResult<ImageReader<Cursor<&[u8]>>> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+pub fn from_bytes(bytes: &[u8]) -> ImageResult<Reader<'_>> {
+    limited(Reader::new(Box::new(Cursor::new(bytes))))
+}
+
+fn limited(reader: Reader<'_>) -> ImageResult<Reader<'_>> {
+    let mut reader = reader.with_guessed_format()?;
     reader.limits(limits());
     Ok(reader)
 }
@@ -61,6 +74,40 @@ pub fn decode(mut decoder: impl ImageDecoder) -> ImageResult<DynamicImage> {
     limits.reserve(decoder.total_bytes())?;
     decoder.set_limits(limits)?;
     DynamicImage::from_decoder(decoder)
+}
+
+/// 只构造 PNG 编码器，保留原图支持的位深和颜色类型。
+pub fn encode_png(image: &DynamicImage) -> ImageResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    image.write_with_encoder(PngEncoder::new(&mut bytes))?;
+    Ok(bytes)
+}
+
+/// 剪贴板和记录缩略图固定为 RGBA8。已有的 RGBA 像素直接移交给编码器。
+pub fn rgba_png(image: DynamicImage) -> ImageResult<Vec<u8>> {
+    encode_png(&image.into_rgba8().into())
+}
+
+/// 托盘图标和测试图均是 RGBA8，输出格式不取决于文件扩展名。
+pub fn save_png(path: &Path, pixels: image::RgbaImage) -> ImageResult<()> {
+    std::fs::write(path, encode_png(&pixels.into())?)?;
+    Ok(())
+}
+
+/// 直接解剪贴板的无文件头 DIB，兼容调色板、位掩码与倒序行。先校验展开为 RGBA 的预算。
+#[cfg(target_os = "windows")]
+pub fn decode_dib(bytes: &[u8]) -> ImageResult<DynamicImage> {
+    let decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(bytes))?;
+    let (width, height) = decoder.dimensions();
+    check_rgba_size(width, height)?;
+    decode(decoder)
+}
+
+/// 原地互换 RGBA 与 BGRA 的红蓝通道，保留透明度。
+pub fn swap_red_blue(bytes: &mut [u8]) {
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
 }
 
 #[cfg(test)]
@@ -133,5 +180,28 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (40, 24));
         let decoded = decode(from_bytes(&png).unwrap().into_decoder().unwrap()).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (40, 24));
+    }
+
+    #[test]
+    fn png_bytes_match_existing_content_hash_inputs() {
+        let pixels = image::RgbaImage::from_pixel(13, 7, image::Rgba([7, 41, 230, 80]));
+        for image in [
+            DynamicImage::ImageRgba8(pixels),
+            DynamicImage::new_rgb8(15, 3),
+            DynamicImage::new_luma16(3, 9),
+        ] {
+            let mut original = Cursor::new(Vec::new());
+            image
+                .write_to(&mut original, image::ImageFormat::Png)
+                .unwrap();
+            assert_eq!(encode_png(&image).unwrap(), original.into_inner());
+
+            let mut clipboard = Cursor::new(Vec::new());
+            image
+                .to_rgba8()
+                .write_to(&mut clipboard, image::ImageFormat::Png)
+                .unwrap();
+            assert_eq!(rgba_png(image).unwrap(), clipboard.into_inner());
+        }
     }
 }

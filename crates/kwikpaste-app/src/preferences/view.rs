@@ -1,5 +1,5 @@
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, FocusHandle, Global, Hsla, Image, ImageSource,
+    AnyWindowHandle, App, AppContext as _, Context, FocusHandle, Global, Hsla, ImageSource,
     InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _, Rems,
     Render, Role, ScrollAnchor, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, WeakEntity, Window, WindowControlArea, WindowOptions, div, img,
@@ -47,7 +47,7 @@ use crate::{
         self,
         source::ClipboardSource,
         view::{
-            group_dialogs,
+            app_logo as logo, group_dialogs,
             image_cache::{ImageKey, ImageState, KpImageCache, ResizeMode, path_of},
         },
     },
@@ -91,18 +91,6 @@ struct PreferencesWindow {
 }
 
 impl Global for PreferencesWindow {}
-
-pub(crate) fn logo() -> Arc<Image> {
-    static LOGO: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
-        let bytes: &[u8] = if cfg!(target_os = "macos") {
-            include_bytes!("../../assets/logo-mac.png")
-        } else {
-            include_bytes!("../../assets/logo.png")
-        };
-        Arc::new(Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()))
-    });
-    LOGO.clone()
-}
 
 fn window_size(cx: &App) -> gpui::Size<gpui::Pixels> {
     if crate::selftest::enabled(crate::selftest::PREFERENCES)
@@ -325,7 +313,7 @@ struct Preferences {
     /// 窄窗里临时展开的导航不写回偏好，选中页面或拉宽窗口时收起。
     narrow_sidebar_open: bool,
     sidebar_transition: Option<navigation::SidebarTransition>,
-    settings: Settings,
+    settings: values::Snapshot,
     window_handle: AnyWindowHandle,
     changes: cleanup::Changes,
     search: TextInput,
@@ -384,66 +372,6 @@ struct Preferences {
 }
 
 impl Preferences {
-    /// 偏好窗口里的来源应用图标缓存；图标只保留物理显示尺寸的位图。
-    pub(super) fn cached_app_icon(
-        &self,
-        path: Option<&str>,
-        tokens: &kwikpaste_ui::theme::SemanticTokens,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let size = rems(1.25);
-        let Some(path) = path.filter(|path| !path.is_empty()) else {
-            return div()
-                .size(size)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::Monitor)
-                        .size(rems(1.1))
-                        .color(tokens.text.muted),
-                )
-                .into_any_element();
-        };
-        let physical = (px_rems(20.).to_pixels(window.rem_size()).as_f32() * window.scale_factor())
-            .ceil()
-            .max(1.) as u32;
-        let state = self.icons.update(cx, |icons, cx| {
-            icons.request(
-                ImageKey {
-                    modified: None,
-                    path: path_of(path),
-                    width: physical,
-                    height: physical,
-                    resize: ResizeMode::Contain,
-                },
-                window,
-                cx,
-            )
-        });
-        match state {
-            ImageState::Ready(image) => img(ImageSource::Render(image))
-                .size(size)
-                .flex_none()
-                .into_any_element(),
-            ImageState::Loading => div().size(size).flex_none().into_any_element(),
-            ImageState::Failed => div()
-                .size(size)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::Monitor)
-                        .size(rems(1.1))
-                        .color(tokens.text.muted),
-                )
-                .into_any_element(),
-        }
-    }
-
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = core_host::core(cx).map_or_else(Settings::default, |core| core.settings());
         let icons = cx.new(|_| KpImageCache::with_capacity(128));
@@ -533,7 +461,8 @@ impl Preferences {
             }));
             row_focus.insert(id, row);
         }
-        let settings_json = values::to_json(&settings);
+        let settings = values::Snapshot::new(settings);
+        let settings_json = settings.json();
         for tab in schema::tabs(portable) {
             for section in &tab.sections {
                 for setting in &section.settings {
@@ -541,7 +470,7 @@ impl Preferences {
                         Control::Select(kind) => {
                             let numeric = matches!(kind, schema::Options::Numbers(_));
                             let selected =
-                                values::get_choice(&settings_json, setting.path.unwrap_or(""));
+                                values::get_choice(settings_json, setting.path.unwrap_or(""));
                             let state = SelectState::new(
                                 select_options(setting),
                                 selected.as_deref(),
@@ -580,7 +509,7 @@ impl Preferences {
                                     )
                                 })
                                 .collect::<Vec<_>>();
-                            let selected = values::get(&settings_json, setting.path.unwrap_or(""))
+                            let selected = values::get(settings_json, setting.path.unwrap_or(""))
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or("all")
                                 .to_owned();
@@ -601,7 +530,7 @@ impl Preferences {
                             selects.insert(setting.id, state);
                         }
                         Control::Slider { min, max } => {
-                            let value = values::get_u64(&settings_json, setting.path.unwrap_or(""))
+                            let value = values::get_u64(settings_json, setting.path.unwrap_or(""))
                                 .clamp(u64::from(min), u64::from(max))
                                 as u8;
                             let state = SliderState::new(value, min, max, cx);
@@ -618,7 +547,7 @@ impl Preferences {
                             sliders.insert(setting.id, state);
                         }
                         Control::Number { min, max, .. } => {
-                            let value = values::get(&settings_json, setting.path.unwrap_or(""))
+                            let value = values::get(settings_json, setting.path.unwrap_or(""))
                                 .and_then(serde_json::Value::as_u64)
                                 .unwrap_or(min);
                             let mut state = NumberInputState::new(value, min, max, window, cx);
@@ -1036,8 +965,8 @@ impl Preferences {
         let Some(core) = core_host::core(cx) else {
             return;
         };
-        self.settings = core.settings();
-        let settings = values::to_json(&self.settings);
+        self.settings = values::Snapshot::new(core.settings());
+        let settings = self.settings.json();
         let portable = core.paths().is_portable();
         for setting in schema::tabs(portable)
             .iter()
@@ -1048,18 +977,18 @@ impl Preferences {
                 continue;
             };
             if let Some(state) = self.selects.get(setting.id)
-                && let Some(value) = values::get_choice(&settings, path)
+                && let Some(value) = values::get_choice(settings, path)
             {
                 state.set_value(&value, window, cx);
             }
             if let Some(state) = self.number_inputs.get(setting.id) {
-                state.set_value(values::get_u64(&settings, path), window, cx);
+                state.set_value(values::get_u64(settings, path), window, cx);
             }
             if let Some(state) = self.sliders.get(setting.id) {
-                state.set_value(values::get_u64(&settings, path).min(100) as u8, window, cx);
+                state.set_value(values::get_u64(settings, path).min(100) as u8, window, cx);
             }
         }
-        if let Some(value) = values::get_choice(&settings, "appearance.language") {
+        if let Some(value) = values::get_choice(settings, "appearance.language") {
             self.language.set_value(&value, window, cx);
         }
         // 输入框里还没提交的内容只在这次改到它时才被覆盖。
@@ -1231,7 +1160,7 @@ impl Preferences {
                     this.recording = None;
                     hotkey::resume(cx.entity_id(), cx);
                     match result {
-                        Ok(settings) => this.settings = settings,
+                        Ok(settings) => this.settings = values::Snapshot::new(settings),
                         Err(error) => log::error!("shortcut update failed: {error}"),
                     }
                     cx.notify();
@@ -1241,7 +1170,7 @@ impl Preferences {
         } else {
             let merged = values::merge(values::to_json(&self.settings), patch);
             if let Ok(settings) = serde_json::from_value(merged) {
-                self.settings = settings;
+                self.settings = values::Snapshot::new(settings);
             }
             self.finish_recording(cx);
         }
@@ -1621,20 +1550,21 @@ impl Preferences {
                             .spawn(cx, async move |cx| {
                                 if answer.await.unwrap_or(false) {
                                     let _ = entity.update(cx, |this, cx| {
-                                        this.start_storage_change(parent, cx)
+                                        this.start_storage_change(Some(parent), cx)
                                     });
                                 }
                             })
                             .detach();
                     } else {
-                        this.start_storage_change(parent, cx);
+                        this.start_storage_change(Some(parent), cx);
                     }
                 });
             })
             .detach();
     }
 
-    fn start_storage_change(&mut self, parent: PathBuf, cx: &mut Context<Self>) {
+    /// 选择目录和恢复默认目录共用执行状态与反馈，确认流程各自保留。
+    fn start_storage_change(&mut self, parent: Option<PathBuf>, cx: &mut Context<Self>) {
         if self.storage_migrating {
             return;
         }
@@ -1644,7 +1574,18 @@ impl Preferences {
         self.storage_migrating = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = core.change_storage_location(parent).await;
+            let (result, success, label) = match parent {
+                Some(path) => (
+                    core.change_storage_location(path).await,
+                    "preferences:storageLocation.changed",
+                    "commands:labels.changeStorageLocation",
+                ),
+                None => (
+                    core.reset_storage_location().await,
+                    "preferences:storageLocation.restored",
+                    "commands:labels.resetStorageLocation",
+                ),
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.storage_migrating = false;
                 match result {
@@ -1652,20 +1593,13 @@ impl Preferences {
                         this.storage_location = Some(result.location);
                         this.storage_overview = None;
                         this.refresh_storage_overview(cx);
-                        toast::show(
-                            Toast::success(i18n::t("preferences:storageLocation.changed")),
-                            window,
-                            cx,
-                        );
+                        toast::show(Toast::success(i18n::t(success)), window, cx);
                     }
                     Err(error) => {
                         log::warn!("storage location switch failed: {error:#}");
                         let message = i18n::t_args(
                             "commands:error",
-                            &[
-                                ("label", &i18n::t("commands:labels.changeStorageLocation")),
-                                ("message", &error.to_string()),
-                            ],
+                            &[("label", &i18n::t(label)), ("message", &error.to_string())],
                         );
                         toast::show(Toast::error(message), window, cx);
                     }
@@ -1703,52 +1637,10 @@ impl Preferences {
         window
             .spawn(cx, async move |cx| {
                 if answer.await.unwrap_or(false) {
-                    let _ = entity.update(cx, |this, cx| this.start_storage_reset(cx));
+                    let _ = entity.update(cx, |this, cx| this.start_storage_change(None, cx));
                 }
             })
             .detach();
-    }
-
-    fn start_storage_reset(&mut self, cx: &mut Context<Self>) {
-        if self.storage_migrating {
-            return;
-        }
-        let Some(core) = core_host::core(cx).cloned() else {
-            return;
-        };
-        self.storage_migrating = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = core.reset_storage_location().await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.storage_migrating = false;
-                match result {
-                    Ok(result) => {
-                        this.storage_location = Some(result.location);
-                        this.storage_overview = None;
-                        this.refresh_storage_overview(cx);
-                        toast::show(
-                            Toast::success(i18n::t("preferences:storageLocation.restored")),
-                            window,
-                            cx,
-                        );
-                    }
-                    Err(error) => {
-                        log::warn!("storage location switch failed: {error:#}");
-                        let message = i18n::t_args(
-                            "commands:error",
-                            &[
-                                ("label", &i18n::t("commands:labels.resetStorageLocation")),
-                                ("message", &error.to_string()),
-                            ],
-                        );
-                        toast::show(Toast::error(message), window, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn open_directory(&self, target: PreferenceDirectory, cx: &mut Context<Self>) {
@@ -1769,7 +1661,7 @@ impl Preferences {
         };
         if let (Some(state), Some(current)) = (
             self.selects.get("control.trayIconStyle"),
-            values::get_choice(&values::to_json(&self.settings), "general.trayIconStyle"),
+            values::get_choice(self.settings.json(), "general.trayIconStyle"),
         ) {
             state.set_value(&current, window, cx);
         }
@@ -2304,7 +2196,7 @@ impl Preferences {
     fn render_app_exclusion(
         &self,
         setting_id: &'static str,
-        value: Option<serde_json::Value>,
+        value: Option<&serde_json::Value>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let count = value
@@ -2335,10 +2227,10 @@ impl Preferences {
     /// 采集类型使用与 1.x 相同的五项多选控件，并一次性提交对象补丁。
     fn render_capture_kinds(
         &self,
-        value: Option<serde_json::Value>,
+        value: Option<&serde_json::Value>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let capture = value.unwrap_or_default();
+        let capture = value.unwrap_or(&serde_json::Value::Null);
         let entity = cx.entity().downgrade();
         div()
             .flex()
@@ -2358,7 +2250,7 @@ impl Preferences {
                     .on_change(move |checked, _, cx| {
                         if let Some(entity) = callback_entity.upgrade() {
                             entity.update(cx, |this, cx| {
-                                let current = values::to_json(&this.settings);
+                                let current = this.settings.json();
                                 let selected: Vec<&str> = values::CAPTURE_KINDS
                                     .into_iter()
                                     .filter(|candidate| {
@@ -2366,7 +2258,7 @@ impl Preferences {
                                             checked
                                         } else {
                                             values::get(
-                                                &current,
+                                                current,
                                                 &format!("clipboard.capture.{candidate}"),
                                             )
                                             .and_then(serde_json::Value::as_bool)
@@ -2974,23 +2866,22 @@ impl Preferences {
             description = parts.join(" · ").into();
         }
         let path = setting.path;
-        let settings_json = values::to_json(&self.settings);
-        let value = path.and_then(|path| values::get(&settings_json, path).cloned());
-        let choice = path.and_then(|path| values::get_choice(&settings_json, path));
+        let value = path.and_then(|path| values::get(self.settings.json(), path));
+        let choice = || value.and_then(values::choice);
         let disabled = setting.is_disabled(&self.settings)
             || (matches!(setting.control, Control::FontSelect)
                 && crate::fonts::State::current(cx).busy())
             || (self.changes.busy() && path.is_some_and(|p| p.starts_with("clipboard.history.")));
-        let switch_value = |path| {
+        let switch_value = || {
             if setting.id == "appearance.showType" {
                 self.settings.clipboard.display.shows_type()
             } else {
-                values::get_bool(&settings_json, path)
+                value.and_then(serde_json::Value::as_bool).unwrap_or(false)
             }
         };
         let control = match setting.control {
             Control::Switch => {
-                let configured = path.is_some_and(switch_value);
+                let configured = switch_value();
                 let checked = if setting.id == "control.autoStart" {
                     crate::platform::autostart::autostart_registered().unwrap_or(configured)
                 } else {
@@ -3013,34 +2904,29 @@ impl Preferences {
             Control::Segmented(_) if setting.id == "appearance.accent" => {
                 self.accent_choices(setting, cx)
             }
-            Control::Segmented(options) => choices::segmented(
+            Control::Tiles(kind @ schema::TilesKind::WindowPosition) => choices::tiles(
+                kind,
                 setting.id,
                 title.clone(),
-                text::options(setting),
-                choice.as_deref(),
-                disabled,
-                self.choice_handler(path, matches!(options, schema::Options::Numbers(_)), cx),
+                choice().as_deref(),
+                self.choice_handler(path, false, cx),
                 cx,
             ),
-            Control::Tiles(kind) if kind != schema::TilesKind::WindowPosition => {
+            Control::Segmented(_) | Control::Tiles(_) => {
+                let numeric = matches!(
+                    setting.control,
+                    Control::Segmented(schema::Options::Numbers(_))
+                );
                 choices::segmented(
                     setting.id,
                     title.clone(),
                     text::options(setting),
-                    choice.as_deref(),
+                    choice().as_deref(),
                     disabled,
-                    self.choice_handler(path, false, cx),
+                    self.choice_handler(path, numeric, cx),
                     cx,
                 )
             }
-            Control::Tiles(kind) => choices::tiles(
-                kind,
-                setting.id,
-                title.clone(),
-                choice.as_deref(),
-                self.choice_handler(path, false, cx),
-                cx,
-            ),
             Control::Select(_) | Control::GroupSelect | Control::FontSelect => {
                 if let Some(state) = self.selects.get(setting.id) {
                     Select::new(state)
@@ -3120,7 +3006,6 @@ impl Preferences {
             }
             Control::ShortcutRecorder => {
                 let current = value
-                    .as_ref()
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
                 let recording = self.recording == Some(setting.id);
@@ -3212,7 +3097,7 @@ impl Preferences {
             .when(can_wrap, |label| label.flex_basis(rems(10.)));
         let label = if let Some(path) = path.filter(|_| switch_label_enabled(setting) && !disabled)
         {
-            let current = switch_value(path);
+            let current = switch_value();
             label
                 .id(SharedString::from(format!("setting-label-{}", setting.id)))
                 .cursor_pointer()
@@ -4223,85 +4108,48 @@ impl SourceAppsDialog {
     }
 }
 
-/// 显示来源应用缓存图标；抽取失败时用固定尺寸的中性窗口图标占位。
-impl SourceAppsDialog {
-    fn cached_app_icon(
-        &mut self,
-        path: Option<&str>,
-        tokens: &kwikpaste_ui::theme::SemanticTokens,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let size = rems(1.25);
-        let Some(path) = path.filter(|path| !path.is_empty()) else {
-            return div()
-                .size(size)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::Monitor)
-                        .size(rems(1.1))
-                        .color(tokens.text.muted),
-                )
-                .into_any_element();
-        };
-        let physical = (px_rems(20.).to_pixels(window.rem_size()).as_f32() * window.scale_factor())
+/// 引导、来源选择和存储概览共用图标缓存逻辑，只解码到屏幕实际显示的像素数。
+pub(super) fn cached_app_icon(
+    cache: &gpui::Entity<KpImageCache>,
+    path: Option<&str>,
+    tokens: &kwikpaste_ui::theme::SemanticTokens,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    let size = rems(1.25);
+    let state = path.filter(|path| !path.is_empty()).map(|path| {
+        let pixels = (size.to_pixels(window.rem_size()).as_f32() * window.scale_factor())
             .ceil()
             .max(1.) as u32;
-        let state = self.icons.update(cx, |icons, cx| {
-            icons.request(
-                ImageKey {
-                    modified: None,
-                    path: path_of(path),
-                    width: physical,
-                    height: physical,
-                    resize: ResizeMode::Contain,
-                },
-                window,
-                cx,
-            )
-        });
-        match state {
-            ImageState::Ready(image) => img(ImageSource::Render(image))
-                .size(size)
-                .flex_none()
-                .into_any_element(),
-            ImageState::Loading => div().size(size).flex_none().into_any_element(),
-            ImageState::Failed => div()
-                .size(size)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::Monitor)
-                        .size(rems(1.1))
-                        .color(tokens.text.muted),
-                )
-                .into_any_element(),
-        }
-    }
-}
+        let key = ImageKey {
+            modified: None,
+            path: path_of(path),
+            width: pixels,
+            height: pixels,
+            resize: ResizeMode::Contain,
+        };
+        cache.update(cx, |icons, cx| icons.request(key, window, cx))
+    });
 
-/// 在不带缓存上下文的引导/概览行里显示来源应用图标。
-pub(super) fn app_icon(
-    _path: Option<&str>,
-    tokens: &kwikpaste_ui::theme::SemanticTokens,
-) -> gpui::AnyElement {
-    div()
-        .size(rems(1.25))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            Icon::new(IconName::Monitor)
-                .size(rems(1.1))
-                .color(tokens.text.muted),
-        )
-        .into_any_element()
+    match state {
+        Some(ImageState::Ready(image)) => img(ImageSource::Render(image))
+            .size(size)
+            .flex_none()
+            .into_any_element(),
+        Some(ImageState::Loading) => div().size(size).flex_none().into_any_element(),
+        Some(ImageState::Failed) | None => div()
+            .size(size)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::Monitor)
+                    .size(rems(1.1))
+                    .color(tokens.text.muted),
+            )
+            .into_any_element(),
+    }
 }
 
 /// 设置里的顺序在前（去重），缺的项按默认顺序补在末尾，弹框始终列出全部项。
@@ -4570,7 +4418,8 @@ impl Render for SourceAppsDialog {
                                         });
                                     }
                                 })
-                                .child(self.cached_app_icon(
+                                .child(cached_app_icon(
+                                    &self.icons,
                                     app.icon_path.as_deref(),
                                     tokens,
                                     window,

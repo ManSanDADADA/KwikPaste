@@ -481,10 +481,8 @@ fn received_image(
     }
     let image = crate::imaging::from_bytes(&bytes)?.decode()?;
     let (width, height) = (image.width(), image.height());
-    let mut png = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut png, image::ImageFormat::Png)?;
     Ok(ImagePayload {
-        bytes: png.into_inner(),
+        bytes: crate::imaging::encode_png(&image)?,
         width,
         height,
     })

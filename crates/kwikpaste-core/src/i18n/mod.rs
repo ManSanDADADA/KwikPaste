@@ -18,5 +18,5 @@ use crate::settings::{Language, SettingsStore};
 
 /// 读取当前设置语言。
 pub fn current_language(settings: &SettingsStore) -> Language {
-    settings.snapshot().appearance.language
+    settings.shared().appearance.language
 }

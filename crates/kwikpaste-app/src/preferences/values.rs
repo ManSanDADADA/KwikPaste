@@ -7,6 +7,31 @@ use serde_json::{Map, Value, json};
 /// 采集类型：勾选框的显示顺序，与 `clipboard.capture` 的五个开关同名。
 pub const CAPTURE_KINDS: [&str; 5] = ["text", "html", "rtf", "image", "files"];
 
+/// 控件按路径读取同一份设置。整份替换快照，避免逐行序列化或让两种表示失去同步。
+pub(super) struct Snapshot {
+    settings: Settings,
+    json: Value,
+}
+
+impl Snapshot {
+    pub fn new(settings: Settings) -> Self {
+        let json = to_json(&settings);
+        Self { settings, json }
+    }
+
+    pub fn json(&self) -> &Value {
+        &self.json
+    }
+}
+
+impl std::ops::Deref for Snapshot {
+    type Target = Settings;
+
+    fn deref(&self) -> &Settings {
+        &self.settings
+    }
+}
+
 /// 设置的 JSON 形状（camelCase，与 `settings.json` 相同）。
 pub fn to_json(settings: &Settings) -> Value {
     serde_json::to_value(settings).unwrap_or(Value::Null)
@@ -17,28 +42,30 @@ pub fn get<'a>(json: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(json, |node, key| node.get(key))
 }
 
-pub fn get_bool(json: &Value, path: &str) -> bool {
-    get(json, path).and_then(Value::as_bool).unwrap_or(false)
-}
-
 pub fn get_u64(json: &Value, path: &str) -> u64 {
     get(json, path).and_then(Value::as_u64).unwrap_or(0)
 }
 
 /// 下拉的取值统一成字符串：枚举本来就是字符串，数字选项（列表间距）转成十进制。
 pub fn get_choice(json: &Value, path: &str) -> Option<String> {
-    match get(json, path)? {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(value) => Some(value.to_string()),
+    choice(get(json, path)?).map(std::borrow::Cow::into_owned)
+}
+
+/// 枚举可直接借用配置里的字符串，只有数字和布尔选项需要格式化。
+pub fn choice(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    match value {
+        Value::String(text) => Some(text.as_str().into()),
+        Value::Number(number) => Some(number.to_string().into()),
+        Value::Bool(value) => Some(value.to_string().into()),
         _ => None,
     }
 }
 
 /// 只改 `path` 这一项的补丁。
 pub fn patch(path: &str, value: Value) -> Value {
-    path.rsplit('.')
-        .fold(value, |inner, key| json!({ key: inner }))
+    path.rsplit('.').fold(value, |inner, key| {
+        Value::Object(Map::from_iter([(key.to_owned(), inner)]))
+    })
 }
 
 /// 下拉选定后的补丁：数字选项写回数字。
@@ -96,18 +123,22 @@ mod tests {
 
     #[test]
     fn values_are_read_by_path() {
-        let json = to_json(&Settings::default());
-        assert!(get_bool(&json, "general.trayIcon"));
-        assert_eq!(get_u64(&json, "clipboard.display.textMaxLines"), 3);
+        let snapshot = Snapshot::new(Settings::default());
+        let json = snapshot.json();
         assert_eq!(
-            get_choice(&json, "clipboard.display.customLayout.itemGap").as_deref(),
+            get(json, "general.trayIcon").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(get_u64(json, "clipboard.display.textMaxLines"), 3);
+        assert_eq!(
+            get_choice(json, "clipboard.display.customLayout.itemGap").as_deref(),
             Some("8")
         );
         assert_eq!(
-            get_choice(&json, "appearance.theme").as_deref(),
+            get_choice(json, "appearance.theme").as_deref(),
             Some("auto")
         );
-        assert_eq!(get(&json, "no.such.key"), None);
+        assert_eq!(get(json, "no.such.key"), None);
     }
 
     #[test]

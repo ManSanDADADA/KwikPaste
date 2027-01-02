@@ -255,9 +255,8 @@ impl ClipboardList {
         (self.selection.count() >= 2).then(|| {
             (
                 self.selection
-                    .ids()
-                    .iter()
-                    .map(|id| id.to_string())
+                    .refs()
+                    .map(|item| item.id.to_string())
                     .collect(),
                 item_query(&self.view_query()),
             )

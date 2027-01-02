@@ -110,7 +110,7 @@ impl Core {
     }
 }
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Serialize, FromRow)]
 struct ExportRow {
     id: String,
     group_id: Option<String>,
@@ -174,13 +174,15 @@ async fn snapshot(pool: &SqlitePool, options: &ExportOptions, lang: Language) ->
         }
         reference_count += usize::from(row.kind != "text");
         hasher.update(&serde_json::to_vec(&row).context("serialize export row")?);
-        let name = row
-            .group_name
-            .clone()
-            .unwrap_or_else(|| words(lang).ungrouped.to_owned());
         groups
             .entry((row.group_order, row.group_id.clone().unwrap_or_default()))
-            .or_insert_with(|| (name, Vec::new()))
+            .or_insert_with(|| {
+                let name = row
+                    .group_name
+                    .clone()
+                    .unwrap_or_else(|| words(lang).ungrouped.to_owned());
+                (name, Vec::new())
+            })
             .1
             .push(row);
     }
@@ -293,8 +295,8 @@ fn write_snapshot(
         }
         let rows: Vec<_> = snapshot
             .groups
-            .values()
-            .flat_map(|(_, rows)| rows.iter().cloned())
+            .into_values()
+            .flat_map(|(_, rows)| rows)
             .collect();
         write_atomic(&target, &render(&rows, options.format, lang)?)?;
         target
@@ -725,8 +727,8 @@ mod tests {
         let snapshot = snapshot(&pool, &o, Language::ZhCN).await.unwrap();
         let rows: Vec<_> = snapshot
             .groups
-            .values()
-            .flat_map(|(_, rows)| rows.iter().cloned())
+            .into_values()
+            .flat_map(|(_, rows)| rows)
             .collect();
         let zh = render_markdown(&rows, &words(Language::ZhCN), Language::ZhCN);
         assert!(zh.contains("类型: 图片") && zh.contains("类型: 文本"));

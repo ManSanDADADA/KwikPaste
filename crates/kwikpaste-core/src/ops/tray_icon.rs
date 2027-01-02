@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::{DynamicImage, RgbaImage};
 
 use crate::error::Result;
 use crate::root::Core;
@@ -29,8 +29,7 @@ impl Core {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).with_context(|| format!("failed to create {dir:?}"))?;
         }
-        square(&image)
-            .save_with_format(&path, ImageFormat::Png)
+        crate::imaging::save_png(&path, square(&image))
             .with_context(|| format!("failed to write tray icon {path:?}"))?;
         Ok(())
     }

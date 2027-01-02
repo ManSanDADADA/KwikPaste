@@ -11,7 +11,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use anyhow::Context;
 use chrono::Utc;
@@ -31,7 +31,7 @@ const FILENAME: &str = "settings.json";
 
 pub struct SettingsStore {
     path: RwLock<PathBuf>,
-    current: RwLock<Settings>,
+    current: RwLock<Arc<Settings>>,
     /// 宿主传入的系统 locale（如 `zh-CN`），首次启动与恢复默认时决定界面语言。
     system_locale: Option<String>,
     disk: Mutex<DiskState>,
@@ -83,14 +83,22 @@ impl SettingsStore {
 
         Ok(Self {
             path: RwLock::new(path),
-            current: RwLock::new(current),
+            current: RwLock::new(Arc::new(current)),
             system_locale,
             disk: Mutex::new(DiskState::loaded(report)),
         })
     }
 
     pub fn snapshot(&self) -> Settings {
-        self.current.read().expect("settings poisoned").clone()
+        self.shared().as_ref().clone()
+    }
+
+    /// 只读请求共享已提交的版本。取出引用后立即释放读锁，不跨越数据库或图片 I/O。
+    pub(crate) fn shared(&self) -> Arc<Settings> {
+        self.current
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     /// 最近一次从磁盘读取设置时，哪些字段没有采用文件原值。
@@ -123,7 +131,7 @@ impl SettingsStore {
         let delta = SettingsDelta::from_patch(&patch);
         let mut guard = self.current.write().expect("settings poisoned");
 
-        let mut merged = serde_json::to_value(&*guard)
+        let mut merged = serde_json::to_value(guard.as_ref())
             .context("failed to serialize current settings for merge")?;
         deep_merge(&mut merged, patch);
 
@@ -144,7 +152,7 @@ impl SettingsStore {
         if guard.clipboard.history != *base {
             return Ok(None);
         }
-        let mut next = guard.clone();
+        let mut next = guard.as_ref().clone();
         next.clipboard.history = history;
         self.commit_update(&mut guard, next, delta).map(Some)
     }
@@ -152,13 +160,13 @@ impl SettingsStore {
     /// 持有当前设置的写锁，落盘成功之后才更新内存快照。
     fn commit_update(
         &self,
-        current: &mut Settings,
+        current: &mut Arc<Settings>,
         next: Settings,
         delta: &SettingsDelta,
     ) -> Result<Settings> {
         validate_settings(&next)?;
         self.persist(&self.path(), &next, delta)?;
-        *current = next.clone();
+        *current = Arc::new(next.clone());
         Ok(next)
     }
 
@@ -173,7 +181,7 @@ impl SettingsStore {
         let mut guard = self.current.write().expect("settings poisoned");
         let path = self.path();
         self.persist(&path, &next, &SettingsDelta::replaced())?;
-        *guard = next.clone();
+        *guard = Arc::new(next.clone());
         Ok(next)
     }
 
@@ -192,7 +200,7 @@ impl SettingsStore {
         };
 
         *self.path.write().expect("settings path poisoned") = path;
-        *self.current.write().expect("settings poisoned") = current.clone();
+        *self.current.write().expect("settings poisoned") = Arc::new(current.clone());
         *self.disk() = DiskState::loaded(report);
         Ok(current)
     }
@@ -443,6 +451,25 @@ fn deep_merge(base: &mut serde_json::Value, patch: serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readers_keep_their_revision_until_a_valid_change_is_published() {
+        let fixture = crate::testing::Fixture::new();
+        let store = SettingsStore::new(&fixture.paths, None).unwrap();
+        let start = store.shared();
+        assert!(Arc::ptr_eq(&start, &store.shared()));
+        assert!(store
+            .update(serde_json::json!({"appearance":{"theme":false}}))
+            .is_err());
+        assert!(Arc::ptr_eq(&start, &store.shared()));
+        let lines = start.clipboard.display.text_max_lines;
+        let next = if lines == 1 { 2 } else { 1 };
+        store
+            .update(serde_json::json!({"clipboard":{"display":{"textMaxLines":next}}}))
+            .unwrap();
+        assert_eq!(start.clipboard.display.text_max_lines, lines);
+        assert_eq!(store.shared().clipboard.display.text_max_lines, next);
+    }
 
     #[test]
     fn replacement_holds_memory_lock_until_persistence_finishes() {

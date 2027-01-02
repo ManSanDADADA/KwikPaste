@@ -57,7 +57,7 @@ fn options(
         .filter(|family| family.name != MISANS_VF && listed(family, current, language))
         .partition(|family| RECOMMENDED.contains(&family.name.as_str()));
     recommended.sort_by_key(|family| RECOMMENDED.iter().position(|item| *item == family.name));
-    rest.sort_by_key(|family| family.label.to_lowercase());
+    rest.sort_by_cached_key(|family| family.label.to_lowercase());
 
     let option = |family: &Family| SelectOption::new(family.name.clone(), family.label.clone());
     let mut options = vec![SelectOption::new("", default_label())];

@@ -128,31 +128,7 @@ impl ClipboardList {
             return;
         }
 
-        let token = self.selection.token();
-        let future = self.source.item_refs(self.view_query());
-        self.selection.set_busy(true);
-        cx.notify();
-        cx.spawn_in(window, async move |list, cx| {
-            let result = future.await;
-            list.update_in(cx, |list, window, cx| {
-                list.selection.set_busy(false);
-                cx.notify();
-                if token != list.selection.token() {
-                    return;
-                }
-                match result {
-                    Ok(refs) => match range_in(&refs, &anchor, &target.id) {
-                        Some(range) => list.selection.add(range),
-                        None => list.toggle_checked(&target, cx),
-                    },
-                    Err(err) => {
-                        Self::toast_error("commands:labels.selectClipboardItems", &err, window, cx)
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
+        self.load_selection(Some((anchor, target)), window, cx);
     }
 
     /// Mod+A / 全选按钮：全选当前视图的记录，已全选时全部取消；还没进入多选时顺带进入。
@@ -164,6 +140,16 @@ impl ClipboardList {
             return;
         }
 
+        self.load_selection(None, window, cx);
+    }
+
+    /// 全选和跨页连选共用一次请求。切换视图后丢弃旧结果，连选端点消失时只切换目标项。
+    fn load_selection(
+        &mut self,
+        range: Option<(Arc<str>, Arc<ListItem>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let token = self.selection.token();
         let future = self.source.item_refs(self.view_query());
         self.selection.set_busy(true);
@@ -177,8 +163,14 @@ impl ClipboardList {
                     return;
                 }
                 match result {
-                    Ok(refs) if !refs.is_empty() => list.selection.check_all(refs),
-                    Ok(_) => {}
+                    Ok(refs) => match range {
+                        Some((anchor, target)) => match range_in(refs, &anchor, &target.id) {
+                            Some(items) => list.selection.add(items),
+                            None => list.toggle_checked(&target, cx),
+                        },
+                        None if !refs.is_empty() => list.selection.check_all(refs),
+                        None => {}
+                    },
                     Err(err) => {
                         Self::toast_error("commands:labels.selectClipboardItems", &err, window, cx)
                     }
@@ -191,14 +183,14 @@ impl ClipboardList {
 
     /// 合并粘贴已勾选的记录（文本合成一段，图片 / 文件合成一份文件列表）；只勾了一条就粘贴那一条。
     pub fn paste_checked(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.selection.ids().into_iter().next() {
+        if let Some(id) = self.selection.first_id() {
             self.paste_item(id, false, cx);
         }
     }
 
     /// 多选时的 Mod+C：合并复制已勾选的记录，规则同 [`Self::paste_checked`]。
     pub fn copy_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.selection.ids().into_iter().next() {
+        if let Some(id) = self.selection.first_id() {
             self.copy(id, false, None, window, cx);
         }
     }

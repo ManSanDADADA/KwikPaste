@@ -46,7 +46,7 @@ tokio = "1"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v4"] }
 # kwikpaste-core 的剪贴板管线，与 src-tauri 相同。
-clipboard-rs = "0.3"
+clipboard-rs = { version = "0.3", default-features = false }
 clipboard-win = "5"
 file_icon_provider = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -157,14 +157,18 @@ opt-level = "z"
 panic = "abort"
 strip = true
 
-# GPUI 的列表预绘制每帧都要重排可见行，布局与文字测量优先优化速度。
+# 工具栏复用固定布局，GPUI 本体兼顾体积。可见行仍需每帧排版，taffy 保持速度优先。
 [profile.release.package.gpui-pre]
-opt-level = 3
+opt-level = "s"
 
 [profile.release.package.taffy]
 opt-level = 3
 
 [profile.release.package.image]
+opt-level = 3
+
+# 位图解码和像素转换的循环在调用方生成，单独优化，避免提高整个 core 的优化级别。
+[profile.release.package.kwikpaste-imaging]
 opt-level = 3
 
 [profile.release.package.png]
@@ -192,6 +196,6 @@ opt-level = 3
 [profile.release.package.blake3]
 opt-level = 3
 
-# 与 src-tauri 一致：clipboard-rs 的 to_png / thumbnail 在调用方单态化，图片热路径保持 3。
+# 系统剪贴板读写和 macOS 原生图像回退路径优先优化速度。
 [profile.release.package.clipboard-rs]
 opt-level = 3

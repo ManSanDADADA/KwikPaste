@@ -570,7 +570,8 @@ async fn seed(core: &Core, assets: &AssetSet) -> anyhow::Result<()> {
             ItemKind::Image => match item.image_thumbnail_path.as_deref() {
                 Some(path) => {
                     let bytes = std::fs::read(path)?;
-                    let (width, height) = image::image_dimensions(path)?;
+                    let (width, height) =
+                        kwikpaste_core::imaging::from_bytes(&bytes)?.into_dimensions()?;
                     Some(ClipboardPayload::Image(ImagePayload {
                         bytes,
                         width,

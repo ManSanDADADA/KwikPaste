@@ -240,12 +240,18 @@ pub(super) fn card(
     // 分隔线左端与正文对齐：紧凑密度的正文在 16 px 来源图标右侧。
     let divider_left = layout.item_padding_x + layout.card_padding_x + layout.inline_icon_width();
     let has_icon = layout.show_source || hint.is_some();
+    let time = if layout.header_row && actions.is_some() {
+        None
+    } else {
+        visible_time(env, item)
+    };
     let snippet_width = env.available_width()
         - if layout.header_row || item.quick_snippets.is_empty() {
             0.
         } else {
-            let time = visible_time(env, item)
-                .map_or(0., |label| text_width(&label, window) + layout.body_gap);
+            let time = time
+                .as_deref()
+                .map_or(0., |label| text_width(label, window) + layout.body_gap);
             let source = if has_icon { 16. + layout.body_gap } else { 0. };
             let kind = if layout.show_type {
                 text_width(&type_label(item.type_key()), window) + 20.
@@ -256,6 +262,11 @@ pub(super) fn card(
                 (usize::from(favorite) + usize::from(pinned) + usize::from(sensitive)) as f32;
             time + source + kind + markers * 20. + if checkbox.is_some() { 28. } else { 0. }
         };
+
+    let time = time.map(|label| time_element(env, item, label));
+    let snippets = snippets(env, item, links, on_snippet, snippet_width, window);
+    let marks = (favorite || pinned || sensitive)
+        .then(|| status_marks(tokens, favorite, pinned, sensitive, effects));
 
     // 条目是扁平的行：平时没有底色和描边，悬停、当前项（中性灰）、勾选（淡主色）时才铺一层
     // 底色。卡片风格是圆角块、行间画细分隔线；无间风格贴边，用底边线分隔。
@@ -296,34 +307,31 @@ pub(super) fn card(
         });
 
     frame = if layout.header_row {
-        // 来源、类型、时间这行小号灰字在正文上方。
+        // 悬停时右上角换成快捷动作。没有标记时仍保留左侧的间距，窄窗口下不挤到来源。
+        let right = div().flex().flex_none().items_center().gap(space(1.5));
+        let right = if let Some(actions) = actions {
+            right.child(div().flex().opacity(effects.actions).child(actions))
+        } else {
+            right
+                .when(
+                    marks.is_none() && (time.is_some() || checkbox.is_some()),
+                    |node| node.pl(space(1.5)),
+                )
+                .children(marks)
+                .children(time)
+        };
         frame
             .flex_col()
-            .gap(space((layout.body_gap) / 4.))
+            .gap(space(layout.body_gap / 4.))
             .child(meta(
                 env,
                 item,
                 hint,
                 state.app_icon,
-                actions.map(|actions| {
-                    div()
-                        .flex()
-                        .opacity(effects.actions)
-                        .child(actions)
-                        .into_any_element()
-                }),
-                checkbox,
-                status_marks(tokens, favorite, pinned, sensitive, effects),
+                right.children(checkbox),
             ))
             .child(body)
-            .children(snippets(
-                env,
-                item,
-                links,
-                on_snippet,
-                snippet_width,
-                window,
-            ))
+            .children(snippets)
     } else {
         frame
             .items_start()
@@ -356,19 +364,10 @@ pub(super) fn card(
                     .min_w_0()
                     .gap(space((2.) / 4.))
                     .child(body)
-                    .children(snippets(
-                        env,
-                        item,
-                        links,
-                        on_snippet,
-                        snippet_width,
-                        window,
-                    )),
+                    .children(snippets),
             )
-            .when(favorite || pinned || sensitive, |frame| {
-                frame.child(status_marks(tokens, favorite, pinned, sensitive, effects))
-            })
-            .when_some(time_element(env, item), |frame, time| frame.child(time))
+            .children(marks)
+            .children(time)
             .when_some(checkbox, |frame, checkbox| {
                 frame.child(
                     div()
@@ -576,30 +575,33 @@ fn visible_time(env: &CardEnv, item: &ListItem) -> Option<SharedString> {
 }
 
 /// 悬停相对时间时给出完整的本地日期，精确时间仍沿用既有格式。
-fn time_element(env: &CardEnv, item: &ListItem) -> Option<AnyElement> {
-    let label = visible_time(env, item)?;
-    Some(
-        div()
-            .id("card-time")
-            .flex_none()
-            .flex()
-            .items_center()
-            .kp_text(TextSize::Xs)
-            .text_color(env.tokens.text.muted)
-            .when(!env.layout.header_row, |node| {
-                node.h(space(env.layout.line_height / 4.))
-            })
-            .child(label)
-            .when(env.layout.time == TimeFormat::Relative, |node| {
-                node.kp_tooltip(
-                    item.created_at
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string(),
-                )
-            })
-            .into_any_element(),
-    )
+fn time_element(env: &CardEnv, item: &ListItem, label: SharedString) -> AnyElement {
+    // 独立信息行已提供字号、颜色和居中布局，精确时间直接作为文本绘制。
+    if env.layout.header_row && env.layout.time == TimeFormat::Exact {
+        return label.into_any_element();
+    }
+    let time = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .kp_text(TextSize::Xs)
+        .text_color(env.tokens.text.muted)
+        .when(!env.layout.header_row, |node| {
+            node.h(space(env.layout.line_height / 4.))
+        })
+        .child(label);
+    if env.layout.time == TimeFormat::Relative {
+        time.id("card-time")
+            .kp_tooltip(
+                item.created_at
+                    .with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string(),
+            )
+            .into_any_element()
+    } else {
+        time.into_any_element()
+    }
 }
 
 fn meta(
@@ -607,12 +609,9 @@ fn meta(
     item: &ListItem,
     hint: Option<SharedString>,
     app_icon_state: Option<Visual>,
-    actions: Option<AnyElement>,
-    checkbox: Option<AnyElement>,
-    marks: Div,
+    right: Div,
 ) -> Div {
     let tokens = env.tokens;
-    let has_actions = actions.is_some();
     let key = if is_wetype_origin(item) {
         "clipboard:origin.fromWeType"
     } else {
@@ -651,19 +650,7 @@ fn meta(
                         .child(SharedString::from(format!("· {origin}")))
                 })),
         )
-        // 右上角：平时是置顶、敏感标记和时间；悬停时换成快捷动作（置顶动作本身带状态，标记不再重复），
-        // 多选时跟复选框。
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space((6.) / 4.))
-                .when(!has_actions, |side| side.child(marks))
-                .when(!has_actions, |side| side.children(time_element(env, item)))
-                .children(actions)
-                .children(checkbox),
-        )
+        .child(right)
 }
 
 /// 来源图标；按住修饰键时叠一个数字角标，图标本身隐去（1.x `KeyHint` 包着来源图标）。

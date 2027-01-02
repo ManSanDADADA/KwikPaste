@@ -392,7 +392,7 @@ pub(crate) async fn mark_item_reused_if_enabled(
     id: &str,
     kind: ClipboardKind,
 ) -> Result<()> {
-    if !core.settings.snapshot().clipboard.content.update_on_reuse {
+    if !core.settings.shared().clipboard.content.update_on_reuse {
         if let Err(err) = touch_item_last_used(pool, id).await {
             log::warn!("touch last used time of item {id} failed: {err}");
         }
@@ -509,14 +509,14 @@ impl Core {
             let Some((items, merged)) = merge_selection(&core.0, &pool, ids, &query).await? else {
                 return Ok(None);
             };
-            let content = core.settings().clipboard.content;
+            let content = &core.0.settings.shared().clipboard.content;
 
             match merged {
                 MergedSelection::Text(text) => write_fragment(&core.0, &text)?,
                 MergedSelection::Files(paths) => {
                     let text = paths.join("\n");
                     if items.iter().all(|item| item.kind == ClipboardKind::Files)
-                        && (plain || pasting && pastes_files_as_path(&content, &text))
+                        && (plain || pasting && pastes_files_as_path(content, &text))
                     {
                         write_fragment(&core.0, &text)?;
                     } else {
@@ -541,7 +541,7 @@ impl Core {
         self.hop(async move {
             let pool = core.0.db.pool().await;
             let item = find_required(&pool, &id).await?;
-            let content = core.0.settings.snapshot().clipboard.content;
+            let content = &core.0.settings.shared().clipboard.content;
             let write_plain = should_write_plain_for_copy(plain, item.kind, content.copy_plain);
 
             write_item(&core.0, item.clone(), write_plain).await?;
@@ -558,7 +558,7 @@ impl Core {
         let core = self.clone();
         let id = id.to_owned();
         self.hop(async move {
-            let settings = core.settings().clipboard;
+            let settings = &core.0.settings.shared().clipboard;
             if !core.ocr_enabled() {
                 return Err(AppError::Clipboard(
                     "image text recognition is disabled".into(),
@@ -590,12 +590,12 @@ impl Core {
         self.hop(async move {
             let pool = core.0.db.pool().await;
             let item = find_required(&pool, &id).await?;
-            let content = core.0.settings.snapshot().clipboard.content;
+            let content = &core.0.settings.shared().clipboard.content;
             let write_plain = should_write_plain_for_paste(
                 plain,
                 item.kind,
                 content.paste_plain,
-                pastes_files_as_path(&content, &item.content),
+                pastes_files_as_path(content, &item.content),
             );
 
             write_item(&core.0, item.clone(), write_plain).await?;
@@ -635,13 +635,7 @@ impl Core {
                     label(lang, Key::SplitTextOnly).to_owned(),
                 ));
             }
-            let redact = core
-                .0
-                .settings
-                .snapshot()
-                .clipboard
-                .sensitive
-                .redact_secrets;
+            let redact = core.0.settings.shared().clipboard.sensitive.redact_secrets;
             if redact && item.is_sensitive {
                 return Err(AppError::Clipboard(
                     label(lang, Key::SplitSensitiveRedacted).to_owned(),
@@ -675,7 +669,7 @@ impl Core {
                 hide_window: core
                     .0
                     .settings
-                    .snapshot()
+                    .shared()
                     .clipboard
                     .content
                     .copy_then_hide_window,
@@ -715,7 +709,7 @@ impl Core {
         let core = self.clone();
         self.hop(async move {
             let pool = core.0.db.pool().await;
-            let content = core.0.settings.snapshot().clipboard.content;
+            let content = &core.0.settings.shared().clipboard.content;
             let favorite = content.hide_favorites_in_all.then_some(false);
             let Some(id) = find_item_id_at(&pool, content.sort, offset, favorite).await? else {
                 return Ok(None);
@@ -727,7 +721,7 @@ impl Core {
                 false,
                 item.kind,
                 content.paste_plain,
-                pastes_files_as_path(&content, &item.content),
+                pastes_files_as_path(content, &item.content),
             );
 
             write_item(&core.0, item.clone(), write_plain).await?;
@@ -744,7 +738,7 @@ impl Core {
         let core = self.clone();
         self.hop(async move {
             let pool = core.0.db.pool().await;
-            let content = core.0.settings.snapshot().clipboard.content;
+            let content = &core.0.settings.shared().clipboard.content;
             let query = ClipboardItemQuery {
                 group: Some(ClipboardGroupFilter::All),
                 favorite: content.hide_favorites_in_all.then_some(false),
@@ -830,7 +824,7 @@ impl Core {
         self.hop(async move {
             let _publication = core.0.cleanup.image_publication().await;
             let source = core.0.platform().frontmost_app();
-            let settings = core.0.settings.snapshot();
+            let settings = core.0.settings.shared();
             let (item, formats) = {
                 let backend = core.0.clipboard()?;
                 let reader = ClipboardReader::with_backend(&*backend);
@@ -938,7 +932,7 @@ impl Core {
             let normalized = normalize_note(note.as_deref());
             update_item_note(&pool, &id, normalized).await?;
             let mut auto_favorited = false;
-            if normalized.is_some() && core.0.settings.snapshot().clipboard.content.auto_favorite {
+            if normalized.is_some() && core.0.settings.shared().clipboard.content.auto_favorite {
                 mark_item_favorite(&pool, &id).await?;
                 crate::sync::on_selected(&core.0, &pool, &id).await;
                 remote::meta_changed(&core.0, &pool, &id, MetaChange::Favorite(true)).await;

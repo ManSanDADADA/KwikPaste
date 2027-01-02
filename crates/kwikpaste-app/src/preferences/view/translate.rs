@@ -316,7 +316,9 @@ impl Preferences {
     pub(super) fn test_translation_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let original = self.translate.saved.clone();
         let mut passed = true;
-        self.settings.extensions.translate.engine = TranslateEngineKind::Ai;
+        let mut settings = self.settings.clone();
+        settings.extensions.translate.engine = TranslateEngineKind::Ai;
+        self.settings = super::values::Snapshot::new(settings);
         self.translate.sync(&self.settings, window, cx);
         self.select_translate_preset("deepseek", window, cx);
         for (id, expected, expected_key) in [

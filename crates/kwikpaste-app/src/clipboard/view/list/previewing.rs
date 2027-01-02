@@ -743,25 +743,10 @@ impl ClipboardList {
         let fragment = ClipboardFragment::Snippet {
             text: text.to_string(),
         };
-        let task = self.host.copy_fragment(id, fragment, cx);
-        let window = self.window;
-        cx.spawn(async move |_, cx| {
-            let result = task.await;
-            window
-                .update(cx, |_, window, cx| match result {
-                    Ok(()) => kwikpaste_ui::toast::show(
-                        kwikpaste_ui::toast::Toast::success(t("commands:messages.copied")),
-                        window,
-                        cx,
-                    ),
-                    Err(err) => error_toast("commands:labels.copy", &err, window, cx),
-                })
-                .ok();
-        })
-        .detach();
+        self.copy_preview_fragment(id, fragment, cx);
     }
 
-    /// 粘贴或复制预览里选中的词，然后关掉预览（1.x `pasteSelection` / `copySelection`）。
+    /// 使用预览中选中的词，粘贴时关闭预览，复制时保持打开。
     pub fn use_preview_words(&mut self, paste: bool, cx: &mut Context<Self>) {
         let Some((id, fragment)) = self.preview_words(cx) else {
             return;
@@ -774,6 +759,16 @@ impl ClipboardList {
             return;
         }
 
+        self.copy_preview_fragment(id, fragment, cx);
+    }
+
+    /// 选词和快捷信息共用复制结果提示，均显示在主面板上。
+    fn copy_preview_fragment(
+        &self,
+        id: Arc<str>,
+        fragment: ClipboardFragment,
+        cx: &mut Context<Self>,
+    ) {
         let task = self.host.copy_fragment(id, fragment, cx);
         let window = self.window;
         cx.spawn(async move |_, cx| {

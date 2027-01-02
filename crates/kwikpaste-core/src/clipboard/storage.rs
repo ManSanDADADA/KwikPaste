@@ -25,7 +25,6 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::Context;
 use blake3::Hasher;
-use clipboard_rs::common::{RustImage, RustImageData};
 use tokio::sync::Semaphore;
 
 use super::formats::{self, PrivateFormat};
@@ -477,22 +476,16 @@ fn encode_file_thumbnail(source: &Path) -> Result<Vec<u8>> {
     if image.width().max(image.height()) > THUMBNAIL_MAX {
         image = image.thumbnail(THUMBNAIL_MAX, THUMBNAIL_MAX);
     }
-    let mut out = std::io::Cursor::new(Vec::new());
-    image
-        .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(clip_err)?;
-    Ok(out.into_inner())
+    crate::imaging::encode_png(&image).map_err(clip_err)
 }
 
 /// 把原图 PNG 字节解码 → 生成缩略图（最长边 <= [`THUMBNAIL_MAX`]，保持比例）→ 重新编码 PNG。
-/// 原图可能来自同步或备份导入，解码按 [`crate::imaging`] 的上限。编码交给 clipboard-rs：
-/// 泛型在它那里单态化，享受它的 opt-level 3（见根 Cargo.toml）。
+/// 原图可能来自同步或备份导入，解码按 [`crate::imaging`] 的上限。
 fn encode_thumbnail(png_bytes: &[u8]) -> Result<Vec<u8>> {
     let image = crate::imaging::from_bytes(png_bytes)
         .and_then(image::ImageReader::decode)
         .map_err(clip_err)?;
-    let thumb = RustImageData::from_dynamic_image(image.thumbnail(THUMBNAIL_MAX, THUMBNAIL_MAX));
-    Ok(thumb.to_png().map_err(clip_err)?.get_bytes().to_vec())
+    crate::imaging::rgba_png(image.thumbnail(THUMBNAIL_MAX, THUMBNAIL_MAX)).map_err(clip_err)
 }
 
 fn clip_err<E: std::fmt::Display>(err: E) -> AppError {
@@ -932,9 +925,14 @@ mod file_image_tests {
             image::Rgb([(x * 7) as u8, (y * 5) as u8, 90])
         });
         let mut out = Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(buf)
-            .write_to(&mut out, format)
-            .unwrap();
+        let image = image::DynamicImage::ImageRgb8(buf);
+        // ICO 内的 PNG 必须是 RGBA，JPEG 则要求没有 alpha 的像素。
+        let image = if format == image::ImageFormat::Ico {
+            image::DynamicImage::ImageRgba8(image.into_rgba8())
+        } else {
+            image
+        };
+        image.write_to(&mut out, format).unwrap();
         out.into_inner()
     }
 
@@ -967,10 +965,26 @@ mod file_image_tests {
             ("b.jpg", image::ImageFormat::Jpeg),
             ("c.gif", image::ImageFormat::Gif),
             ("d.bmp", image::ImageFormat::Bmp),
+            ("icon.ico", image::ImageFormat::Ico),
+            ("scan.tiff", image::ImageFormat::Tiff),
+            ("photo.webp", image::ImageFormat::WebP),
+            ("wrong-extension.jpg", image::ImageFormat::Png),
         ] {
             let path = temp.path().join(name);
-            std::fs::write(&path, encode(40, 20, format)).unwrap();
+            let bytes = encode(40, 20, format);
+            std::fs::write(&path, &bytes).unwrap();
             assert_eq!(image_file_dimensions(&path), Some((40, 20)), "{name}");
+            let file = crate::imaging::open(&path).unwrap().decode().unwrap();
+            let memory = crate::imaging::from_bytes(&bytes)
+                .unwrap()
+                .decode()
+                .unwrap();
+            assert_eq!(file, memory, "{name}");
+            assert_eq!(
+                file,
+                image::load_from_memory_with_format(&bytes, format).unwrap(),
+                "{name}"
+            );
         }
 
         let svg = temp.path().join("e.svg");

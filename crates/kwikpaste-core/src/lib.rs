@@ -17,7 +17,7 @@ pub mod events;
 pub mod extensions;
 pub mod feedback;
 pub mod i18n;
-pub mod imaging;
+pub use kwikpaste_imaging as imaging;
 pub mod legacy;
 pub mod ocr;
 pub mod ops;

@@ -1150,8 +1150,7 @@ impl Preferences {
             .collect();
 
         let position = "shortcuts.switchHintPosition";
-        let current =
-            values::get_choice(&values::to_json(&self.settings), position).unwrap_or_default();
+        let current = values::get_choice(self.settings.json(), position).unwrap_or_default();
         let options = schema::SWITCH_HINT_POSITIONS
             .iter()
             .map(|value| {

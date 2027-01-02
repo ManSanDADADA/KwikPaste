@@ -170,7 +170,11 @@ fn thumbnail_size(width: u32, height: u32) -> (u32, u32) {
 
 /// 写一张条纹渐变 PNG；文件已存在且尺寸一致时跳过。
 fn write_png(path: &Path, width: u32, height: u32, seed: u64) -> anyhow::Result<()> {
-    if image::image_dimensions(path).ok() == Some((width, height)) {
+    if kwikpaste_core::imaging::open(path)
+        .and_then(image::ImageReader::into_dimensions)
+        .ok()
+        == Some((width, height))
+    {
         return Ok(());
     }
 
@@ -195,8 +199,7 @@ fn write_png(path: &Path, width: u32, height: u32, seed: u64) -> anyhow::Result<
             255,
         ])
     });
-    pixels
-        .save(path)
+    kwikpaste_core::imaging::save_png(path, pixels)
         .with_context(|| format!("could not write {}", path.display()))
 }
 

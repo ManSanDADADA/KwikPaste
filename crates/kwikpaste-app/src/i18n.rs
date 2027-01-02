@@ -5,7 +5,7 @@
 //! - 复数：en 在 n == 1 时取 `_one`，否则取 `_other`；zh 取基础 key；
 //! - 找不到时依次回退到基础 key、zh-CN（i18next 的 `fallbackLng`），最后原样返回 key。
 //!
-//! 文案文件用 `include_str!` 编进二进制，启动时展开成一张表。切换语言后刷新所有窗口，
+//! 构建时合并中英文文案，首次查找只建立借用静态字符串的索引。切换语言后刷新所有窗口，
 //! 并把组件层的默认文案（确定、取消等）和 gpui-component 的内置语言一起换掉。
 
 use std::{
@@ -18,7 +18,9 @@ use std::{
 
 use gpui::{App, SharedString};
 use kwikpaste_ui::{UiLocale, UiStrings};
-use serde_json::Value;
+#[cfg(test)]
+#[path = "../locales.rs"]
+mod locales;
 
 /// 界面语言，取值与 1.x 设置 `appearance.language` 相同。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -60,172 +62,44 @@ impl Language {
 /// 回退语言（1.x `fallbackLng`）。
 const FALLBACK: Language = Language::ZhCn;
 
-/// 命名空间与 1.x 一致；`gallery` 与 `onboarding` 是原生版窗口使用的新增命名空间。
-const SOURCES: &[(Language, &str, &str)] = &[
-    (
-        Language::ZhCn,
-        "common",
-        include_str!("../locales/zh-CN/common.json"),
-    ),
-    (
-        Language::ZhCn,
-        "commands",
-        include_str!("../locales/zh-CN/commands.json"),
-    ),
-    (
-        Language::ZhCn,
-        "clipboard",
-        include_str!("../locales/zh-CN/clipboard.json"),
-    ),
-    (
-        Language::ZhCn,
-        "preferences",
-        include_str!("../locales/zh-CN/preferences.json"),
-    ),
-    (
-        Language::ZhCn,
-        "preview",
-        include_str!("../locales/zh-CN/preview.json"),
-    ),
-    (
-        Language::ZhCn,
-        "gallery",
-        include_str!("../locales/zh-CN/gallery.json"),
-    ),
-    (
-        Language::ZhCn,
-        "onboarding",
-        include_str!("../locales/zh-CN/onboarding.json"),
-    ),
-    (
-        Language::EnUs,
-        "common",
-        include_str!("../locales/en-US/common.json"),
-    ),
-    (
-        Language::EnUs,
-        "commands",
-        include_str!("../locales/en-US/commands.json"),
-    ),
-    (
-        Language::EnUs,
-        "clipboard",
-        include_str!("../locales/en-US/clipboard.json"),
-    ),
-    (
-        Language::EnUs,
-        "preferences",
-        include_str!("../locales/en-US/preferences.json"),
-    ),
-    (
-        Language::EnUs,
-        "preview",
-        include_str!("../locales/en-US/preview.json"),
-    ),
-    (
-        Language::EnUs,
-        "gallery",
-        include_str!("../locales/en-US/gallery.json"),
-    ),
-    (
-        Language::EnUs,
-        "onboarding",
-        include_str!("../locales/en-US/onboarding.json"),
-    ),
-];
-
-/// 两种语言展开后的文案表：`"ns:a.b.c" -> 文案`。
-#[derive(Default)]
-struct Catalogs {
-    entries: HashMap<(Language, String), String>,
-}
+/// 两种语言共享键，文案直接借用构建产物中的 UTF-8 字符串。
+struct Catalogs(HashMap<&'static str, [&'static str; 2]>);
 
 impl Catalogs {
-    /// 解析一组 `(语言, 命名空间, JSON)`；任何一份不是“对象套字符串”都返回错误。
-    fn parse(sources: &[(Language, &str, &str)]) -> Result<Self, String> {
-        let mut catalogs = Self::default();
-        for (language, namespace, json) in sources {
-            let value: Value = serde_json::from_str(json)
-                .map_err(|error| format!("{}/{namespace}.json: {error}", language.tag()))?;
-            let mut flat = Vec::new();
-            flatten(&value, "", &mut flat).map_err(|path| {
-                format!(
-                    "{}/{namespace}.json: {path} is not a string",
-                    language.tag()
-                )
-            })?;
-            for (path, text) in flat {
-                catalogs
-                    .entries
-                    .insert((*language, format!("{namespace}:{path}")), text);
-            }
+    fn parse(source: &'static str) -> Self {
+        let mut fields = source.split_terminator('\0');
+        let mut entries = HashMap::with_capacity(source.matches('\0').count() / 3);
+        while let (Some(key), Some(zh), Some(en)) = (fields.next(), fields.next(), fields.next()) {
+            entries.insert(key, [zh, en]);
         }
-
-        Ok(catalogs)
+        Self(entries)
     }
 
-    fn get(&self, language: Language, key: &str) -> Option<&str> {
-        self.entries
-            .get(&(language, key.to_string()))
-            .map(String::as_str)
+    fn get(&self, language: Language, key: &str) -> Option<&'static str> {
+        let text = self.0.get(key)?[language.index() as usize];
+        (text != "\x01").then_some(text)
     }
 
-    /// 按复数规则和回退链找文案。
-    fn lookup(&self, language: Language, key: &str, count: Option<i64>) -> Option<&str> {
-        for language in [language, FALLBACK] {
-            if let Some(count) = count {
-                let suffix = plural_suffix(language, count);
-                if let Some(text) = self.get(language, &format!("{key}{suffix}")) {
-                    return Some(text);
-                }
-            }
-            if let Some(text) = self.get(language, key) {
+    /// 英文计数先查复数形式，缺少时回退到基础键和中文。
+    fn lookup(&self, language: Language, key: &str, count: Option<i64>) -> Option<&'static str> {
+        if language == Language::EnUs
+            && let Some(n) = count
+        {
+            let suffix = if n == 1 { "_one" } else { "_other" };
+            if let Some(text) = self.get(language, &format!("{key}{suffix}")) {
                 return Some(text);
             }
         }
 
-        None
+        self.get(language, key).or_else(|| self.get(FALLBACK, key))
     }
 
     #[cfg(test)]
-    fn keys(&self, language: Language) -> impl Iterator<Item = &str> {
-        self.entries
+    fn keys(&self, language: Language) -> impl Iterator<Item = &'static str> + '_ {
+        self.0
             .keys()
-            .filter(move |(entry_language, _)| *entry_language == language)
-            .map(|(_, key)| key.as_str())
-    }
-}
-
-/// 把嵌套对象展开成点分路径；遇到非字符串的叶子返回它的路径。
-fn flatten(value: &Value, prefix: &str, out: &mut Vec<(String, String)>) -> Result<(), String> {
-    let Value::Object(map) = value else {
-        return match value {
-            Value::String(text) => {
-                out.push((prefix.to_string(), text.clone()));
-                Ok(())
-            }
-            _ => Err(prefix.to_string()),
-        };
-    };
-
-    for (key, child) in map {
-        let path = if prefix.is_empty() {
-            key.clone()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        flatten(child, &path, out)?;
-    }
-
-    Ok(())
-}
-
-/// i18next 的复数后缀：en 区分 one / other；zh 只有一种形式，用基础 key。
-fn plural_suffix(language: Language, count: i64) -> &'static str {
-    match language {
-        Language::EnUs if count == 1 => "_one",
-        Language::EnUs => "_other",
-        Language::ZhCn => "",
+            .copied()
+            .filter(move |key| self.get(language, key).is_some())
     }
 }
 
@@ -251,7 +125,7 @@ fn interpolate(template: &str, args: &[(&str, &str)]) -> String {
 }
 
 static CATALOGS: LazyLock<Catalogs> =
-    LazyLock::new(|| Catalogs::parse(SOURCES).unwrap_or_default());
+    LazyLock::new(|| Catalogs::parse(include_str!(concat!(env!("OUT_DIR"), "/messages.bin"))));
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
 pub fn language() -> Language {
@@ -285,10 +159,10 @@ fn inject_ui_strings(cx: &mut App) {
 
 fn translate(key: &str, count: Option<i64>, args: &[(&str, &str)]) -> SharedString {
     let Some(text) = CATALOGS.lookup(language(), key, count) else {
-        return SharedString::from(key.to_string());
+        return SharedString::new(key);
     };
     if args.is_empty() {
-        return SharedString::from(text.to_string());
+        return SharedString::new_static(text);
     }
 
     interpolate(text, args).into()
@@ -320,15 +194,7 @@ mod tests {
 
     use super::*;
 
-    const NAMESPACES: &[&str] = &[
-        "common",
-        "commands",
-        "clipboard",
-        "preferences",
-        "preview",
-        "gallery",
-        "onboarding",
-    ];
+    use super::locales::NAMESPACES;
 
     fn catalogs() -> &'static Catalogs {
         &CATALOGS
@@ -357,7 +223,7 @@ mod tests {
 
     #[test]
     fn locales_parse_as_nested_strings() {
-        let parsed = Catalogs::parse(SOURCES).expect("every locale file is an object of strings");
+        let parsed = catalogs();
         for language in Language::ALL {
             for namespace in NAMESPACES {
                 assert!(
@@ -486,19 +352,13 @@ mod tests {
     }
 
     fn fixture() -> Catalogs {
-        Catalogs::parse(&[
-            (
-                Language::ZhCn,
-                "demo",
-                r#"{"apps":"{{count}} 个应用","greet":"你好，{{ name }}","onlyZh":"只有中文"}"#,
-            ),
-            (
-                Language::EnUs,
-                "demo",
-                r#"{"apps_one":"{{count}} app","apps_other":"{{count}} apps","greet":"Hello, {{name}}"}"#,
-            ),
-        ])
-        .expect("fixture parses")
+        Catalogs::parse(concat!(
+            "demo:apps\0{{count}} 个应用\0\x01\0",
+            "demo:apps_one\0\x01\0{{count}} app\0",
+            "demo:apps_other\0\x01\0{{count}} apps\0",
+            "demo:onlyZh\0只有中文\0\x01\0",
+            "demo:blank\0中文\0\0",
+        ))
     }
 
     #[test]
@@ -525,6 +385,10 @@ mod tests {
             Some("只有中文")
         );
         assert_eq!(catalogs.lookup(Language::EnUs, "demo:nope", None), None);
+        assert_eq!(
+            catalogs.lookup(Language::EnUs, "demo:blank", None),
+            Some("")
+        );
         assert_eq!(t("demo:nope"), "demo:nope");
     }
 
@@ -543,7 +407,7 @@ mod tests {
 
     #[test]
     fn non_string_leaves_are_rejected() {
-        let error = Catalogs::parse(&[(Language::ZhCn, "bad", r#"{"a":{"b":1}}"#)]);
+        let error = locales::compile(|_, _| r#"{"a":{"b":1}}"#.to_owned());
         assert!(error.is_err());
     }
 
