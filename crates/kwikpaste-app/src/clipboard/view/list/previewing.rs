@@ -85,6 +85,8 @@ pub(super) struct Previewing {
     zoom: Option<f64>,
     /// 每次打开、关闭都加一，晚到的结果按它作废。
     request: u64,
+    /// Esc 主动关闭的悬停预览，指针离开这张卡片前不重新计时。
+    pub(super) dismissed_hover: Option<Arc<str>>,
     hover_timer: Option<Task<()>>,
     hide_timer: Option<Task<()>>,
     follow_timer: Option<Task<()>>,
@@ -102,6 +104,38 @@ impl Previewing {
             .iter()
             .find(|(anchor, _)| **anchor == *id)
             .map(|(_, bounds)| *bounds)
+    }
+
+    /// GPUI 在键盘输入后也会发出悬停结束。按下 Esc 时按实际位置判断指针仍在哪张卡片上。
+    fn dismiss_hover(&mut self, position: Point<Pixels>) {
+        if let Some((id, PreviewTrigger::Hover)) = &self.session
+            && !self.pointer_inside
+            && self
+                .anchor(id)
+                .is_some_and(|bounds| bounds.contains(&position))
+        {
+            self.dismissed_hover = Some(id.clone());
+        }
+    }
+
+    /// 指针离开原卡片（包括移入列表外的空白区域）后才恢复悬停。
+    pub(super) fn pointer_moved(&mut self, position: Point<Pixels>) {
+        if let Some(id) = &self.dismissed_hover
+            && self
+                .anchor(id)
+                .is_none_or(|bounds| !bounds.contains(&position))
+        {
+            self.dismissed_hover = None;
+        }
+    }
+
+    /// 换到另一条记录就结束本次抑制，即使新卡片的进入先于旧卡片的离开。
+    fn allow_hover(&mut self, id: &str) -> bool {
+        if self.dismissed_hover.as_deref() == Some(id) {
+            return false;
+        }
+        self.dismissed_hover = None;
+        true
     }
 }
 
@@ -184,6 +218,7 @@ impl ClipboardList {
     pub(super) fn wants_anchor(&self, id: &Arc<str>, active: bool) -> bool {
         active
             || self.hovered.as_ref() == Some(id)
+            || self.previewing.dismissed_hover.as_ref() == Some(id)
             || self
                 .previewing
                 .session
@@ -365,7 +400,7 @@ impl ClipboardList {
             }
             _ => {}
         }
-        if !preview.hover_enabled {
+        if !preview.hover_enabled || !self.previewing.allow_hover(id) {
             return;
         }
 
@@ -639,6 +674,12 @@ impl ClipboardList {
                 })
                 .ok();
         }
+    }
+
+    /// Esc 只阻止本次悬停重新打开预览，空格、滚轮等主动操作仍可立即打开。
+    pub fn dismiss_preview(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.previewing.dismiss_hover(window.mouse_position());
+        self.close_preview(cx)
     }
 
     /// 关掉预览（返回是否有预览开着）。
@@ -1037,4 +1078,52 @@ fn image_box(preview: &Preview, panel: RectF, scale: f64, zoom: f64) -> Option<(
     let room_height = (panel.height - (HEADER_HEIGHT + 32.) * scale).max(1.);
     let fit = zoom.min(room_width / width).min(room_height / height);
     Some(((width * fit) as f32, (height * fit) as f32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn dismissed_hover_stays_closed_inside_the_card_and_rearms_outside() {
+        let mut state = Previewing {
+            session: Some(("first".into(), PreviewTrigger::Hover)),
+            ..Default::default()
+        };
+        state.anchors.borrow_mut().push((
+            "first".into(),
+            Bounds::new(point(px(10.), px(20.)), size(px(200.), px(70.))),
+        ));
+        state.dismiss_hover(point(px(30.), px(55.)));
+        assert!(!state.allow_hover("first"));
+        state.pointer_moved(point(px(55.), px(80.)));
+        assert!(!state.allow_hover("first"));
+        state.pointer_moved(point(px(55.), px(95.)));
+        assert!(state.allow_hover("first"));
+    }
+
+    #[test]
+    fn escape_during_the_hide_delay_does_not_block_a_future_hover() {
+        let mut state = Previewing {
+            session: Some(("first".into(), PreviewTrigger::Hover)),
+            ..Default::default()
+        };
+        state.anchors.borrow_mut().push((
+            "first".into(),
+            Bounds::new(point(px(10.), px(20.)), size(px(200.), px(70.))),
+        ));
+        state.dismiss_hover(point(px(55.), px(95.)));
+        assert!(state.allow_hover("first"));
+    }
+
+    #[test]
+    fn entering_another_card_rearms_the_dismissed_hover() {
+        let mut state = Previewing {
+            dismissed_hover: Some("first".into()),
+            ..Default::default()
+        };
+        assert!(state.allow_hover("second"));
+        assert!(state.allow_hover("first"));
+    }
 }

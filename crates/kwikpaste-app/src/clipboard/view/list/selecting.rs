@@ -46,6 +46,7 @@ impl ClipboardList {
     pub fn exit_selection(&mut self, cx: &mut Context<Self>) {
         if self.selection.active() {
             self.selection.exit();
+            self.controller.clear_range_start();
             cx.notify();
         }
     }

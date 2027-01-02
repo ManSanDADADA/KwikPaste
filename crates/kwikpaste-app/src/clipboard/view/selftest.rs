@@ -119,6 +119,13 @@ impl Driver {
             .await;
     }
 
+    /// 合成按下和移动没有系统鼠标捕获。同步画出这一帧，避免等待期间真实的鼠标离开事件取消手势。
+    fn draw_frame(&self, cx: &mut AsyncApp) {
+        self.window
+            .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .ok();
+    }
+
     /// 等到 `done` 成立（每 16 ms 看一次），超时返回 false。
     async fn settle(&self, cx: &mut AsyncApp, done: impl Fn(&ClipboardList, &App) -> bool) -> bool {
         let started = Instant::now();
@@ -502,6 +509,8 @@ impl Driver {
 
         self.search(cx, all).await;
         self.hints(cx).await;
+        #[cfg(debug_assertions)]
+        self.shift_range_after_escape(cx).await;
         self.item_actions(cx).await;
         self.multi_select(cx).await;
         self.note(cx).await;
@@ -555,7 +564,7 @@ impl Driver {
         if let Some(position) = position {
             self.intents.borrow_mut().clear();
             self.mouse_move_without_button(cx, position);
-            self.pause(cx, 160).await;
+            self.draw_frame(cx);
             self.mouse_press(cx, position);
             self.mouse_release(cx, position);
             let opened = self.settle_menu(cx, true).await;
@@ -792,14 +801,29 @@ impl Driver {
 
     /// 在窗口里的某个位置按下再松开右键。
     fn right_click(&self, cx: &mut AsyncApp, x: f32, y: f32) {
-        let position = point(px(x), px(y));
+        self.click_at(
+            cx,
+            point(px(x), px(y)),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+    }
+
+    /// 经窗口派发完整的一次点击，按下和松开时保持相同的修饰键。
+    fn click_at(
+        &self,
+        cx: &mut AsyncApp,
+        position: gpui::Point<gpui::Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+    ) {
         self.window
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Right,
+                        button,
                         position,
-                        modifiers: Modifiers::default(),
+                        modifiers,
                         click_count: 1,
                         first_mouse: false,
                     }),
@@ -807,9 +831,9 @@ impl Driver {
                 );
                 window.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Right,
+                        button,
                         position,
-                        modifiers: Modifiers::default(),
+                        modifiers,
                         click_count: 1,
                     }),
                     cx,
@@ -926,13 +950,14 @@ impl Driver {
             || format!("closed {closed}, requests {requests} -> {after}"),
         );
 
+        self.focus_list(cx);
         self.key(cx, "secondary-a");
-        self.settle(cx, |list, _| list.selecting()).await;
+        let selecting = self.settle(cx, |list, _| list.selecting()).await;
         self.right_click(cx, 180., 360.);
         self.pause(cx, 80).await;
         let opened = self.menu_open(cx);
-        self.check("no card menu while selecting", !opened, || {
-            "menu opened".into()
+        self.check("no card menu while selecting", selecting && !opened, || {
+            format!("selecting {selecting}, menu opened {opened}")
         });
         self.key(cx, "escape");
         self.pointer_at(cx, 20., 20.);
@@ -1119,10 +1144,57 @@ impl Driver {
         self.panel.update(cx, |panel, cx| panel.reload_groups(cx));
     }
 
+    /// 松开空格，和按下时一样经由窗口的键盘事件派发。
+    fn release_space(&self, cx: &mut AsyncApp) {
+        self.window
+            .update(cx, |_, window, cx| {
+                if let Ok(keystroke) = Keystroke::parse("space") {
+                    window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                }
+            })
+            .ok();
+    }
+
+    /// 等指定记录和触发方式的预览实际可见，失败时列出当前项和指针命中的记录。
+    async fn expect_preview(
+        &mut self,
+        cx: &mut AsyncApp,
+        name: &str,
+        expected: &str,
+        trigger: PreviewTrigger,
+    ) {
+        let opened = self
+            .settle(cx, |list, _| {
+                list.preview_visible()
+                    && list
+                        .preview_session()
+                        .is_some_and(|(id, via)| id.as_ref() == expected && via == trigger)
+            })
+            .await;
+        let detail = self.read(cx, |list, _| {
+            format!(
+                "wanted {expected} via {trigger:?}, active {:?}, hovered {:?}, session {:?}, visible {}, center {:?}",
+                list.active_item().map(|item| item.id.clone()),
+                list.hovered,
+                list.preview_session(),
+                list.preview_visible(),
+                list.selftest_card_center(expected)
+            )
+        });
+        self.check(name, opened, || detail);
+    }
+
     /// 预览窗：指针停在卡片上 500 ms 后打开（窗口可见、不是前台窗口），Esc 先关预览而不隐藏面板；
     /// 键盘预览随 ↓ 换到新的当前项；滚轮关掉悬停预览。
     async fn preview(&mut self, cx: &mut AsyncApp) {
+        self.pointer_at(cx, 20., 20.);
+        self.emit(cx, PanelEvent::Shown);
         self.focus_list(cx);
+        self.list.update(cx, |list, cx| {
+            let mut settings = list.settings().clone();
+            settings.clipboard.preview.space_enabled = true;
+            list.apply_settings(settings, cx);
+        });
         // 预览用例不依赖真实鼠标：直接把合成指针悬停到夹具卡片，避免宿主光标位置
         // 或窗口首次显示时序让 on_hover 偶发收不到事件。
         let Some(item) = self.read(cx, |list, _| {
@@ -1171,6 +1243,15 @@ impl Driver {
             },
         );
 
+        // 键盘输入会让 GPUI 清除悬停命中。在原卡片中心派发移动，保留真实的窗口内指针坐标。
+        let dismissed = hovered.unwrap_or(wanted);
+        let Some(center) = self.read(cx, |list, _| list.selftest_card_center(&dismissed)) else {
+            self.check("preview: the hovered card is painted", false, || {
+                format!("missing card {dismissed}")
+            });
+            return;
+        };
+        self.mouse_move_without_button(cx, center);
         let requests = cx.update(|cx| cx.global::<RequestLog>().commands.len());
         self.key(cx, "escape");
         let closed = self
@@ -1185,13 +1266,82 @@ impl Driver {
             || format!("closed {closed}, requests {requests} -> {after}"),
         );
 
+        // 同一卡片上的主动空格预览仍可用。松开后先离开再重新进入，恢复悬停预览。
+        self.key(cx, "space");
+        self.expect_preview(
+            cx,
+            "space still opens the dismissed card",
+            &dismissed,
+            PreviewTrigger::Keyboard,
+        )
+        .await;
+        self.release_space(cx);
+        let released = self
+            .settle(cx, |list, _| {
+                list.preview_session().is_none() && !list.preview_visible()
+            })
+            .await;
+        self.check("space release closes the dismissed card", released, || {
+            format!("still open: {dismissed}")
+        });
+        // 移到列表外，等上一帧的键盘悬停状态清空，再和首次进入一样走卡片的悬停回调。
         self.pointer_at(cx, 20., 20.);
-        let active = self.read(cx, |list, _| list.active_item().map(|item| item.id.clone()));
-        if let Some(active) = active {
-            self.list.update(cx, |list, cx| {
-                list.open_preview(active, PreviewTrigger::Keyboard, cx);
-            });
-        }
+        let left = self.settle(cx, |list, _| list.hovered.is_none()).await;
+        self.check("the pointer leaves the card", left, || {
+            format!("still over {dismissed}")
+        });
+        self.list
+            .update(cx, |list, cx| list.selftest_hover(&dismissed, cx));
+        self.expect_preview(
+            cx,
+            "hover works again after leaving the card",
+            &dismissed,
+            PreviewTrigger::Hover,
+        )
+        .await;
+
+        // 再次关闭悬停预览，在同一位置补发鼠标移动，模拟系统重新命中原卡片。
+        let center = self
+            .read(cx, |list, _| list.selftest_card_center(&dismissed))
+            .unwrap_or(center);
+        self.mouse_move_without_button(cx, center);
+        self.key(cx, "escape");
+        let closed = self
+            .settle(cx, |list, _| {
+                list.preview_session().is_none() && !list.preview_visible()
+            })
+            .await;
+        let after = cx.update(|cx| cx.global::<RequestLog>().commands.len());
+        self.mouse_move_without_button(cx, center);
+        let repeated = self.read(cx, |list, _| list.hovered.clone());
+        self.pause(cx, 650).await;
+        let stayed_closed = self.read(cx, |list, _| {
+            list.preview_session().is_none() && !list.preview_visible()
+        });
+        self.key(cx, "escape");
+        let hidden = cx.update(|cx| {
+            let commands = &cx.global::<RequestLog>().commands;
+            matches!(commands.get(after), Some(PanelCommand::Hide(_)))
+        });
+        self.check(
+            "a repeated hover stays dismissed and a delayed second escape hides the panel",
+            closed
+                && after == requests
+                && repeated.as_ref() == Some(&dismissed)
+                && stayed_closed
+                && hidden,
+            || {
+                format!(
+                    "card {dismissed} at {center:?}, hovered {repeated:?}, closed {closed}, \
+                     requests {requests} -> {after}, stayed closed {stayed_closed}, hide requested {hidden}"
+                )
+            },
+        );
+
+        self.pointer_at(cx, 20., 20.);
+        self.emit(cx, PanelEvent::Shown);
+        self.focus_list(cx);
+        self.key(cx, "space");
         self.key(cx, "down");
         let moved = self
             .settle(cx, |list, _| {
@@ -1205,14 +1355,11 @@ impl Driver {
         self.check("a keyboard preview follows the active row", moved, || {
             "preview did not follow".into()
         });
-        self.list.update(cx, |list, cx| list.close_preview(cx));
+        self.release_space(cx);
 
-        // 打开“按住空格预览”：钩子转来的空格按下打开当前项的预览，松开关上。先在「文本」分类下
+        // 钩子转来的空格按下打开当前项的预览，松开关上。先在「文本」分类下
         // 点分组栏的「全部」：回到完整列表，而且点在列表外面不能把按键从列表拿走。
         self.list.update(cx, |list, cx| {
-            let mut settings = list.settings().clone();
-            settings.clipboard.preview.space_enabled = true;
-            list.apply_settings(settings, cx);
             let mut filter = list.filter().clone();
             filter.category = Some(Category::Text);
             list.set_filter(filter, cx);
@@ -1237,13 +1384,7 @@ impl Driver {
                         .is_some_and(|(_, trigger)| trigger == PreviewTrigger::Keyboard)
             })
             .await;
-        self.window
-            .update(cx, |_, window, cx| {
-                if let Ok(keystroke) = Keystroke::parse("space") {
-                    window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
-                }
-            })
-            .ok();
+        self.release_space(cx);
         let released = self
             .settle(cx, |list, _| list.preview_session().is_none())
             .await;
@@ -1507,13 +1648,18 @@ impl Driver {
         if let (Some(first), Some(second)) = (pinned.first().cloned(), pinned.get(1).cloned()) {
             let original_first = first.clone();
             let original_second = second.clone();
-            let moved = self.card_center(cx, &first).await;
-            let target = self.card_center(cx, &second).await;
+            let (moved, target) = self.read(cx, |list, _| {
+                (
+                    list.selftest_reorder_card_bounds(&first)
+                        .map(|b| b.center()),
+                    list.selftest_reorder_card_bounds(&second)
+                        .map(|b| b.center()),
+                )
+            });
             if let (Some(from), Some(to)) = (moved, target) {
-                self.mouse_press(cx, from);
                 let drop_point = point(to.x, to.y + px(12.));
-                self.mouse_move(cx, drop_point);
-                self.pause(cx, 32).await;
+                self.press_move_points(cx, from, drop_point, false);
+                self.draw_frame(cx);
                 let metrics = self.read(cx, |list, _| list.selftest_reorder_measurements());
                 let source_bounds = self.read(cx, |list, _| {
                     list.selftest_reorder_card_bounds(&original_first)
@@ -2240,6 +2386,47 @@ impl Driver {
                 window.focus(&focus, cx);
             })
             .ok();
+    }
+
+    /// Shift 选第 1 到第 3 条，Esc 取消后再 Shift 点第 5 条，应只勾上第 5 条。
+    #[cfg(debug_assertions)]
+    async fn shift_range_after_escape(&mut self, cx: &mut AsyncApp) {
+        self.emit(cx, PanelEvent::Shown);
+        for (index, expected) in [(0, 1), (2, 3), (4, 1)] {
+            // 进入和退出多选会改变卡片高度；等新一帧布局后再命中目标行。
+            let seq = self.list.update(cx, |list, cx| {
+                list.state.scroll_to(gpui::ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(0.),
+                });
+                list.stop_reveal(cx);
+                list.snapshot.borrow().seq
+            });
+            let visible = self
+                .settle(cx, |list, _| {
+                    let snapshot = list.snapshot.borrow();
+                    snapshot.seq != seq && snapshot.fully_visible(index)
+                })
+                .await;
+            if let Some(bounds) = self.read(cx, |list, _| list.state.bounds_for_item(index)) {
+                self.click_at(cx, bounds.center(), MouseButton::Left, Modifiers::shift());
+            }
+            let count = self.read(cx, |list, _| list.checked_count());
+            let active = self.active_index(cx);
+            self.check(
+                &format!("shift-click row {} selects {expected}", index + 1),
+                visible && active == index && count == expected,
+                || format!("visible {visible}, active {active}, checked {count}"),
+            );
+            if index != 0 {
+                self.key(cx, "escape");
+                let exited = self.read(cx, |list, _| !list.selecting());
+                self.check("escape ends the shift range", exited, || {
+                    "still selecting".into()
+                });
+            }
+        }
+        self.emit(cx, PanelEvent::Shown);
     }
 
     async fn multi_select(&mut self, cx: &mut AsyncApp) {

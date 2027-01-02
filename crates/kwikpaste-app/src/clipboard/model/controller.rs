@@ -103,6 +103,12 @@ impl ListController {
 
     pub fn clear_selection(&mut self) {
         self.selected = None;
+        self.picked = None;
+    }
+
+    /// 退出多选时保留当前高亮，但下一次 Shift 点击不能接着上次的范围连选。
+    pub fn clear_range_start(&mut self) {
+        self.picked = None;
     }
 
     /// 显式选中一条（点击卡片、快捷动作、右键菜单作用到它时）。
@@ -256,7 +262,7 @@ impl ListController {
             }
         };
         if reset_selection {
-            self.selected = None;
+            self.clear_selection();
         }
         // 隐藏时立即重拉：不打断任何人的浏览位置，显示时也不用再等一次查询。
         if !visible {
@@ -297,15 +303,13 @@ impl ListController {
 
     /// 面板显示时（`scrollToTopOnOpen` 默认开启）：清掉选中，回到顶部后由下一帧消费挂起的刷新。
     pub fn on_shown(&mut self) {
-        self.selected = None;
-        self.picked = None;
+        self.clear_selection();
     }
 
     /// 过滤条件变化：清掉选中和挂起的刷新（视图会整体重载）。
     pub fn set_filter(&mut self, filter: ListFilter) {
         self.filter = filter;
-        self.selected = None;
-        self.picked = None;
+        self.clear_selection();
         self.pending_reload = false;
     }
 
@@ -474,6 +478,23 @@ mod tests {
 
         controller.on_shown();
         assert_eq!(controller.picked(), None);
+    }
+
+    #[test]
+    fn cancelling_a_range_keeps_the_active_row_but_forgets_the_start() {
+        let mut model = model(5, 5, 0);
+        let mut controller = ListController::new();
+        controller.select(&Arc::from("r2"));
+        controller.clear_range_start();
+
+        assert_eq!(controller.active_index(&model), 2);
+        controller.hover(&Arc::from("r4"));
+        assert!(controller.picked().is_none());
+
+        controller.navigate(Nav::Up, &mut model);
+        assert_eq!(controller.picked().map(AsRef::as_ref), Some("r3"));
+        controller.clear_selection();
+        assert!(controller.picked().is_none());
     }
 
     #[test]

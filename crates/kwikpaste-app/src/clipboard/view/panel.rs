@@ -1031,7 +1031,7 @@ impl ClipboardPanel {
         if current.update(cx, |list, cx| list.dismiss_reorder(cx)) {
             return;
         }
-        if current.update(cx, |list, cx| list.close_preview(cx)) {
+        if current.update(cx, |list, cx| list.dismiss_preview(window, cx)) {
             return;
         }
         if current.read(cx).selecting() {

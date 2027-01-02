@@ -616,6 +616,7 @@ impl ClipboardList {
                 self.motion.reveal = None;
                 self.motion.wheel = 0.;
                 self.hovered = None;
+                self.previewing.dismissed_hover = None;
                 self.overflow_owner = None;
                 // 面板已经隐藏，还挂着的 Enter 不再执行，开着的右键菜单、预览收起。
                 self.pending_activation = None;
@@ -771,6 +772,7 @@ impl ClipboardList {
 
     /// 查询条件变了：清空行表、回到顶部、显示加载态后拉第一页（1.x `resetAndReload`）。
     fn reload_from_scratch(&mut self, cx: &mut Context<Self>) {
+        self.previewing.dismissed_hover = None;
         self.row_animations.highlight = None;
         self.state.reset(0);
         self.state.scroll_to(ListOffset {
@@ -793,6 +795,9 @@ impl ClipboardList {
     pub(super) fn remove_item(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         self.controller.select_after_delete(&self.model, id);
         self.selection.forget(id);
+        if self.previewing.dismissed_hover.as_deref() == Some(id) {
+            self.previewing.dismissed_hover = None;
+        }
         if self.hovered.as_deref() == Some(id) {
             self.hovered = None;
         }
@@ -2228,6 +2233,7 @@ impl Render for ClipboardList {
                     }
                     if let Some(entity) = move_entity.upgrade() {
                         entity.update(cx, |list, cx| {
+                            list.previewing.pointer_moved(event.position);
                             let Some(drag) = list.reorder.as_ref() else {
                                 return;
                             };
@@ -2252,6 +2258,14 @@ impl Render for ClipboardList {
                                 cx.notify();
                             }
                         });
+                    }
+                });
+                let exit_entity = event_entity.clone();
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        exit_entity
+                            .update(cx, |list, _| list.previewing.dismissed_hover = None)
+                            .ok();
                     }
                 });
                 let up_entity = event_entity.clone();
