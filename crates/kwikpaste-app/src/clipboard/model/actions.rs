@@ -3,10 +3,33 @@
 //! 设置里启用的快捷动作（`clipboard.content.itemActions`，顺序即显示顺序）再按记录的
 //! `availableActions`（core 算好的右键菜单动作）过滤：core 没给的动作在这条记录上没有意义。
 
-use kwikpaste_core::settings::Content;
 pub use kwikpaste_core::settings::ItemAction as QuickAction;
+use kwikpaste_core::settings::{ActionKind, Content};
 
-use super::item::{ItemAction, ItemKind, ListItem};
+use super::item::{ItemAction, ItemKind, ListItem, SubKind};
+
+/// 富文本里的链接与邮箱沿用主面板判定，仍须逐条通过可用动作过滤。
+pub fn action_kind(item: &ListItem) -> ActionKind {
+    match item.kind {
+        ItemKind::Image => ActionKind::Image,
+        ItemKind::Files => ActionKind::Files,
+        ItemKind::Text => match item.link_sub_kind() {
+            Some(SubKind::Url) => ActionKind::Link,
+            Some(SubKind::Email) => ActionKind::Email,
+            _ => ActionKind::Text,
+        },
+    }
+}
+
+/// 为来源信息和多选留出位置。溢出按钮本身也占一个位置。
+pub fn action_limit(available: f32, count: usize) -> usize {
+    let slots = ((available - 64.) / 22.).floor().max(2.) as usize;
+    if count > slots {
+        slots.saturating_sub(1)
+    } else {
+        count
+    }
+}
 
 /// 这个快捷动作在这条记录上可用吗（1.x `isItemActionAvailable`）。
 pub fn is_available(action: QuickAction, item: &ListItem) -> bool {

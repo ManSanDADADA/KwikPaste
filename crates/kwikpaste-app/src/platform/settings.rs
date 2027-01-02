@@ -11,8 +11,8 @@ use kwikpaste_os::dialogs::{self, DialogButton};
 
 use super::panel::{Panel, PanelCommand};
 use super::{autostart, hotkey, material, mouse, screenshot, tray, trigger_pause};
-use crate::core_host;
 use crate::i18n::t;
+use crate::{core_host, fonts};
 
 /// core 事件的发送者：订阅它即可收到 [`CoreEvent`]（设置变更、记录入库、清理……）。
 pub struct CoreEvents;
@@ -133,7 +133,7 @@ pub fn follow(cx: &mut App) {
             apply_appearance_value(settings.appearance.theme, cx);
         }
         if delta.touches("appearance.fontFamily") {
-            kwikpaste_ui::theme::set_ui_family(&settings.appearance.font_family, cx);
+            fonts::set_ui_family(&settings.appearance.font_family, cx);
         }
         if delta.touches("appearance.textSize") {
             let scale = super::system::apply_text_size(settings.appearance.text_size, cx);
@@ -162,7 +162,11 @@ pub fn follow(cx: &mut App) {
         {
             mouse::apply(&settings.shortcuts);
         }
-        if delta.touches("appearance.material") || delta.touches("appearance.theme") {
+        if delta.touches("appearance.material")
+            || delta.touches("appearance.theme")
+            || delta.touches("appearance.accent")
+            || delta.touches("appearance.transparency")
+        {
             material::apply(cx);
         }
     })
@@ -175,7 +179,7 @@ fn apply_appearance(cx: &mut App) {
     };
     let appearance = core.settings().appearance;
     apply_appearance_value(appearance.theme, cx);
-    kwikpaste_ui::theme::set_ui_family(&appearance.font_family, cx);
+    fonts::set_ui_family(&appearance.font_family, cx);
 }
 
 fn apply_appearance_value(theme: Theme, cx: &mut App) {

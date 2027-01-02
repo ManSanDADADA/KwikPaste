@@ -16,7 +16,9 @@ use gpui_component::{Theme, ThemeMode};
 
 use components::ComponentTokens;
 pub use css_color::css_color;
-pub use palette::{MATERIAL_FROSTED_ALPHA, MATERIAL_MICA_ALPHA, MaterialKind};
+pub use palette::{
+    AccentColor, Backdrop, MATERIAL_FROSTED_ALPHA, MATERIAL_MICA_ALPHA, MaterialKind,
+};
 pub use semantic::{SemanticTokens, StatusTokens};
 use std::sync::OnceLock;
 pub use tokens::{TextSize, control_height, motion, px_rems, radius, space};
@@ -61,6 +63,8 @@ struct KpTheme {
     ui_family: SharedString,
     /// 窗口材质是不是磨砂：磨砂用表面整体变透明的那套 token。
     frosted: bool,
+    accent: AccentColor,
+    backdrop: Backdrop,
     /// 当前明暗对应的运行时 token；切换外观时替换而不是修改静态色板。
     set: &'static ThemeSet,
 }
@@ -73,39 +77,63 @@ impl KpTheme {
     }
 
     fn intern(&self) -> &'static ThemeSet {
-        intern(self.appearance(), self.frosted)
+        variant(self.appearance(), self.frosted, self.accent, self.backdrop)
     }
 }
 
 struct ThemeSet {
-    palette: &'static palette::Palette,
+    palette: palette::Palette,
     semantic: SemanticTokens,
     components: ComponentTokens,
 }
 
 /// 每个色板、明暗与磨砂组合只构建一次，所有访问器共享同一个驻留集合。
 fn intern(appearance: Appearance, frosted: bool) -> &'static ThemeSet {
-    static LIGHT: OnceLock<&'static ThemeSet> = OnceLock::new();
-    static DARK: OnceLock<&'static ThemeSet> = OnceLock::new();
-    static LIGHT_FROSTED: OnceLock<&'static ThemeSet> = OnceLock::new();
-    static DARK_FROSTED: OnceLock<&'static ThemeSet> = OnceLock::new();
-    let (slot, palette) = match (appearance, frosted) {
-        (Appearance::Light, false) => (&LIGHT, &palette::LIGHT),
-        (Appearance::Dark, false) => (&DARK, &palette::DARK),
-        (Appearance::Light, true) => (&LIGHT_FROSTED, &palette::LIGHT),
-        (Appearance::Dark, true) => (&DARK_FROSTED, &palette::DARK),
-    };
-    slot.get_or_init(|| {
-        let mut semantic = SemanticTokens::from_palette(palette);
+    variant(appearance, frosted, AccentColor::Blue, Backdrop::Standard)
+}
+
+/// 明暗、磨砂、强调色和底色各为有限枚举，最多缓存 48 套，重复切换不会持续分配。
+fn variant(
+    appearance: Appearance,
+    frosted: bool,
+    accent: AccentColor,
+    backdrop: Backdrop,
+) -> &'static ThemeSet {
+    static SETS: [OnceLock<ThemeSet>; 48] = [const { OnceLock::new() }; 48];
+    let dark = appearance == Appearance::Dark;
+    let index = (((usize::from(dark) * 2 + usize::from(frosted)) * 4 + accent as usize) * 3)
+        + backdrop as usize;
+    static FALLBACK: OnceLock<ThemeSet> = OnceLock::new();
+    SETS.get(index).unwrap_or(&FALLBACK).get_or_init(|| {
+        let mut palette = if dark { palette::DARK } else { palette::LIGHT };
+        palette.accent = palette::accent(accent, dark);
+        palette.materials = palette::materials(backdrop);
+        let mut semantic = SemanticTokens::from_palette(&palette);
         if frosted {
             frost(&mut semantic);
         }
-        let components = ComponentTokens::from_semantic(&semantic);
-        Box::leak(Box::new(ThemeSet {
+        let mut components = ComponentTokens::from_semantic(&semantic);
+        let preview = &mut components.appearance_preview;
+        for color in [&mut preview.mica, &mut preview.frosted] {
+            color.a = (color.a + backdrop.alpha_delta()).clamp(0., 1.);
+        }
+        let preferences = &mut components.preferences;
+        match backdrop {
+            Backdrop::Standard => {}
+            Backdrop::Opaque => {
+                preferences.content_backdrop.a = 0.98;
+                preferences.sidebar_backdrop.a = 0.94;
+            }
+            Backdrop::Clear => {
+                preferences.content_backdrop.a = 0.86;
+                preferences.sidebar_backdrop.a = 0.84;
+            }
+        }
+        ThemeSet {
             palette,
             semantic,
             components,
-        }))
+        }
     })
 }
 
@@ -160,6 +188,8 @@ pub(crate) fn init(cx: &mut App) {
         text_scale: 1.,
         ui_family: fonts::UI_FAMILY.into(),
         frosted: false,
+        accent: AccentColor::Blue,
+        backdrop: Backdrop::Standard,
         set: intern(Appearance::from(cx.window_appearance()), false),
     });
     apply(cx);
@@ -217,17 +247,19 @@ pub fn set_preference(preference: ThemePreference, cx: &mut App) {
     apply(cx);
 }
 
-/// 窗口材质切到或切离磨砂时由平台层调用，换成对应的 token 并刷新所有窗口。
-pub fn set_frosted(frosted: bool, cx: &mut App) {
+/// 更新已生效的颜色与材质。同步切换多个字段时只刷新一次 gpui-component 主题。
+pub fn set_style(accent: AccentColor, backdrop: Backdrop, frosted: bool, cx: &mut App) {
     let Some(theme) = cx.try_global::<KpTheme>() else {
         return;
     };
-    if theme.frosted == frosted {
+    if (theme.accent, theme.backdrop, theme.frosted) == (accent, backdrop, frosted) {
         return;
     }
-
-    cx.global_mut::<KpTheme>().frosted = frosted;
-    cx.global_mut::<KpTheme>().set = cx.global::<KpTheme>().intern();
+    let theme = cx.global_mut::<KpTheme>();
+    theme.accent = accent;
+    theme.backdrop = backdrop;
+    theme.frosted = frosted;
+    theme.set = theme.intern();
     apply(cx);
 }
 
@@ -253,10 +285,10 @@ pub fn ui_family(cx: &App) -> SharedString {
         .map_or_else(|| fonts::UI_FAMILY.into(), |theme| theme.ui_family.clone())
 }
 
-/// 设置正文字体（偏好设置里选的系统字体）并刷新所有窗口；空串或本机没装时用默认字体。
+/// 设置正文字体并刷新所有窗口；空串或字体不可用时用默认字体。
 pub fn set_ui_family(family: &str, cx: &mut App) {
     let mut family = SharedString::from(family.to_owned());
-    if family.is_empty() || !is_installed(&family, cx) {
+    if family.is_empty() || !is_available(&family, cx) {
         family = fonts::UI_FAMILY.into();
     }
     let Some(theme) = cx.try_global::<KpTheme>() else {
@@ -271,7 +303,7 @@ pub fn set_ui_family(family: &str, cx: &mut App) {
 }
 
 /// GPUI 找不到字体时会悄悄换成它自己的回退字体，反查实际用上的是不是这一款。
-fn is_installed(family: &SharedString, cx: &App) -> bool {
+fn is_available(family: &SharedString, cx: &App) -> bool {
     let text_system = cx.text_system();
     let id = text_system.resolve_font(&fonts::ui_font_of(family.clone()));
     text_system
@@ -315,7 +347,7 @@ fn apply(cx: &mut App) {
     // `change` 会先装上 gpui-component 自带的主题，随后的 `update` 再整体覆盖成快贴的配色。
     Theme::change(mode, None, cx);
     Theme::update(cx, |theme| {
-        theme.colors = kit::theme_color(set.palette, &set.semantic);
+        theme.colors = kit::theme_color(&set.palette, &set.semantic);
         theme.font_family = ui_family;
         theme.mono_font_family = fonts::MONO_FAMILY.into();
         theme.font_size = px(REM_BASE * scale);

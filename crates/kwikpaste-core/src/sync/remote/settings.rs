@@ -32,13 +32,16 @@ const EXCLUDED: &[&str] = &[
     "/extensions/wetype",
     "/appearance/preferencesSidebarCollapsed",
     "/appearance/fontFamily",
+    "/appearance/presets",
+    "/clipboard/groupViews",
+    "/clipboard/display/splitPercent",
     "/clipboard/window/groupBarKnowsLink",
     "/clipboard/autoGroupRules",
     "/clipboard/window/selectGroupOnOpen",
 ];
 
 /// 只在同平台之间同步的设置（含子项）：快捷键、托盘与 Dock、保存应用 id（Windows 上是 exe 路径）的列表，
-/// 以及只有 Windows 才有的窗口材质。
+/// 以及两端的实现和支持范围不同的窗口材质与透明度。
 const PLATFORM: &[&str] = &[
     "/shortcuts",
     "/general/trayIcon",
@@ -50,6 +53,7 @@ const PLATFORM: &[&str] = &[
     "/clipboard/capture/screenshotAppIds",
     "/clipboard/history/rules",
     "/appearance/material",
+    "/appearance/transparency",
 ];
 
 /// 键值表整体算一个叶子；空表不写进设置文件，展开时补成 `{}`。
@@ -316,6 +320,10 @@ mod tests {
             "/sync/lan/deviceName",
             "/extensions/wetype/sendText",
             "/clipboard/autoGroupRules",
+            "/appearance/fontFamily",
+            "/appearance/presets",
+            "/clipboard/groupViews",
+            "/clipboard/display/splitPercent",
         ] {
             assert_eq!(scope_of(excluded), None, "{excluded}");
         }
@@ -324,10 +332,16 @@ mod tests {
             "/shortcuts/panel",
             "/general/trayIcon",
             "/clipboard/filters/excludedAppIds",
+            "/appearance/material",
+            "/appearance/transparency",
         ] {
             assert_eq!(scope_of(scoped), Some(platform), "{scoped}");
         }
         assert_eq!(scope_of("/appearance/theme"), Some("all"));
+        assert_eq!(scope_of("/appearance/accent"), Some("all"));
+        assert_eq!(scope_of("/clipboard/display/bodySize"), Some("all"));
+        assert_eq!(scope_of("/clipboard/content/actionOverrides"), Some("all"));
+        assert_eq!(scope_of("/clipboard/snippets/priority"), Some("all"));
         assert_eq!(scope_of("/extensions/translate/auto"), Some("all"));
         assert_eq!(scope_of("/generalX"), Some("all"));
 

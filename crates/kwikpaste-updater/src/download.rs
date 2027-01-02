@@ -96,11 +96,21 @@ pub(crate) async fn fetch_to_file(
     limit: u64,
     on_progress: &(dyn Fn(DownloadProgress) + Send + Sync),
 ) -> anyhow::Result<u64> {
-    let mut response = client
+    let response = client
         .get(url.clone())
         .send()
         .await
         .context("failed to download update")?;
+    save_response(response, path, limit, on_progress).await
+}
+
+/// 流式保存响应；可选资源下载按服务器是否支持范围请求单独设置上限。
+pub(crate) async fn save_response(
+    mut response: reqwest::Response,
+    path: &Path,
+    limit: u64,
+    on_progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> anyhow::Result<u64> {
     let status = response.status();
     if !status.is_success() {
         bail!("download answered {status}");

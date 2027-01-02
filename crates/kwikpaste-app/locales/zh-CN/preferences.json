@@ -121,6 +121,79 @@
     },
     "test": "测试文本"
   },
+  "design": {
+    "actionHint": "取消勾选或拖动排序，仅显示适用的动作。",
+    "allActions": "通用动作按每条记录的类型自动筛选。",
+    "color": "颜色",
+    "colorDots": "仅圆点",
+    "colorFull": "圆点与高亮",
+    "colorOff": "无",
+    "common": "通用",
+    "densitySummary": "两行样例约 {{count}} 条 / 420 px",
+    "enabledActions": "{{count}} 个通用动作",
+    "exactTime": "日期与时分",
+    "fineTune": "从当前微调",
+    "fitFull": "横图",
+    "fitLong": "长截图",
+    "fitTransparent": "透明图",
+    "fixedStar": "左栏分类可勾选并拖动排序。收藏固定在右栏，单栏的收藏设置会保留。",
+    "folder": "设计资料",
+    "follow": "跟随全局",
+    "fontAvailable": "可按需下载",
+    "fontDownloaded": "快贴已下载",
+    "fontFailure": "未能移除字体，请重试。",
+    "fontInstalled": "系统字体",
+    "fontLicense": "查看字体许可",
+    "fontRemove": "移除 MiSans VF",
+    "fontRemoved": "已移除快贴下载的 MiSans VF。",
+    "fontRemoveHint": "只移除快贴下载的副本。正在使用时先切回默认字体。",
+    "fontSample": "快贴 · 剪贴板  KwikPaste  0123  O0  Il1",
+    "gallery": "切换图片示例",
+    "group": "分组",
+    "groupEmpty": "创建分组后可单独设置密度和显示上限。",
+    "groupViewCount": "已单独设置 {{count}} 个分组",
+    "groupViewHint": "只在进入该分组时生效。其他选项跟随全局设置。",
+    "hidePreview": "收起预览",
+    "highContrast": "高对比度已开启，当前使用纯色背景。",
+    "imageQuick": "图片高度预设",
+    "inherit": "沿用通用动作",
+    "kind": "类型",
+    "largeImage": "大",
+    "longText": "周五的设计评审将先对比两版窗口布局，再检查长网址和大字号的换行效果。请提前整理浅色与深色模式的截图，标注需要讨论的地方。会议结束后，把修改意见补充到共享文档里，方便下周复核。最后再检查常用短语和文件列表，确认窄窗口里也能读清文件名与扩展名。",
+    "macMica": "柔和",
+    "marksOnly": "保留置顶、收藏和敏感标记",
+    "matchRules": "文本匹配规则",
+    "mediumImage": "中",
+    "noTransparency": "系统已关闭透明效果，当前使用纯色背景。",
+    "off": "关",
+    "on": "开",
+    "one": "一行",
+    "original": "悬停看原文",
+    "originalOrder": "按原文顺序",
+    "overrideActions": "{{count}} 种类型已单独设置",
+    "preview": "仅预览",
+    "priorityOrder": "按类型优先级",
+    "reducedGraphics": "当前图形模式使用纯色背景。",
+    "relativeTime": "相对时间",
+    "resetGroup": "本组跟随全局",
+    "resetTab": "恢复当前页签默认值",
+    "restoreCustom": "从当前间距开始微调。选择「自定义」可恢复上次保存的值。",
+    "ruleCount": "启用 {{count}} 条",
+    "sample": "示例",
+    "sampleNote": "本周发布计划",
+    "showPreview": "显示预览",
+    "smallImage": "小",
+    "snippetKinds": "{{count}} 种",
+    "snippetOrder": "排列",
+    "snippetRows": "卡片显示",
+    "snippetsHint": "勾选需要的类型，拖动调整优先级。",
+    "source": "来源",
+    "spacing": "间距 {{gap}} px · 上下留白 {{padding}} px",
+    "splitBar": "左栏仅显示分类，收藏固定在右栏。",
+    "translations": "卡片译文",
+    "two": "两行",
+    "undo": "撤销本次调整"
+  },
   "extensions": {
     "catalog": {
       "checked": "已重新检查可用版本",
@@ -448,7 +521,7 @@
   },
   "livePreview": {
     "collapse": "缩小预览",
-    "details": "设计评审 · 下午 3 点，会议号 827 615 309",
+    "details": "周五 15:30 设计评审，会议号 827 615 309",
     "earlier": "5 分钟前",
     "expand": "放大预览",
     "files": {
@@ -1041,6 +1114,11 @@
           "controlLabel": "打开",
           "title": "开源地址"
         },
+        "miSans": {
+          "controlLabel": "许可协议",
+          "description": "MiSans VF 由小米提供，按需下载后仅在快贴内使用。",
+          "title": "可选字体"
+        },
         "website": {
           "controlLabel": "打开",
           "title": "官方网站"
@@ -1075,6 +1153,47 @@
         }
       },
       "appearance": {
+        "accent": {
+          "options": {
+            "amber": "橙色",
+            "blue": "蓝色",
+            "jade": "青绿",
+            "violet": "紫色"
+          },
+          "title": "主题色"
+        },
+        "bodySize": {
+          "options": {
+            "follow": "跟随界面",
+            "larger": "放大一级",
+            "largest": "放大两级"
+          },
+          "title": "记录正文字号"
+        },
+        "corners": {
+          "options": {
+            "large": "大",
+            "small": "小",
+            "standard": "标准"
+          },
+          "title": "卡片圆角"
+        },
+        "cropLongImages": {
+          "description": "仅影响缩略图，预览和复制保留原图。",
+          "title": "长截图只显示顶部"
+        },
+        "divider": {
+          "options": {
+            "none": "无",
+            "standard": "标准",
+            "strong": "加深"
+          },
+          "title": "分隔线"
+        },
+        "expandSelected": {
+          "description": "当前项最多显示 8 行，其他记录沿用上限。",
+          "title": "展开当前文本记录"
+        },
         "fileMaxCount": {
           "options": {
             "1": "1",
@@ -1085,19 +1204,46 @@
           },
           "title": "文件最多显示数量"
         },
+        "fileParent": {
+          "title": "显示上一级文件夹"
+        },
+        "foldEmptyGroup": {
+          "title": "右栏为空时自动收起"
+        },
         "fontFamily": {
           "default": "默认字体",
-          "getMiSans": "获取 MiSans…",
+          "download": "下载并使用 MiSans VF",
+          "downloading": "正在下载 MiSans VF…",
+          "failed": "未能安装 MiSans VF，请在字体列表中重新下载。",
+          "installing": "正在安装 MiSans VF…",
+          "saveFailed": "MiSans VF 已安装，请重新选择以应用字体。",
+          "search": "搜索字体…",
           "title": "字体"
+        },
+        "fontSample": {
+          "controlLabel": "查看",
+          "title": "字体预览与管理"
         },
         "groupBar": {
           "controlLabel": "管理",
           "description": "选择「全部」后面显示哪些按钮，拖动调整顺序。",
           "title": "分组栏按钮"
         },
+        "groupLabel": {
+          "title": "显示当前分组名称"
+        },
+        "groupViews": {
+          "controlLabel": "管理",
+          "title": "分组独立布局"
+        },
         "headerRow": {
-          "description": "在内容上方显示来源、类型和时间；关闭后每条记录更矮。",
-          "title": "显示记录信息"
+          "options": {
+            "auto": "随密度",
+            "hidden": "隐藏",
+            "inline": "同行",
+            "separate": "单独一行"
+          },
+          "title": "记录信息"
         },
         "imageMaxHeight": {
           "description": "范围 20–100 px。",
@@ -1158,6 +1304,10 @@
           "title": "窗口材质",
           "unsupported": "当前系统不支持，将使用纯色背景。"
         },
+        "noteSummary": {
+          "description": "保留一行摘要，敏感记录除外。",
+          "title": "备注下显示原文摘要"
+        },
         "panelLayout": {
           "description": "双栏同时显示历史记录和常用分组。",
           "options": {
@@ -1166,9 +1316,23 @@
           },
           "title": "窗口布局"
         },
+        "shortenLinks": {
+          "description": "保留域名和末段，复制时使用完整网址。",
+          "title": "简化长网址"
+        },
         "showOriginalPreview": {
           "description": "有备注的记录默认显示备注，鼠标移入卡片时临时显示原始内容。",
           "title": "悬停显示原始内容"
+        },
+        "showSource": {
+          "title": "显示来源图标"
+        },
+        "showType": {
+          "title": "显示内容类型"
+        },
+        "splitPercent": {
+          "description": "拖动主窗口中线或用方向键调整。窄窗会保留两栏所需宽度。",
+          "title": "双栏比例"
         },
         "textMaxLines": {
           "options": {
@@ -1187,7 +1351,7 @@
             "small": "小",
             "standard": "标准"
           },
-          "title": "文字大小"
+          "title": "界面缩放"
         },
         "theme": {
           "options": {
@@ -1196,6 +1360,22 @@
             "light": "浅色"
           },
           "title": "主题"
+        },
+        "timeFormat": {
+          "options": {
+            "exact": "日期与时分",
+            "hidden": "隐藏",
+            "relative": "相对时间"
+          },
+          "title": "记录时间"
+        },
+        "transparency": {
+          "options": {
+            "clear": "更通透",
+            "opaque": "更清晰",
+            "standard": "标准"
+          },
+          "title": "背景透明度"
         }
       },
       "autoGroupRules": {
@@ -1493,8 +1673,9 @@
           "title": "默认纯文本粘贴"
         },
         "quickSnippetColors": {
-          "description": "按类型给快捷信息和预览里的对应文字加上颜色。",
-          "title": "快捷信息颜色"
+          "controlLabel": "管理",
+          "description": "设置类型、优先级、行数和颜色。",
+          "title": "快捷信息显示"
         },
         "quickSnippets": {
           "description": "在文本记录下方列出编号、数字、链接等，点击即可单独粘贴或复制。",

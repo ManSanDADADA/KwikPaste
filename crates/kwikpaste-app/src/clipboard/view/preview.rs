@@ -140,6 +140,9 @@ pub struct PreviewPanel {
     translation_scroll: ScrollHandle,
     /// 快捷信息按类型着色（「快捷信息颜色」设置），列表在 [Self::set] 前更新。
     pub snippet_colors: bool,
+    pub snippet_dots_only: bool,
+    /// 设置为「仅预览」后，默认使用拆词视图时也要有快捷信息入口。
+    pub snippets_in_words: bool,
     /// 按住修饰键：快捷信息里的链接、邮箱显示成链接，点了打开。列表的数字角标开关时同步。
     pub links: bool,
     images: Entity<KpImageCache>,
@@ -173,6 +176,8 @@ impl PreviewPanel {
             translation: None,
             translation_scroll: ScrollHandle::new(),
             snippet_colors: true,
+            snippet_dots_only: false,
+            snippets_in_words: false,
             links: false,
             images,
             shown: None,
@@ -803,28 +808,29 @@ impl PreviewPanel {
             TEXT_PADDING_X
         };
         let colors = theme::components(cx).snippet;
-        let marks: Rc<Vec<(Range<usize>, HighlightStyle)>> = Rc::new(if self.snippet_colors {
-            preview
-                .payload
-                .snippets
-                .iter()
-                .map(|snippet| {
-                    let color = card::snippet_color(&colors, snippet.kind);
-                    let style = HighlightStyle {
-                        background_color: Some(color.background),
-                        underline: Some(UnderlineStyle {
-                            thickness: px(1.),
-                            color: Some(color.foreground),
-                            wavy: false,
-                        }),
-                        ..HighlightStyle::default()
-                    };
-                    (snippet.range.clone(), style)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        });
+        let marks: Rc<Vec<(Range<usize>, HighlightStyle)>> =
+            Rc::new(if self.snippet_colors && !self.snippet_dots_only {
+                preview
+                    .payload
+                    .snippets
+                    .iter()
+                    .map(|snippet| {
+                        let color = card::snippet_color(&colors, snippet.kind);
+                        let style = HighlightStyle {
+                            background_color: Some(color.background),
+                            underline: Some(UnderlineStyle {
+                                thickness: px(1.),
+                                color: Some(color.foreground),
+                                wavy: false,
+                            }),
+                            ..HighlightStyle::default()
+                        };
+                        (snippet.range.clone(), style)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            });
 
         let list = uniform_list(
             "preview-text",
@@ -838,7 +844,7 @@ impl PreviewPanel {
                             .filter(|line| !line.is_empty())
                             .unwrap_or(" ");
                         // 高亮按行切开；区间越出这一行实际渲染的文字时不画，免得 StyledText 越界。
-                        let highlights: Vec<_> = marks
+                        let mut highlights: Vec<_> = marks
                             .iter()
                             .filter_map(|(mark, style)| {
                                 let start = mark.start.max(row.start);
@@ -847,6 +853,8 @@ impl PreviewPanel {
                                     .then(|| (start - row.start..end - row.start, *style))
                             })
                             .collect();
+                        // 快捷信息可按类型排序，GPUI 的高亮区间仍须按正文位置递增。
+                        highlights.sort_by_key(|(range, _)| range.start);
                         // armored 块用等宽小字、窄内边距，让定长 base64 行整行放得下。
                         div()
                             .h(space((TEXT_ROW_HEIGHT as f32) / 4.))
@@ -939,7 +947,7 @@ impl PreviewPanel {
             .into_any_element()
     }
 
-    /// 纯文本下方的快捷信息区：列出全文识别到的每一段，点一下只复制这一段（按住修饰键时链接、
+    /// 内容下方的快捷信息区：列出全文识别到的每一段，点一下只复制这一段（按住修饰键时链接、
     /// 邮箱是打开），右键在它上方弹出菜单；一行放不下的（多为长链接）折行显示全文。
     /// 片段多时封顶，区内滚动。
     fn snippets(&self, preview: &Preview, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1139,6 +1147,9 @@ impl PreviewPanel {
                         )
                     }),
             )
+            .when(self.snippets_in_words, |body| {
+                body.children(self.snippets(preview, cx))
+            })
             .child(
                 div()
                     .flex()

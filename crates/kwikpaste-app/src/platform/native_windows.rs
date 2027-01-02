@@ -31,6 +31,7 @@ pub struct NativePanel {
     panel: win_panel::Panel,
     /// 本次运行里上次隐藏时的几何；比存档新，存档在后台写盘。
     last: Cell<Option<WindowGeometry>>,
+    other_layout: Cell<Option<WindowGeometry>>,
     /// 系统「文本大小」系数。
     text_scale: Cell<f64>,
     layout: Cell<ListLayout>,
@@ -56,6 +57,7 @@ impl NativePanel {
             // GPUI 在主线程创建窗口，面板永不销毁。
             panel: unsafe { win_panel::Panel::from_raw(handle.hwnd.get()) },
             last: Cell::new(None),
+            other_layout: Cell::new(None),
             text_scale: Cell::new(text_scale),
             layout: Cell::new(layout),
             editing: Cell::new(None),
@@ -90,24 +92,34 @@ impl NativePanel {
         self.panel.set_text_scale(text_scale);
     }
 
-    /// 切换布局：先更新原生最小尺寸，再移动记住的宽度；可见时就地调整，不重新跟随光标。
+    pub fn layout(&self) -> ListLayout {
+        self.layout.get()
+    }
+
+    /// 先记下当前几何，再调整原生窗口下限，避免较宽的新下限改变原布局的尺寸。
     pub fn set_layout(
         &self,
         layout: ListLayout,
         saved: Option<WindowGeometry>,
-    ) -> Option<WindowGeometry> {
+        target: Option<WindowGeometry>,
+    ) -> Option<(Option<WindowGeometry>, WindowGeometry)> {
         let old = self.layout.replace(layout);
         if old == layout {
             return None;
         }
-        self.panel.set_min_logical_size(panel_min_size(layout));
         let visible = self.is_visible();
-        let geometry = if visible {
-            self.geometry()
-        } else {
-            self.last.get().or(saved)
-        }?;
-        let mut geometry = shift_layout_width(geometry, old, layout, self.text_scale.get());
+        let current = if visible { self.geometry() } else { None }
+            .or(self.last.get())
+            .or(saved);
+        let remembered = self.other_layout.replace(current).or(target);
+        self.panel.set_min_logical_size(panel_min_size(layout));
+        let mut geometry = shift_layout_width(
+            current.or(remembered)?,
+            old,
+            layout,
+            self.text_scale.get(),
+            remembered,
+        );
         self.last.set(Some(geometry));
         if visible {
             match self.panel.resize_content((geometry.width, geometry.height)) {
@@ -118,7 +130,7 @@ impl NativePanel {
                 Err(err) => log::warn!("panel layout size could not be applied: {err}"),
             }
         }
-        Some(geometry)
+        Some((current, geometry))
     }
 
     /// 按设置的摆放方式定位：跟随光标（光标所在显示器、光标附近）、居中（光标所在显示器的工作区正中）

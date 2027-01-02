@@ -8,12 +8,13 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Local};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, HighlightStyle, Image,
+    Animation, AnimationExt as _, AnyElement, App, Div, ElementId, HighlightStyle, Hsla, Image,
     ImageSource, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     RenderImage, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window, div,
     img, prelude::FluentBuilder as _, pulsating_between, relative,
 };
 use kwikpaste_core::clipboard::SnippetKind;
+use kwikpaste_core::settings::{CardCorners, Display, DividerStyle, SnippetRows, TimeFormat};
 use kwikpaste_ui::{
     Icon, IconName, KeyHint, KpStyled as _, TooltipExt as _,
     theme::{
@@ -34,7 +35,7 @@ use crate::{
         layout::{ImageBox, LayoutSpec, predict_image_box},
         time_label::time_label,
     },
-    i18n::{t, t_args},
+    i18n::{t, t_args, t_count},
 };
 
 /// 骨架脉动的帧率上限（附录 D §2.1：循环动画限 10 fps）。
@@ -45,6 +46,9 @@ const PULSE_PERIOD: Duration = Duration::from_secs(2);
 /// 渲染卡片需要的环境。
 #[derive(Clone, Copy)]
 pub struct CardEnv {
+    pub display: Display,
+    /// 列表本身的宽度，按设计像素计算，用于按钮与快捷信息溢出。
+    pub width: f32,
     pub tokens: &'static SemanticTokens,
     pub components: &'static ComponentTokens,
     /// 快捷信息按类型的颜色；关掉「快捷信息颜色」时为 `None`。
@@ -66,7 +70,7 @@ pub enum Visual {
 }
 
 /// 卡片的状态标记。
-pub struct CardState {
+pub(super) struct CardState {
     /// 当前项：中性灰底。
     pub active: bool,
     /// 指针在卡片上：铺一层悬停底色。
@@ -110,6 +114,8 @@ pub struct CardState {
 pub enum SnippetEvent {
     /// 左键点了：按「点击」设置复制或粘贴这一段。
     Pick(Arc<str>),
+    /// 查看卡片放不下的快捷信息。
+    More,
     /// 中键点了链接 / 邮箱，或按住修饰键左键点了：直接打开。
     Open(Arc<str>, SnippetKind),
     /// 指针进出这一块：右键菜单按指针下的那一块给出动作。
@@ -126,6 +132,47 @@ pub type SnippetHandler = Rc<dyn Fn(SnippetEvent, &mut Window, &mut App)>;
 /// 链接正文被点了。
 pub type LinkHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// 偏好页只渲染样式，不接入复制、粘贴、打开文件、拖动和历史查询。
+pub(crate) fn sample(
+    env: &CardEnv,
+    item: &ListItem,
+    index: usize,
+    image: Option<Visual>,
+    actions: Option<AnyElement>,
+    window: &Window,
+) -> AnyElement {
+    let active = index == 0;
+    let hovered = actions.is_some();
+    card(
+        env,
+        item,
+        index,
+        CardState {
+            active,
+            hovered,
+            effects: Effects::settled(hovered, item.is_favorite),
+            image,
+            app_icon: None,
+            file_icons: Vec::new(),
+            show_original: false,
+            hint: None,
+            checked: false,
+            favorite: item.is_favorite,
+            after_highlight: index == 1,
+            actions,
+            checkbox: None,
+            on_snippet: None,
+            on_link: None,
+            position: index + 1,
+            set_size: 1,
+            dragged: false,
+            lifted: false,
+        },
+        window,
+    )
+    .into_any_element()
+}
+
 /// 这一行会不会铺底色（当前项、悬停或勾选）。
 pub fn is_highlighted(active: bool, hovered: bool, checked: bool) -> bool {
     active || hovered || checked
@@ -134,13 +181,48 @@ pub fn is_highlighted(active: bool, hovered: bool, checked: bool) -> bool {
 /// 超过这个长度的片段（多为链接）大概率会被截断，悬停时补一个完整内容的提示（1.x 同）。
 const SNIPPET_TOOLTIP_MIN_CHARS: usize = 32;
 
+pub fn card_radius(display: Display) -> gpui::Rems {
+    match display.corners {
+        CardCorners::Small => radius::SM,
+        CardCorners::Standard => radius::LG,
+        CardCorners::Large => space(3.5),
+    }
+}
+
+impl CardEnv {
+    fn divider(&self) -> Hsla {
+        match self.display.divider {
+            DividerStyle::None => kwikpaste_ui::theme::transparent(),
+            DividerStyle::Standard => self.tokens.border.divider,
+            DividerStyle::Strong => self.tokens.border.strong,
+        }
+    }
+
+    /// 正文字号沿用系统文本缩放，保持工具栏和其他小字的尺寸。
+    fn body(&self) -> Div {
+        div()
+            .text_size(space(self.layout.body_font / 4.))
+            .line_height(space(self.layout.line_height / 4.))
+    }
+
+    pub fn available_width(&self) -> f32 {
+        (self.width - 2. * (self.layout.item_padding_x + self.layout.card_padding_x + 1.)).max(1.)
+    }
+}
+
 /// 一行卡片（含外层间距）。返回的元素带 id，调用方再挂交互。
-pub fn card(
+pub(super) fn card(
     env: &CardEnv,
     item: &ListItem,
     index: usize,
     mut state: CardState,
+    window: &Window,
 ) -> gpui::Stateful<Div> {
+    let mut row_env = *env;
+    if state.active && env.display.expand_selected {
+        row_env.layout.text_max_lines = 8;
+    }
+    let env = &row_env;
     let tokens = env.tokens;
     let layout = &env.layout;
     let links = state.on_link.is_some();
@@ -156,12 +238,23 @@ pub fn card(
     let highlighted = is_highlighted(state.active, state.hovered, state.checked);
     let divider = !layout.seamless && state.position > 1 && !highlighted && !state.after_highlight;
     // 分隔线左端与正文对齐：紧凑密度的正文在 16 px 来源图标右侧。
-    let divider_left = layout.item_padding_x
-        + layout.card_padding_x
-        + if layout.header_row {
+    let divider_left = layout.item_padding_x + layout.card_padding_x + layout.inline_icon_width();
+    let has_icon = layout.show_source || hint.is_some();
+    let snippet_width = env.available_width()
+        - if layout.header_row || item.quick_snippets.is_empty() {
             0.
         } else {
-            16. + layout.body_gap
+            let time = visible_time(env, item)
+                .map_or(0., |label| text_width(&label, window) + layout.body_gap);
+            let source = if has_icon { 16. + layout.body_gap } else { 0. };
+            let kind = if layout.show_type {
+                text_width(&type_label(item.type_key()), window) + 20.
+            } else {
+                0.
+            };
+            let markers =
+                (usize::from(favorite) + usize::from(pinned) + usize::from(sensitive)) as f32;
+            time + source + kind + markers * 20. + if checkbox.is_some() { 28. } else { 0. }
         };
 
     // 条目是扁平的行：平时没有底色和描边，悬停、当前项（中性灰）、勾选（淡主色）时才铺一层
@@ -186,18 +279,20 @@ pub fn card(
         .py(space((layout.card_padding_y) / 4.))
         .px(space((layout.card_padding_x) / 4.))
         .when(layout.seamless, |frame| {
-            frame.border_b_1().border_color(tokens.border.divider)
+            frame.border_b_1().border_color(env.divider())
         })
         // 卡片风格保留 1 px 的透明描边：行高估算里算了这圈描边。
         .when(!layout.seamless, |frame| {
             frame
                 .border_1()
                 .border_color(kwikpaste_ui::theme::transparent())
-                .rounded(radius::LG)
+                .rounded(card_radius(env.display))
         })
         .when_some(highlight, |frame, highlight| frame.bg(highlight))
         .when(lifted, |frame| {
-            frame.rounded(radius::LG).shadow(tokens.shadow.float())
+            frame
+                .rounded(card_radius(env.display))
+                .shadow(tokens.shadow.float())
         });
 
     frame = if layout.header_row {
@@ -221,19 +316,38 @@ pub fn card(
                 status_marks(tokens, favorite, pinned, sensitive, effects),
             ))
             .child(body)
-            .children(snippets(env, item, links, on_snippet))
+            .children(snippets(
+                env,
+                item,
+                links,
+                on_snippet,
+                snippet_width,
+                window,
+            ))
     } else {
         frame
             .items_start()
             .gap(space((layout.body_gap) / 4.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(space((20.) / 4.))
-                    .items_center()
-                    .child(hinted_icon(env, item, hint, state.app_icon)),
-            )
+            .when(has_icon, |frame| {
+                frame.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .h(space(layout.line_height / 4.))
+                        .items_center()
+                        .child(hinted_icon(env, item, hint, state.app_icon)),
+                )
+            })
+            .when(layout.show_type, |frame| {
+                frame.child(
+                    div()
+                        .flex()
+                        .h(space(layout.line_height / 4.))
+                        .items_center()
+                        .kp_text(TextSize::Xs)
+                        .child(type_tag(env, item.type_key())),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -242,21 +356,19 @@ pub fn card(
                     .min_w_0()
                     .gap(space((2.) / 4.))
                     .child(body)
-                    .children(snippets(env, item, links, on_snippet)),
+                    .children(snippets(
+                        env,
+                        item,
+                        links,
+                        on_snippet,
+                        snippet_width,
+                        window,
+                    )),
             )
             .when(favorite || pinned || sensitive, |frame| {
                 frame.child(status_marks(tokens, favorite, pinned, sensitive, effects))
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(space((20.) / 4.))
-                    .items_center()
-                    .kp_text(TextSize::Xs)
-                    .text_color(tokens.text.muted)
-                    .child(SharedString::from(time_label(item.created_at, &env.now))),
-            )
+            .when_some(time_element(env, item), |frame, time| frame.child(time))
             .when_some(checkbox, |frame, checkbox| {
                 frame.child(
                     div()
@@ -316,7 +428,7 @@ pub fn card(
                     .left(space((divider_left) / 4.))
                     .right(space((layout.item_padding_x + layout.card_padding_x) / 4.))
                     .h(gpui::px(1.))
-                    .bg(tokens.border.divider),
+                    .bg(env.divider()),
             )
         })
         .child(frame)
@@ -336,7 +448,7 @@ pub fn placeholder(env: &CardEnv) -> AnyElement {
     let line = |width: f32| {
         div()
             .flex()
-            .h(space((20.) / 4.))
+            .h(space(layout.line_height / 4.))
             .items_center()
             .child(bar(relative(width)))
     };
@@ -358,13 +470,13 @@ pub fn placeholder(env: &CardEnv) -> AnyElement {
         .py(space((layout.card_padding_y) / 4.))
         .px(space((layout.card_padding_x) / 4.))
         .border_color(if layout.seamless {
-            tokens.border.divider
+            env.divider()
         } else {
             kwikpaste_ui::theme::transparent()
         })
         .when(layout.seamless, |frame| frame.border_b_1())
         .when(!layout.seamless, |frame| {
-            frame.border_1().rounded(radius::LG)
+            frame.border_1().rounded(card_radius(env.display))
         });
     let frame = if layout.header_row {
         frame.flex_col().gap(space((layout.body_gap) / 4.)).child(
@@ -373,21 +485,16 @@ pub fn placeholder(env: &CardEnv) -> AnyElement {
                 .h(space((layout.header_height) / 4.))
                 .items_center()
                 .gap(space(1.))
-                .child(icon)
-                .child(bar(space((64.) / 4.).into())),
+                .when(layout.show_source, |line| line.child(icon))
+                .when(layout.show_type, |line| {
+                    line.child(bar(space((64.) / 4.).into()))
+                }),
         )
     } else {
         frame
             .items_start()
             .gap(space((layout.body_gap) / 4.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .h(space((20.) / 4.))
-                    .items_center()
-                    .child(icon),
-            )
+            .when(layout.show_source, |frame| frame.child(icon))
     };
 
     div()
@@ -399,8 +506,9 @@ pub fn placeholder(env: &CardEnv) -> AnyElement {
 
 /// 卡片要显示的图片：缩略图（图片记录）或单图文件记录的原图；返回（路径，显示框）。
 pub fn image_target(item: &ListItem, layout: &LayoutSpec) -> Option<ImageTarget> {
-    match item.kind {
+    let mut target = match item.kind {
         ItemKind::Image => Some(ImageTarget {
+            crop: false,
             path: item.image_thumbnail_path.clone(),
             modified: None,
             file_name: Some(item.content.clone()),
@@ -411,6 +519,7 @@ pub fn image_target(item: &ListItem, layout: &LayoutSpec) -> Option<ImageTarget>
         ItemKind::Files if item.files_preview_kind == Some(FilesPreview::ImagePreview) => {
             let row = item.file_rows().first()?;
             Some(ImageTarget {
+                crop: false,
                 path: Some(row.path.clone()),
                 modified: row.modified,
                 file_name: None,
@@ -418,11 +527,18 @@ pub fn image_target(item: &ListItem, layout: &LayoutSpec) -> Option<ImageTarget>
             })
         }
         _ => None,
+    }?;
+    // 超过三倍纵横比才截取上部。宽度与普通横图接近，不参与大图原件和复制路径。
+    if layout.crop_long_images && target.display.height > 3. * target.display.width {
+        target.display.width = (target.display.height * 1.25).round();
+        target.crop = true;
     }
+    Some(target)
 }
 
 /// 卡片图片区的数据来源。
 pub struct ImageTarget {
+    pub crop: bool,
     /// 已知的图片文件路径；图片记录还没有缩略图时为空。
     pub path: Option<Arc<str>>,
     /// 可变原文件的修改时间；捕获图片的缩略图为空。
@@ -437,6 +553,53 @@ fn is_wetype_origin(item: &ListItem) -> bool {
     item.origin_device_id
         .as_deref()
         .is_some_and(|id| id.starts_with("wetype:"))
+}
+
+/// 一周内按分钟、小时或天计。过旧和时钟偏差的记录使用精确日期。
+fn relative_time(created_at: DateTime<chrono::Utc>, now: &DateTime<Local>) -> SharedString {
+    let age = now.signed_duration_since(created_at);
+    match age.num_seconds() {
+        0..60 => t("clipboard:age.now"),
+        60..3600 => t_count("clipboard:age.minutes", age.num_minutes(), &[]),
+        3600..86400 => t_count("clipboard:age.hours", age.num_hours(), &[]),
+        86400..604800 => t_count("clipboard:age.days", age.num_days(), &[]),
+        _ => time_label(created_at, now).into(),
+    }
+}
+
+fn visible_time(env: &CardEnv, item: &ListItem) -> Option<SharedString> {
+    match env.layout.time {
+        TimeFormat::Hidden => None,
+        TimeFormat::Exact => Some(time_label(item.created_at, &env.now).into()),
+        TimeFormat::Relative => Some(relative_time(item.created_at, &env.now)),
+    }
+}
+
+/// 悬停相对时间时给出完整的本地日期，精确时间仍沿用既有格式。
+fn time_element(env: &CardEnv, item: &ListItem) -> Option<AnyElement> {
+    let label = visible_time(env, item)?;
+    Some(
+        div()
+            .id("card-time")
+            .flex_none()
+            .flex()
+            .items_center()
+            .kp_text(TextSize::Xs)
+            .text_color(env.tokens.text.muted)
+            .when(!env.layout.header_row, |node| {
+                node.h(space(env.layout.line_height / 4.))
+            })
+            .child(label)
+            .when(env.layout.time == TimeFormat::Relative, |node| {
+                node.kp_tooltip(
+                    item.created_at
+                        .with_timezone(&Local)
+                        .format("%Y-%m-%d %H:%M")
+                        .to_string(),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 fn meta(
@@ -475,9 +638,13 @@ fn meta(
                 .items_center()
                 .gap(space((6.) / 4.))
                 .overflow_hidden()
-                .child(hinted_icon(env, item, hint, app_icon_state))
-                .child(type_tag(env, item.type_key()))
-                .children(origin.map(|origin| {
+                .when(env.layout.show_source || hint.is_some(), |node| {
+                    node.child(hinted_icon(env, item, hint, app_icon_state))
+                })
+                .when(env.layout.show_type, |node| {
+                    node.child(type_tag(env, item.type_key()))
+                })
+                .children(origin.filter(|_| env.layout.show_source).map(|origin| {
                     div()
                         .min_w_0()
                         .truncate()
@@ -493,13 +660,7 @@ fn meta(
                 .items_center()
                 .gap(space((6.) / 4.))
                 .when(!has_actions, |side| side.child(marks))
-                .when(!has_actions, |side| {
-                    side.child(
-                        div()
-                            .flex_none()
-                            .child(SharedString::from(time_label(item.created_at, &env.now))),
-                    )
-                })
+                .when(!has_actions, |side| side.children(time_element(env, item)))
                 .children(actions)
                 .children(checkbox),
         )
@@ -657,7 +818,31 @@ fn content(env: &CardEnv, item: &ListItem, index: usize, state: &mut CardState) 
     if let Some(note) = &item.note
         && !state.show_original
     {
-        return note_annotation(env, note);
+        let title = note_annotation(env, note);
+        if env.display.note_summary && !item.is_sensitive {
+            let summary = match item.kind {
+                ItemKind::Text => item.summary.clone(),
+                ItemKind::Files => item.file_rows().first().map(|row| row.name.clone()),
+                ItemKind::Image => Some(Arc::from(type_label(TypeKey::Image).as_ref())),
+            };
+            if let Some(text) = summary.filter(|text| !text.is_empty()) {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(space(0.5))
+                    .min_w_0()
+                    .child(title)
+                    .child(
+                        div()
+                            .kp_text(TextSize::Xs)
+                            .text_color(env.tokens.text.secondary)
+                            .truncate()
+                            .child(shared(&text)),
+                    )
+                    .into_any_element();
+            }
+        }
+        return title;
     }
 
     match item.kind {
@@ -703,6 +888,18 @@ fn shared(text: &Arc<str>) -> SharedString {
     SharedString::from(text)
 }
 
+/// 只折叠多段网址的中段，保留协议、完整主机和尾段。点击、复制依旧按原记录处理。
+fn short_link(text: &str) -> Option<SharedString> {
+    let (scheme, rest) = text.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let path = path.split(['?', '#']).next()?.trim_end_matches('/');
+    let (prefix, tail) = path.rsplit_once('/')?;
+    if host.is_empty() || host.contains('@') || prefix.chars().count() < 4 || tail.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{host}/…/{tail}").into())
+}
+
 fn text_body(env: &CardEnv, item: &ListItem, on_link: Option<LinkHandler>) -> AnyElement {
     let tokens = env.tokens;
     if item.sub_kind == Some(SubKind::Color)
@@ -713,7 +910,8 @@ fn text_body(env: &CardEnv, item: &ListItem, on_link: Option<LinkHandler>) -> An
             .flex()
             .items_center()
             .gap(space((8.) / 4.))
-            .kp_text(TextSize::Sm)
+            .text_size(space(env.layout.body_font / 4.))
+            .line_height(space(env.layout.line_height / 4.))
             .child(
                 div()
                     .size(space((16.) / 4.))
@@ -727,12 +925,20 @@ fn text_body(env: &CardEnv, item: &ListItem, on_link: Option<LinkHandler>) -> An
             .into_any_element();
     }
 
-    let summary = item.summary.as_ref().map(shared).unwrap_or_default();
+    let mut summary = item.summary.as_ref().map(shared).unwrap_or_default();
+    if env.display.shorten_links
+        && item.link_sub_kind() == Some(SubKind::Url)
+        && !item.is_sensitive
+        && let Some(short) = short_link(&summary)
+    {
+        summary = short;
+    }
     let link = on_link.filter(|_| item.link_sub_kind().is_some());
     let Some(on_link) = link else {
         return div()
             .w_full()
-            .kp_text(TextSize::Sm)
+            .text_size(space(env.layout.body_font / 4.))
+            .line_height(space(env.layout.line_height / 4.))
             .line_clamp(env.layout.text_max_lines)
             .text_ellipsis()
             .child(summary)
@@ -745,7 +951,8 @@ fn text_body(env: &CardEnv, item: &ListItem, on_link: Option<LinkHandler>) -> An
         .id("card-link")
         .self_start()
         .max_w_full()
-        .kp_text(TextSize::Sm)
+        .text_size(space(env.layout.body_font / 4.))
+        .line_height(space(env.layout.line_height / 4.))
         .line_clamp(env.layout.text_max_lines)
         .text_ellipsis()
         .text_color(tokens.accent.text)
@@ -778,7 +985,8 @@ fn translation_block(env: &CardEnv, item: &ListItem) -> Option<AnyElement> {
             .flex()
             .items_start()
             .gap(space(1.))
-            .kp_text(TextSize::Sm)
+            .text_size(space(env.layout.body_font / 4.))
+            .line_height(space(env.layout.line_height / 4.))
             .text_color(color)
             .child(
                 div().flex_none().pt(space((3.) / 4.)).child(
@@ -804,7 +1012,8 @@ fn note_annotation(env: &CardEnv, note: &Arc<str>) -> AnyElement {
         .flex()
         .items_start()
         .gap(space(1.))
-        .kp_text(TextSize::Sm)
+        .text_size(space(env.layout.body_font / 4.))
+        .line_height(space(env.layout.line_height / 4.))
         .child(
             div().flex_none().pt(space((3.) / 4.)).child(
                 Icon::new(IconName::NotebookPen)
@@ -877,7 +1086,23 @@ fn image_body(
                             .rounded(radius::SM)
                             .border_1()
                             .border_color(tokens.border.divider),
-                    ),
+                    )
+                    .when(target.crop, |tile| {
+                        tile.overflow_hidden().child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .right_0()
+                                .flex()
+                                .items_center()
+                                .rounded(radius::SM)
+                                .px(space(1.))
+                                .kp_text(TextSize::Xs)
+                                .bg(tokens.surface.overlay)
+                                .text_color(tokens.text.secondary)
+                                .child(t("clipboard:longImage")),
+                        )
+                    }),
             )
             .into_any_element(),
         Visual::Failed => div()
@@ -969,13 +1194,23 @@ fn image_text_line(env: &CardEnv, snippet: &TextSnippet) -> AnyElement {
 fn files_body(env: &CardEnv, rows: &[FileRow], file_icons: &[Option<Visual>]) -> AnyElement {
     let tokens = env.tokens;
 
-    div()
+    env.body()
         .flex()
         .flex_col()
         .gap(space(1.))
-        .kp_text(TextSize::Sm)
         .children(rows.iter().enumerate().map(|(index, row)| {
             let icon_state = file_icons.get(index).and_then(Option::clone);
+            let label = if env.display.file_parent {
+                row.path
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .nth(1)
+                    .filter(|name| !name.is_empty())
+                    .map(|parent| SharedString::from(format!("{parent} / {}", row.name)))
+            } else {
+                None
+            }
+            .unwrap_or_else(|| shared(&row.name));
             div()
                 .flex()
                 .items_center()
@@ -996,122 +1231,216 @@ fn files_body(env: &CardEnv, rows: &[FileRow], file_icons: &[Option<Visual>]) ->
                     div()
                         .min_w_0()
                         .truncate()
+                        .text_ellipsis_start()
                         .when(!row.exists, |name| {
                             name.line_through()
                                 .text_decoration_color(tokens.text.primary)
                         })
-                        .child(shared(&row.name)),
+                        .child(label),
                 )
         }))
         .into_any_element()
 }
 
-/// 卡片下方的快捷信息：一行放得下的片段，放不下的整个隐藏（1.x `QuickSnippets`）。
+/// 宽度换回列表设计像素。用当前字体度量中英文和 emoji，避免按字符数猜宽度。
+fn text_width(text: &str, window: &Window) -> f32 {
+    super::header::chip_text_width(text, window).as_f32() * 16. / window.rem_size().as_f32()
+}
+
+/// 用两轮排版判断是否需要给末尾的 +N 留位。只缩短每行第一个超长片段。
+fn chip_widths(widths: &[f32], available: f32, rows: usize) -> Vec<f32> {
+    let pack = |reserve: f32| {
+        let mut sizes = Vec::new();
+        let mut row = 1;
+        let mut used = 0.;
+        for &width in widths {
+            if used > 0. && used + width > available {
+                row += 1;
+                used = 0.;
+            }
+            if row > rows {
+                break;
+            }
+            let limit = if row == rows {
+                available - reserve
+            } else {
+                available
+            };
+            if limit < 24. || (used > 0. && used + width > limit) {
+                break;
+            }
+            let width = width.min(limit);
+            sizes.push(width);
+            used += width + 4.;
+        }
+        sizes
+    };
+    let sizes = pack(0.);
+    if sizes.len() == widths.len() {
+        sizes
+    } else {
+        pack(38.)
+    }
+}
+
+/// 卡片下方的快捷信息，溢出数只统计已提取的片段。
 /// `links` 时链接、邮箱显示成链接，点了打开。
 fn snippets(
     env: &CardEnv,
     item: &ListItem,
     links: bool,
     on_pick: Option<SnippetHandler>,
+    width: f32,
+    window: &Window,
 ) -> Option<AnyElement> {
-    if item.quick_snippets.is_empty() {
+    if item.quick_snippets.is_empty()
+        || !env.display.quick_snippets
+        || env.display.snippet_rows == SnippetRows::Preview
+    {
         return None;
     }
     let tokens = env.tokens;
+    let rows = if env.display.snippet_rows == SnippetRows::Two {
+        2
+    } else {
+        1
+    };
+    let widths: Vec<_> = item
+        .quick_snippets
+        .iter()
+        .map(|s| {
+            text_width(&s.text, window).ceil()
+                + 18.
+                + if env.snippet_colors.is_some() {
+                    12.
+                } else {
+                    0.
+                }
+        })
+        .collect();
+    let sizes = chip_widths(&widths, width.floor() - 2., rows);
+    let extra = item.quick_snippets.len().saturating_sub(sizes.len());
+    let more = on_pick.clone();
     Some(
         div()
             .flex()
             .flex_wrap()
-            .h(space((24.) / 4.))
+            .max_h(space(if rows == 2 { 13. } else { 6. }))
             .gap(space(1.))
             .overflow_hidden()
-            .children(
-                item.quick_snippets
-                    .iter()
-                    .enumerate()
-                    .map(|(index, snippet)| {
-                        let text: Arc<str> = Arc::from(snippet.text.as_str());
-                        let long = text.chars().nth(SNIPPET_TOOLTIP_MIN_CHARS - 1).is_some();
-                        let openable = snippet_open_url(snippet.kind, &snippet.text).is_some();
-                        let open = links && openable;
-                        let chip = div()
-                            .id(ElementId::NamedInteger("snippet".into(), index as u64))
-                            .flex()
-                            .h(space((24.) / 4.))
-                            .max_w_full()
-                            .items_center()
-                            .px(space((8.) / 4.))
-                            .rounded(radius::MD)
-                            .bg(tokens.fill.subtle)
-                            .kp_text(TextSize::Xs)
-                            .text_color(tokens.text.secondary)
-                            .when_some(env.snippet_colors, |chip, colors| {
-                                chip.gap(space(1.5))
-                                    .child(snippet_dot(snippet_color(&colors, snippet.kind)))
-                            })
-                            // 提示挂在内容上：它自己要 `on_hover`，和小块的悬停（右键菜单认它）分开。
-                            .child(
-                                div()
-                                    .id(ElementId::NamedInteger(
-                                        "snippet-text".into(),
-                                        index as u64,
-                                    ))
-                                    .truncate()
-                                    .when(open, |text| {
-                                        text.text_color(tokens.accent.text).underline()
-                                    })
-                                    .child(SharedString::from(&text))
-                                    .when(long && on_pick.is_some(), |label| {
-                                        label.kp_tooltip(SharedString::from(&text))
-                                    }),
-                            );
-                        let Some(on_pick) = on_pick.clone() else {
-                            return chip.into_any_element();
-                        };
-                        let kind = snippet.kind;
-                        let on_hover = on_pick.clone();
-                        let hover_text = text.clone();
-                        let on_open = on_pick.clone();
-                        let open_text = text.clone();
+            .children(item.quick_snippets.iter().zip(sizes).enumerate().map(
+                |(index, (snippet, width))| {
+                    let text: Arc<str> = Arc::from(snippet.text.as_str());
+                    let long = text.chars().nth(SNIPPET_TOOLTIP_MIN_CHARS - 1).is_some();
+                    let openable = snippet_open_url(snippet.kind, &snippet.text).is_some();
+                    let open = links && openable;
+                    let chip = div()
+                        .id(ElementId::NamedInteger("snippet".into(), index as u64))
+                        .flex()
+                        .w(space(width / 4.))
+                        .flex_none()
+                        .h(space((24.) / 4.))
+                        .max_w_full()
+                        .items_center()
+                        .px(space((8.) / 4.))
+                        .rounded(radius::MD)
+                        .bg(tokens.fill.subtle)
+                        .kp_text(TextSize::Xs)
+                        .text_color(tokens.text.secondary)
+                        .when_some(env.snippet_colors, |chip, colors| {
+                            chip.gap(space(1.5))
+                                .child(snippet_dot(snippet_color(&colors, snippet.kind)))
+                        })
+                        // 提示挂在内容上：它自己要 `on_hover`，和小块的悬停（右键菜单认它）分开。
+                        .child(
+                            div()
+                                .id(ElementId::NamedInteger("snippet-text".into(), index as u64))
+                                .truncate()
+                                .when(open, |text| text.text_color(tokens.accent.text).underline())
+                                .child(SharedString::from(&text))
+                                .when(long && on_pick.is_some(), |label| {
+                                    label.kp_tooltip(SharedString::from(&text))
+                                }),
+                        );
+                    let Some(on_pick) = on_pick.clone() else {
+                        return chip.into_any_element();
+                    };
+                    let kind = snippet.kind;
+                    let on_hover = on_pick.clone();
+                    let hover_text = text.clone();
+                    let on_open = on_pick.clone();
+                    let open_text = text.clone();
 
-                        // 按下时拦住事件，不触发卡片的选中、单击粘贴和双击粘贴（1.x `SnippetChip`）。
-                        chip.cursor_pointer()
-                            .hover(|style| {
-                                style
-                                    .bg(tokens.fill.default)
-                                    .text_color(tokens.text.primary)
-                            })
-                            .on_hover(move |hovered, window, cx| {
-                                let event = SnippetEvent::Hover {
-                                    text: hover_text.clone(),
-                                    kind,
-                                    hovered: *hovered,
-                                };
-                                on_hover(event, window, cx);
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .when(openable, |chip| {
-                                chip.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    on_open(
-                                        SnippetEvent::Open(open_text.clone(), kind),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                            })
-                            .on_click(move |_, window, cx| {
+                    // 按下时拦住事件，不触发卡片的选中、单击粘贴和双击粘贴（1.x `SnippetChip`）。
+                    chip.cursor_pointer()
+                        .hover(|style| {
+                            style
+                                .bg(tokens.fill.default)
+                                .text_color(tokens.text.primary)
+                        })
+                        .on_hover(move |hovered, window, cx| {
+                            let event = SnippetEvent::Hover {
+                                text: hover_text.clone(),
+                                kind,
+                                hovered: *hovered,
+                            };
+                            on_hover(event, window, cx);
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(openable, |chip| {
+                            chip.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                                 cx.stop_propagation();
-                                let event = if open {
-                                    SnippetEvent::Open(text.clone(), kind)
-                                } else {
-                                    SnippetEvent::Pick(text.clone())
-                                };
-                                on_pick(event, window, cx);
+                                on_open(SnippetEvent::Open(open_text.clone(), kind), window, cx);
                             })
-                            .into_any_element()
-                    }),
-            )
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            let event = if open {
+                                SnippetEvent::Open(text.clone(), kind)
+                            } else {
+                                SnippetEvent::Pick(text.clone())
+                            };
+                            on_pick(event, window, cx);
+                        })
+                        .into_any_element()
+                },
+            ))
+            .when(extra > 0, |row| {
+                row.child(
+                    div()
+                        .id("more-snippets")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .h(space(6.))
+                        .w(space(8.5))
+                        .max_w_full()
+                        .rounded(radius::MD)
+                        .bg(tokens.fill.subtle)
+                        .kp_text(TextSize::Xs)
+                        .text_color(tokens.text.secondary)
+                        .child(SharedString::from(format!("+{extra}")))
+                        .when_some(more, |button, handler| {
+                            button
+                                .cursor_pointer()
+                                .role(gpui::Role::Button)
+                                .aria_label(crate::i18n::t_count(
+                                    "clipboard:moreSnippets",
+                                    extra as i64,
+                                    &[],
+                                ))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    handler(SnippetEvent::More, window, cx);
+                                })
+                        }),
+                )
+            })
             .into_any_element(),
     )
 }
@@ -1203,9 +1532,29 @@ mod tests {
     use super::{note_line, snippet_open_url};
 
     #[test]
+    fn overflow_reserves_room_and_chips_use_both_rows() {
+        assert_eq!(super::chip_widths(&[50., 50.], 104., 1), vec![50., 50.]);
+        assert_eq!(super::chip_widths(&[90., 50., 60.], 110., 1), vec![72.]);
+        assert_eq!(
+            super::chip_widths(&[180., 50., 50.], 110., 2),
+            vec![110., 50., 50.]
+        );
+        assert!(super::chip_widths(&[80., 80.], 40., 1).is_empty());
+    }
+
+    #[test]
     fn multi_line_notes_join_into_one_line() {
         assert_eq!(note_line("ty\n tongyi \n\n"), "ty / tongyi");
         assert_eq!(note_line("备注"), "备注");
+    }
+
+    #[test]
+    fn compact_url_keeps_the_real_authority() {
+        assert_eq!(
+            super::short_link("https://docs.example.org/help/long/item?q=123").as_deref(),
+            Some("https://docs.example.org/…/item")
+        );
+        assert!(super::short_link("https://example.org@evil.example/folder/item").is_none());
     }
 
     #[test]

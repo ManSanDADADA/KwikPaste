@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod core_host;
+mod fonts;
 mod gallery;
 mod health;
 mod i18n;

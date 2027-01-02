@@ -500,7 +500,8 @@ impl Core {
         self.hop(async move {
             let pool = core.0.db.pool().await;
             let mut query = query;
-            let clipboard = core.0.settings.snapshot().clipboard;
+            let mut clipboard = core.0.settings.snapshot().clipboard;
+            clipboard.display = clipboard.display_for(query.group_id.as_deref());
             query.ocr_enabled = core.ocr_enabled();
             let (rows, total) = db::items::query_items_page(&pool, &query).await?;
             let ctx = core.list_context(&pool, &clipboard);

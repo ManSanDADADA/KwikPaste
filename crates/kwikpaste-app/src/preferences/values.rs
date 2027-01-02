@@ -1,7 +1,7 @@
 //! 设置值的读取与补丁：按点分路径在 `settings.json` 形状的 JSON 里取值，把控件的新值做成
 //! `Core::update_settings` 吃的深层补丁（1.x `services/preferenceSettings.ts`）。
 
-use kwikpaste_core::settings::{CustomListLayout, ListDensity, Settings};
+use kwikpaste_core::settings::{CustomListLayout, Settings};
 use serde_json::{Map, Value, json};
 
 /// 采集类型：勾选框的显示顺序，与 `clipboard.capture` 的五个开关同名。
@@ -79,28 +79,12 @@ pub fn capture_kinds_patch(selected: &[&str]) -> Value {
     json!({ "clipboard": { "capture": Value::Object(kinds) } })
 }
 
-/// 三档预设换算成自定义尺寸（舒适 / 标准 / 紧凑）。
-fn preset_layout(density: ListDensity) -> Option<CustomListLayout> {
-    let (header_row, item_gap, padding_y) = match density {
-        ListDensity::Comfortable => (true, 12, 8),
-        ListDensity::Standard => (true, 8, 6),
-        ListDensity::Compact => (false, 4, 4),
-        ListDensity::Custom => return None,
-    };
-
-    Some(CustomListLayout {
-        header_row,
-        item_gap,
-        padding_y,
-    })
-}
-
 /// 从预设档位切到「自定义」：没调过的自定义尺寸从刚才的档位起步，界面不会先跳回默认值；
 /// 调过的原样保留。
 pub fn custom_density_seed(settings: &Settings) -> Option<Value> {
     let display = &settings.clipboard.display;
     let untouched = display.custom_layout == CustomListLayout::default();
-    let preset = preset_layout(display.density).filter(|_| untouched)?;
+    let preset = display.density.preset().filter(|_| untouched)?;
 
     Some(json!({ "clipboard": { "display": { "customLayout": preset } } }))
 }
@@ -108,6 +92,7 @@ pub fn custom_density_seed(settings: &Settings) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kwikpaste_core::settings::ListDensity;
 
     #[test]
     fn values_are_read_by_path() {
@@ -164,7 +149,7 @@ mod tests {
         assert_eq!(
             custom_density_seed(&settings),
             Some(json!({"clipboard": {"display": {"customLayout": {
-                "headerRow": false, "itemGap": 4, "paddingY": 4
+                "basedOn": "compact", "headerRow": false, "itemGap": 4, "paddingY": 4
             }}}}))
         );
 

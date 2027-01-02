@@ -68,6 +68,9 @@ fn change_and_reset_storage_location_move_data_and_rebase_every_store() {
         .join("ocr/1.0.0")
         .join(crate::extensions::executable_name("ocr").unwrap());
     fs::write(ext_dir.join("ocr/state/data"), b"machine-local").unwrap();
+    let font = fixture.paths.fonts_dir().join("test.ttf");
+    fs::create_dir_all(fixture.paths.fonts_dir()).unwrap();
+    fs::write(&font, b"font").unwrap();
 
     block_on(core.update_settings(json!({"appearance": {"theme": "dark"}}))).unwrap();
     let text_id = store(&core, text("moved with the data dir"));
@@ -84,13 +87,15 @@ fn change_and_reset_storage_location_move_data_and_rebase_every_store() {
     assert!(result.storage_usage.database_bytes > 0);
     assert!(custom.join("db").join("clipboard.db").is_file());
     assert!(custom.join(".kwikpaste-storage.json").is_file());
-    // 启动锚点会保留本机扩展二进制文件、自有状态和同步身份。
+    // 启动锚点会保留本机扩展、下载字体和同步身份。
     let mut left: Vec<_> = fs::read_dir(&default_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    assert_eq!(left, ["extensions", "storage.json", "sync"]);
+    assert_eq!(left, ["extensions", "fonts", "storage.json", "sync"]);
+    assert_eq!(fs::read(&font).unwrap(), b"font");
+    assert!(!custom.join("fonts").exists());
     assert!(ext_exe.is_file());
     assert_eq!(
         fs::read(ext_dir.join("ocr/state/data")).unwrap(),
@@ -133,6 +138,7 @@ fn change_and_reset_storage_location_move_data_and_rebase_every_store() {
     let reset = block_on(core.reset_storage_location()).unwrap();
     assert!(!reset.location.is_custom);
     assert!(!custom.exists());
+    assert_eq!(fs::read(&font).unwrap(), b"font");
     assert!(ext_exe.is_file());
     assert_eq!(
         fs::read(ext_dir.join("ocr/state/data")).unwrap(),

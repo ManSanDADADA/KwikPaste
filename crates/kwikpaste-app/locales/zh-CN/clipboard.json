@@ -3,6 +3,12 @@
     "groupBar": "剪贴板分组",
     "list": "剪贴板历史"
   },
+  "age": {
+    "days": "{{count}} 天前",
+    "hours": "{{count}} 小时前",
+    "minutes": "{{count}} 分钟前",
+    "now": "刚刚"
+  },
   "content": {
     "empty": "内容不能为空",
     "richWarning": "保存后将变为纯文本，原有的 HTML/RTF 格式会被去掉。",
@@ -100,6 +106,7 @@
     "updateAvailable": "有新版本 v{{version}}，点击更新",
     "updateBadge": "新版本"
   },
+  "longImage": "长图",
   "menu": {
     "addNote": "添加备注",
     "copy": "复制",
@@ -130,6 +137,8 @@
     "unpinItem": "取消置顶",
     "viewImage": "查看大图"
   },
+  "moreActions": "更多动作",
+  "moreSnippets": "查看其余 {{count}} 条快捷信息",
   "note": {
     "placeholder": "为这条记录添加备注…",
     "title": "编辑备注"
@@ -199,6 +208,12 @@
     "toggleRange": "切换全部 / 收藏",
     "translateSelected": "翻译选中项",
     "viewItem": "查看大图 / 编辑文本"
+  },
+  "split": {
+    "collapse": "收起右栏",
+    "drag": "拖动调整双栏比例，双击恢复均分",
+    "expand": "展开右栏",
+    "saveFailed": "未能保存双栏比例"
   },
   "translation": {
     "pending": "翻译中…",

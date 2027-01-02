@@ -64,7 +64,7 @@ use super::{
 use crate::{
     clipboard::{
         model::{
-            actions::{DeletePolicy, QuickAction, visible_actions},
+            actions::{DeletePolicy, QuickAction, action_kind, visible_actions},
             controller::{ListController, ListUpdate, Nav, NavOutcome, UpdateAction},
             freshness::{Activation, Freshness},
             item::{FilesPreview, ItemKind, ListItem},
@@ -245,6 +245,8 @@ pub struct ClipboardList {
     pub(super) model: ListModel,
     pub(super) controller: ListController,
     layout: LayoutSpec,
+    /// 面板本帧分配的逻辑宽度，列表上次排版的视口可能还停留在拖动前。
+    column_width: f32,
     pub(super) state: ListState,
     focus: FocusHandle,
     window: AnyWindowHandle,
@@ -280,6 +282,7 @@ pub struct ClipboardList {
     selection: Selection,
     /// 指针所在的卡片：显示快捷动作、备注原文。
     pub(super) hovered: Option<Arc<str>>,
+    overflow_owner: Option<Arc<str>>,
     /// 指针所在的快捷信息（卡片 id、文字、类型）：右键菜单换成这一段的动作。
     pub(super) hovered_snippet: Option<(Arc<str>, Arc<str>, SnippetKind)>,
     /// 按住修饰键：显示数字角标。
@@ -289,6 +292,8 @@ pub struct ClipboardList {
     /// 刚复制成功的快捷动作按钮，1 秒后复原。
     copied: Option<(Arc<str>, QuickAction)>,
     copied_reset: Option<Task<()>>,
+    /// 仅在显示相对时间且面板可见时刷新。
+    time_refresh: Option<Task<()>>,
     /// 批量删除后第一页落地时再补拉视图范围。
     refetch_view_after_first_page: bool,
     /// 复用后原地刷新的请求令牌和被复用的记录：落地时它若还是顶行，保留行号，不跟着它跳回顶部。
@@ -352,6 +357,7 @@ impl ClipboardList {
             model: ListModel::new(),
             controller: ListController::new(),
             layout: LayoutSpec::from_settings(&settings.clipboard.display),
+            column_width: 0.,
             state: ListState::new(0, ListAlignment::Top, px(OVERDRAW)),
             focus: cx.focus_handle(),
             window: window.window_handle(),
@@ -380,11 +386,13 @@ impl ClipboardList {
             groups: Vec::new(),
             selection: Selection::default(),
             hovered: None,
+            overflow_owner: None,
             hovered_snippet: None,
             key_hints: false,
             footer_status: RefCell::default(),
             copied: None,
             copied_reset: None,
+            time_refresh: None,
             refetch_view_after_first_page: false,
             reused_refresh: None,
             note: None,
@@ -466,6 +474,25 @@ impl ClipboardList {
 
     pub fn total(&self) -> usize {
         self.model.total()
+    }
+
+    pub(super) fn set_column_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.column_width != width {
+            // 改栏宽导致卡片滚到静止的指针下时，保留原来的键盘选中项。
+            self.pointer = Pointer::Waiting;
+            self.column_width = width;
+            cx.notify();
+        }
+    }
+
+    /// 空搜索结果和网络、磁盘错误都不能触发自动收栏。
+    pub(super) fn can_fold(&self) -> bool {
+        self.model.confirmed_empty()
+            && !self.selecting()
+            && self.note.is_none()
+            && !self.filter().searching()
+            && self.filter().search.is_empty()
+            && self.filter().category.is_none()
     }
 
     /// 设为双栏的右栏（见 [`Self::side`]）。
@@ -580,11 +607,13 @@ impl ClipboardList {
             }
             PanelEvent::Hidden => {
                 self.visible = false;
+                self.time_refresh = None;
                 self.entrance = Default::default();
                 self.cancel_reorder(cx);
                 self.motion.reveal = None;
                 self.motion.wheel = 0.;
                 self.hovered = None;
+                self.overflow_owner = None;
                 // 面板已经隐藏，还挂着的 Enter 不再执行，开着的右键菜单、预览收起。
                 self.pending_activation = None;
                 self.activation_timeout = None;
@@ -1500,7 +1529,11 @@ impl ClipboardList {
             modified: target.modified,
             width: to_physical(target.display.width),
             height: to_physical(target.display.height),
-            resize: ResizeMode::Exact,
+            resize: if target.crop {
+                ResizeMode::Top
+            } else {
+                ResizeMode::Exact
+            },
         };
 
         Some(
@@ -1551,9 +1584,11 @@ impl ClipboardList {
         cx: &mut Context<Self>,
     ) -> (Option<Visual>, Vec<Option<Visual>>) {
         let app_size = if self.layout.header_row { 14. } else { 16. };
-        let app_icon = item
-            .source_app_id
-            .as_ref()
+        let app_icon = self
+            .layout
+            .show_source
+            .then_some(item)
+            .and_then(|item| item.source_app_id.as_ref())
             .and(item.source_app_icon_path.as_deref())
             .map(|path| self.icon(path, app_size, window, cx));
 
@@ -1620,7 +1655,8 @@ impl ClipboardList {
         let (app_icon, file_icons) = self.card_icons(&item, window, cx);
         let active = self.controller.is_active(index, &item.id);
         let selecting = self.selection.active();
-        let hovered = self.hovered.as_ref() == Some(&item.id);
+        let hovered = self.hovered.as_ref() == Some(&item.id)
+            || (self.overflow_owner.as_ref() == Some(&item.id) && kwikpaste_ui::menu_open(window));
         let can_delete = self.can_delete(item.is_favorite, item.is_pinned);
         let hint = self
             .key_hints
@@ -1641,9 +1677,26 @@ impl ClipboardList {
             self.row_animations
                 .sample(&item.id, hovered, item.is_favorite, image.as_ref(), window);
         let actions = ((hovered || effects.actions > 0.) && !selecting)
-            .then(|| visible_actions(&self.settings.clipboard.content.item_actions, &item))
+            .then(|| {
+                visible_actions(
+                    self.settings
+                        .clipboard
+                        .content
+                        .actions_for(action_kind(&item)),
+                    &item,
+                )
+            })
             .filter(|actions| !actions.is_empty())
-            .map(|actions| self.quick_actions(&item, actions, can_delete, effects, cx));
+            .map(|actions| {
+                self.quick_actions(
+                    &item,
+                    actions,
+                    can_delete,
+                    effects,
+                    env.available_width(),
+                    cx,
+                )
+            });
         let checkbox = selecting.then(|| self.checkbox(&item, can_delete));
         let on_snippet = (!selecting && !item.quick_snippets.is_empty()).then(|| {
             let entity = cx.entity().downgrade();
@@ -1651,6 +1704,7 @@ impl ClipboardList {
             let handler: SnippetHandler = Rc::new(move |event, window, cx| {
                 entity
                     .update(cx, |list, cx| match event {
+                        SnippetEvent::More => list.show_snippets(target.id.clone(), cx),
                         SnippetEvent::Pick(text) => {
                             list.pick_snippet(target.clone(), text, window, cx)
                         }
@@ -1755,7 +1809,7 @@ impl ClipboardList {
             .size_full()
         });
 
-        card::card(env, &item, index, state)
+        card::card(env, &item, index, state, window)
             .children(anchor)
             .children(reorder_canvas)
             .on_hover(cx.listener(move |list, hovered: &bool, _, cx| {
@@ -1842,7 +1896,9 @@ impl ClipboardList {
                 .top(current.top())
                 .w(current.size.width)
                 .h(current.size.height)
-                .when(!self.layout.seamless, |bg| bg.rounded(theme::radius::LG)),
+                .when(!self.layout.seamless, |bg| {
+                    bg.rounded(card::card_radius(self.settings.clipboard.display))
+                }),
         )
     }
 }
@@ -1850,6 +1906,22 @@ impl ClipboardList {
 impl Render for ClipboardList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_start = Instant::now();
+        if self.visible && self.layout.time == kwikpaste_core::settings::TimeFormat::Relative {
+            self.time_refresh.get_or_insert_with(|| {
+                cx.spawn(async move |list, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(60))
+                            .await;
+                        if list.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+            });
+        } else {
+            self.time_refresh = None;
+        }
         let font = theme::ui_family(cx);
         if self.rem != window.rem_size() || self.font != font {
             // 文字大小（含系统文本缩放）或字体变了：缓存的行高与均值全部作废。
@@ -1920,7 +1992,13 @@ impl Render for ClipboardList {
 
         let tokens = theme::semantic(cx);
         let components = theme::components(cx);
+        let width = self.column_width - self.extra_right * 16. / self.rem.as_f32();
         let env = CardEnv {
+            display: self
+                .settings
+                .clipboard
+                .display_for(self.filter().group_id.as_deref()),
+            width: if width > 0. { width } else { 280. },
             tokens,
             components,
             snippet_colors: self
@@ -2080,6 +2158,7 @@ impl Render for ClipboardList {
                         dragged: false,
                         lifted: true,
                     },
+                    window,
                 )
                 .absolute()
                 .left(local_x)
@@ -2139,11 +2218,7 @@ impl Render for ClipboardList {
                 let left_inset = px_rems(
                     self.layout.item_padding_x
                         + self.layout.card_padding_x
-                        + if self.layout.header_row {
-                            0.
-                        } else {
-                            16. + self.layout.body_gap
-                        },
+                        + self.layout.inline_icon_width(),
                 )
                 .to_pixels(self.rem);
                 let right_inset = px_rems(self.layout.item_padding_x + self.layout.card_padding_x)

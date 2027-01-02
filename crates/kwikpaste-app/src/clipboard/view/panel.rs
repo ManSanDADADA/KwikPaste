@@ -6,9 +6,10 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
-    IntoElement, ModifiersChangedEvent, MouseDownEvent, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div,
+    App, AppContext as _, Context, CursorStyle, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use kwikpaste_core::{
     CoreEvent,
@@ -18,7 +19,8 @@ use kwikpaste_core::{
     },
 };
 use kwikpaste_ui::{
-    ConfirmSpec, close_dialog, confirm, has_dialog, menu_open, theme,
+    ConfirmSpec, Icon, IconName, TooltipExt as _, close_dialog, confirm, has_dialog, menu_open,
+    theme,
     toast::{self, Toast},
 };
 
@@ -82,6 +84,11 @@ pub struct ClipboardPanel {
     side: Option<SidePane>,
     /// 焦点在右栏：按键作用于右栏的列表。
     side_active: bool,
+    /// 手动收起或展开优先于自动判断，关闭右栏实体时一并清除。
+    folded: Option<bool>,
+    empty_side: bool,
+    drag_split: Option<u8>,
+    pending_split: Option<u8>,
     /// 已经排了一次切换布局，等它执行。
     layout_pending: bool,
     core_events: Option<Entity<CoreEvents>>,
@@ -144,6 +151,10 @@ impl ClipboardPanel {
             key_hints: false,
             side: None,
             side_active: false,
+            folded: None,
+            empty_side: false,
+            drag_split: None,
+            pending_split: None,
             layout_pending: false,
             core_events: None,
             _subscriptions: subscriptions,
@@ -243,9 +254,10 @@ impl ClipboardPanel {
                 .update(cx, |bar, cx| bar.set_entries(entries, cx));
             self.update_filter(|_| {}, cx);
         }
-        if (settings.clipboard.display.layout == ListLayout::Split) != self.side.is_some() {
-            cx.notify();
+        if self.pending_split == Some(settings.clipboard.display.split_percent) {
+            self.pending_split = None;
         }
+        cx.notify();
     }
 
     // ------------------------------------------------------------ 双栏
@@ -268,6 +280,7 @@ impl ClipboardPanel {
         }
 
         self.side_active = active;
+        cx.notify();
         // 数字角标只标在按键作用的那一栏上。
         if self.key_hints {
             self.list
@@ -305,6 +318,10 @@ impl ClipboardPanel {
             BarMode::Full
         };
         self.groups.update(cx, |bar, cx| bar.set_mode(mode, cx));
+        self.folded = None;
+        self.empty_side = false;
+        self.drag_split = None;
+        self.pending_split = None;
         if !split {
             if self.side_active {
                 self.focus_list(window, cx);
@@ -366,6 +383,13 @@ impl ClipboardPanel {
             _subscriptions: vec![
                 cx.subscribe_in(&list, window, Self::on_list_intent),
                 cx.subscribe_in(&bar, window, Self::on_side_group_event),
+                cx.observe(&list, |panel, list, cx| {
+                    let empty = list.read(cx).can_fold();
+                    if panel.empty_side != empty {
+                        panel.empty_side = empty;
+                        cx.notify();
+                    }
+                }),
                 cx.on_focus_in(&focus, window, |panel, _, cx| {
                     panel.set_side_active(true, cx);
                 }),
@@ -383,6 +407,11 @@ impl ClipboardPanel {
 
         let mut filter = side.list.read(cx).filter().clone();
         change(&mut filter);
+        if filter != *side.list.read(cx).filter() {
+            self.empty_side = false;
+            self.folded = None;
+            cx.notify();
+        }
         side.bar.update(cx, |bar, cx| bar.set_filter(&filter, cx));
         side.list.update(cx, |list, cx| list.set_filter(filter, cx));
     }
@@ -425,6 +454,8 @@ impl ClipboardPanel {
         };
         let tab = tabs.get(next).cloned().flatten();
         self.select_side_tab(tab, cx);
+        self.folded = Some(false);
+        cx.notify();
     }
 
     fn on_side_group_event(
@@ -453,13 +484,18 @@ impl ClipboardPanel {
             return;
         };
 
+        if !self.side_active {
+            self.folded = Some(false);
+            cx.notify();
+        }
+        let active = !self.side_active;
         let target = if self.side_active {
             self.list.read(cx).focus_handle(cx)
         } else {
             side.list.read(cx).focus_handle(cx)
         };
         window.focus(&target, cx);
-        self.set_side_active(!self.side_active, cx);
+        self.set_side_active(active, cx);
     }
 
     // ------------------------------------------------------------ 分组
@@ -801,6 +837,10 @@ impl ClipboardPanel {
         match event {
             PanelEvent::Shown => self.on_shown(window, cx),
             PanelEvent::Hidden => {
+                self.drag_split = None;
+                if self.folded == Some(false) {
+                    self.folded = None;
+                }
                 self.header.update(cx, |header, cx| {
                     header.set_editing(false, cx);
                     header.release_icons(window, cx);
@@ -1043,6 +1083,155 @@ impl ClipboardPanel {
     }
 }
 
+/// 以用户偏好为准，窗口变窄时临时限制两边的实际宽度，保存值不随之改变。
+pub(crate) fn split_left(width: f32, preferred: u8) -> f32 {
+    let min = 280_f32.min(width / 2.);
+    (width * f32::from(preferred.clamp(30, 70)) / 100.).clamp(min, width - min)
+}
+
+impl ClipboardPanel {
+    /// 保存分隔线位置只在松手和双击时发生，鼠标移动仅触发重排。
+    fn save_split(&mut self, percent: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.drag_split = None;
+        cx.notify();
+        let previous = self.pending_split.unwrap_or(
+            self.list
+                .read(cx)
+                .settings()
+                .clipboard
+                .display
+                .split_percent,
+        );
+        if percent == previous {
+            return;
+        }
+        self.pending_split = Some(percent);
+        if self.core_events.is_none() {
+            return;
+        }
+        let Some(core) = crate::core_host::core(cx).cloned() else {
+            return;
+        };
+        cx.spawn_in(window, async move |panel, cx| {
+            let result = core
+                .update_settings(
+                    serde_json::json!({"clipboard":{"display":{"splitPercent":percent}}}),
+                )
+                .await;
+            if let Err(error) = result {
+                log::warn!("could not save split ratio: {error:#}");
+                panel
+                    .update_in(cx, |panel, window, cx| {
+                        if panel.pending_split == Some(percent) {
+                            panel.pending_split = None;
+                        }
+                        toast::show(Toast::error(t("clipboard:split.saveFailed")), window, cx);
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn drag_divider(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(previous) = self.drag_split else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag_split = None;
+            cx.notify();
+            return;
+        }
+        let factor = 16. / window.rem_size().as_f32();
+        let total = window.viewport_size().width.as_f32() * factor;
+        if total <= 560. {
+            return;
+        }
+        let left = (event.position.x.as_f32() * factor).clamp(280., total - 280.);
+        let pct = ((100. * left / total).round() as u8).clamp(30, 70);
+        if previous != pct {
+            self.drag_split = Some(pct);
+            cx.notify();
+        }
+    }
+
+    fn end_split_drag(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button == MouseButton::Left
+            && let Some(percent) = self.drag_split.take()
+        {
+            cx.stop_propagation();
+            self.save_split(percent, window, cx);
+        }
+    }
+
+    /// 收起时保留右栏列表、选中分组及滚动位置，焦点和数字提示一起回到左栏。
+    fn side_toggle(&self, collapsed: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let label = t(if collapsed {
+            "clipboard:split.expand"
+        } else {
+            "clipboard:split.collapse"
+        });
+        let colors = theme::semantic(cx);
+        div()
+            .id("split-toggle")
+            .flex()
+            .flex_none()
+            .justify_center()
+            .items_center()
+            .cursor_pointer()
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .kp_tooltip(label)
+            .when(collapsed, |button| {
+                button
+                    .w(theme::space(8.))
+                    .h_full()
+                    .border_l_1()
+                    .border_color(colors.border.divider)
+            })
+            .when(!collapsed, |button| {
+                button
+                    .w(theme::space(4.))
+                    .h(theme::space(6.))
+                    .rounded(theme::radius::SM)
+            })
+            .hover(|style| style.bg(colors.fill.default))
+            .child(
+                Icon::new(if collapsed {
+                    IconName::ChevronLeft
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(theme::space(3.5))
+                .color(colors.text.secondary),
+            )
+            .on_click(cx.listener(move |panel, _, window, cx| {
+                cx.stop_propagation();
+                if !collapsed && let Some(side) = &panel.side {
+                    if side.list.read(cx).selecting() {
+                        return;
+                    }
+                    side.list.update(cx, |list, cx| list.close_preview(cx));
+                    panel.focus_list(window, cx);
+                    panel.set_side_active(false, cx);
+                }
+                panel.folded = Some(!collapsed);
+                cx.notify();
+            }))
+    }
+}
+
 impl Render for ClipboardPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_layout(window, cx);
@@ -1057,6 +1246,9 @@ impl Render for ClipboardPanel {
             .flex_col()
             .bg(surface)
             .text_color(tokens.text.primary)
+            .on_mouse_move(cx.listener(Self::drag_divider))
+            .capture_any_mouse_up(cx.listener(Self::end_split_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_split_drag))
             .on_modifiers_changed(cx.listener(|panel, event: &ModifiersChangedEvent, _, cx| {
                 panel.set_key_hints(event.modifiers.secondary(), cx);
             }))
@@ -1238,6 +1430,7 @@ impl Render for ClipboardPanel {
 
         // 按下列表区就把按键交给这一栏：Windows 面板从不激活，GPUI 不发焦点事件，`on_focus_in`
         // 不会触发。
+        let no_dialog = !has_dialog(window, cx);
         let column = |bar: Entity<GroupBar>, list: Entity<ClipboardList>, side: bool| {
             div()
                 .flex()
@@ -1260,20 +1453,94 @@ impl Render for ClipboardPanel {
                         .child(list),
                 )
         };
+        let display = self.list.read(cx).settings().clipboard.display;
+        let width = window.viewport_size().width.as_f32() * 16. / window.rem_size().as_f32();
         let left = column(self.groups.clone(), self.list.clone(), false);
         let Some(side) = &self.side else {
+            self.list
+                .update(cx, |list, cx| list.set_column_width(width, cx));
+            self.groups
+                .update(cx, |bar, cx| bar.set_width(width, display.group_label, cx));
             return root.child(left);
         };
-
-        // 双栏：两列等宽，中间一条分隔线。
+        let collapsed = self.folded.unwrap_or(
+            display.fold_empty_group
+                && self.empty_side
+                && !self.side_active
+                && self.drag_split.is_none()
+                && no_dialog,
+        );
+        let preferred = self
+            .drag_split
+            .or(self.pending_split)
+            .unwrap_or(display.split_percent);
+        let left_width = if collapsed {
+            (width - 32.).max(0.)
+        } else {
+            split_left(width, preferred)
+        };
+        let right = column(side.bar.clone(), side.list.clone(), true);
+        self.list
+            .update(cx, |list, cx| list.set_column_width(left_width, cx));
+        self.groups.update(cx, |bar, cx| {
+            bar.set_width(left_width, display.group_label, cx)
+        });
+        let columns = div().relative().flex().flex_1().min_h_0().min_w_0();
+        if collapsed {
+            return root.child(columns.child(left).child(self.side_toggle(true, cx)));
+        }
+        let right_width = (width - left_width).max(0.);
+        side.list
+            .update(cx, |list, cx| list.set_column_width(right_width, cx));
+        side.bar.update(cx, |bar, cx| {
+            bar.set_width(right_width, display.group_label, cx)
+        });
+        let at = theme::space(left_width / 4.);
+        let grip = div()
+            .id("split-grip")
+            .relative()
+            .flex_1()
+            .w(theme::space(2.))
+            .cursor(CursorStyle::ResizeColumn)
+            .hover(|style| style.bg(tokens.accent.subtle_hover))
+            .kp_tooltip(t("clipboard:split.drag"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |panel, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        panel.save_split(50, window, cx);
+                    } else {
+                        panel.drag_split = Some(preferred);
+                        cx.notify();
+                    }
+                }),
+            );
+        let rail = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(theme::space((left_width - 8.) / 4.))
+            .w(theme::space(4.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(self.side_toggle(false, cx))
+            .child(grip);
         root.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(left)
-                .child(div().flex_none().w(gpui::px(1.)).bg(tokens.border.divider))
-                .child(column(side.bar.clone(), side.list.clone(), true)),
+            columns
+                .child(div().flex().flex_none().min_h_0().w(at).child(left))
+                .child(right)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(at)
+                        .w(px(1.))
+                        .bg(tokens.border.divider),
+                )
+                .child(rail),
         )
     }
 }
@@ -1302,6 +1569,15 @@ fn startup_group(selection: &str, groups: &[Group], loaded: bool) -> Option<Arc<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_respects_minimum_and_recovers_at_wider_sizes() {
+        assert_eq!(super::split_left(720., 60).round(), 432.);
+        assert_eq!(super::split_left(560., 60), 280.);
+        assert_eq!(super::split_left(610., 60), 330.);
+        assert_eq!(super::split_left(600., 20), 280.);
+        assert_eq!(super::split_left(540., 65), 270.);
+    }
 
     #[test]
     fn startup_group_drops_deleted_ids_after_loading() {

@@ -14,7 +14,7 @@ pub use files::{is_image_path, FileIconResult};
 pub use html::{
     parse_preview_html, PreviewBlock, PreviewDocument, PreviewInline, PreviewInlineStyle,
 };
-pub use list::display_created_at;
+pub use list::{available_actions, display_created_at};
 pub use preview::{
     ClipboardPreviewFileEntry, ClipboardPreviewPayload, PreviewContentMetrics, PreviewWordChip,
     PREVIEW_FILE_ENTRY_LIMIT,
@@ -62,8 +62,8 @@ pub fn image_display_size(
     let display_width = width * scale * display_height / thumb_height;
 
     ImageDisplaySize {
-        width: display_width.round() as u32,
-        height: display_height.round() as u32,
+        width: display_width.round().max(1.) as u32,
+        height: display_height.round().max(1.) as u32,
     }
 }
 

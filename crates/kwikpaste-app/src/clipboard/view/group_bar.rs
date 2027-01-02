@@ -15,8 +15,8 @@ use gpui::{
 };
 use kwikpaste_core::settings::GroupBarEntry;
 use kwikpaste_ui::{
-    Glyph, IconButtonLook as Look, IconName, MenuEntry, MenuItem, MenuTrigger, context_menu,
-    group_icon_path, icon_button, motion, separator,
+    Glyph, IconButtonLook as Look, IconName, KpStyled as _, MenuEntry, MenuItem, MenuTrigger,
+    context_menu, group_icon_path, icon_button, motion, separator,
     theme::{self, space},
 };
 
@@ -68,6 +68,8 @@ pub struct GroupBar {
     category: Option<Category>,
     group_id: Option<Arc<str>>,
     hints: bool,
+    width: f32,
+    show_label: bool,
 }
 
 impl EventEmitter<GroupBarEvent> for GroupBar {}
@@ -107,11 +109,47 @@ impl GroupBar {
             category: None,
             group_id: None,
             hints: false,
+            width: 0.,
+            show_label: false,
         }
     }
 
     pub fn entries(&self) -> &[GroupBarEntry] {
         &self.entries
+    }
+
+    /// 两栏随分隔线分别计算图标容量，避免仍用窗口宽度的一半。
+    pub fn set_width(&mut self, width: f32, show_label: bool, cx: &mut Context<Self>) {
+        if self.width != width || self.show_label != show_label {
+            self.width = width;
+            self.show_label = show_label;
+            cx.notify();
+        }
+    }
+
+    fn current_label(&self) -> Option<SharedString> {
+        if !self.show_label {
+            return None;
+        }
+        if let Some(id) = &self.group_id {
+            return self
+                .groups
+                .iter()
+                .find(|entry| entry.id == *id && !entry.is_hidden)
+                .map(|entry| SharedString::from(entry.name.to_string()));
+        }
+        if let Some(category) = self.category {
+            return self
+                .entries
+                .iter()
+                .find(|entry| entry_category(**entry) == Some(category))
+                .map(|entry| entry_glyph(*entry).1);
+        }
+        Some(t(if self.range == Range::Favorite {
+            "clipboard:groups.favorite"
+        } else {
+            "clipboard:groups.all"
+        }))
     }
 
     pub fn set_entries(&mut self, entries: Vec<GroupBarEntry>, cx: &mut Context<Self>) {
@@ -432,11 +470,18 @@ fn hover_bar(cx: &gpui::App) -> gpui::Div {
 
 impl Render for GroupBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut width = window.viewport_size().width.as_f32() / window.rem_size().as_f32() * 16.;
-        if self.mode != BarMode::Full {
-            // 双栏两列等宽，每条分组栏占一半。
-            width /= 2.;
-        }
+        let width = if self.width > 0. {
+            self.width
+        } else {
+            window.viewport_size().width.as_f32() / window.rem_size().as_f32() * 16.
+        };
+        let label = self.current_label();
+        let reserved = label.as_deref().map_or(0., |text| {
+            (super::header::chip_text_width(text, window).as_f32() * 16.
+                / window.rem_size().as_f32()
+                + 6.)
+                .min(78.)
+        });
         let bar = hover_bar(cx)
             .id(match self.mode {
                 BarMode::Side => "clipboard-side-group-bar",
@@ -452,7 +497,23 @@ impl Render for GroupBar {
             .overflow_hidden()
             .px(space(PADDING / 4.))
             .pb(space(1.5));
-        let drag_area = div().flex_1().min_w_0().h(space(7.)).window_drag_area();
+        let drag_area = div()
+            .flex_1()
+            .min_w_0()
+            .h(space(7.))
+            .flex()
+            .items_center()
+            .when_some(label, |area, text| {
+                area.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .kp_text(theme::TextSize::Xs)
+                        .text_color(theme::semantic(cx).text.secondary)
+                        .child(text),
+                )
+            })
+            .window_drag_area();
         if self.mode == BarMode::Categories {
             let categories: Vec<AnyElement> = bar_categories(&self.entries)
                 .into_iter()
@@ -481,18 +542,27 @@ impl Render for GroupBar {
             }
         }
 
-        let visible: Vec<Group> = self
+        let mut visible: Vec<Group> = self
             .groups
             .iter()
             .filter(|group| !group.is_hidden)
             .cloned()
             .collect();
         let (inline, gap) = bar_layout(
-            width,
+            width - reserved,
             leading.len() - separators,
             separators + 1,
             visible.len(),
         );
+        if self.show_label
+            && inline > 0
+            && let Some(index) = visible
+                .iter()
+                .position(|group| self.group_id.as_ref() == Some(&group.id))
+            && index >= inline
+        {
+            visible.swap(inline - 1, index);
+        }
         let overflow: Vec<Group> = visible.iter().skip(inline).cloned().collect();
 
         let customs: Vec<AnyElement> = visible

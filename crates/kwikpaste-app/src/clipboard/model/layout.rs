@@ -7,79 +7,23 @@
 /// 1.x 缩略图的最长边（Rust `THUMBNAIL_MAX` / 前端 `IMAGE_THUMBNAIL_MAX_EDGE`）。
 pub const THUMBNAIL_MAX_EDGE: f32 = 300.;
 
-/// 列表风格（设置 `clipboard.display.listStyle`）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ListStyle {
-    #[default]
-    Card,
-    Seamless,
-}
-
-/// 列表密度（设置 `clipboard.display.density`）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Density {
-    Comfortable,
-    #[default]
-    Standard,
-    Compact,
-    Custom,
-}
-
-/// 自定义密度（设置 `clipboard.display.customLayout`），默认等于「标准」档。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CustomLayout {
-    pub header_row: bool,
-    pub item_gap: u8,
-    pub padding_y: u8,
-}
-
-impl Default for CustomLayout {
-    fn default() -> Self {
-        STANDARD
-    }
-}
-
-const COMFORTABLE: CustomLayout = CustomLayout {
-    header_row: true,
-    item_gap: 12,
-    padding_y: 8,
-};
-const STANDARD: CustomLayout = CustomLayout {
-    header_row: true,
-    item_gap: 8,
-    padding_y: 6,
-};
-const COMPACT: CustomLayout = CustomLayout {
-    header_row: false,
-    item_gap: 4,
-    padding_y: 4,
+use kwikpaste_core::settings::{
+    BodySize, Display, InformationLayout, ListDensity, ListStyle, TimeFormat,
 };
 
 /// 自定义密度可选的条目间距与上下内边距（1.x `LIST_ITEM_GAP_VALUES` / `LIST_PADDING_Y_VALUES`）。
 const ITEM_GAP_VALUES: [u8; 6] = [0, 2, 4, 6, 8, 12];
 const PADDING_Y_VALUES: [u8; 4] = [2, 4, 6, 8];
 
-/// 卡片内容相关的显示设置（`clipboard.display` 的其余几项）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DisplayOptions {
-    /// 文本最多显示几行，1.x 夹到 1–5。
-    pub text_max_lines: u8,
-    /// 图片最大显示高度（px）。
-    pub image_max_height: u16,
-}
-
-impl Default for DisplayOptions {
-    fn default() -> Self {
-        Self {
-            text_max_lines: 3,
-            image_max_height: 64,
-        }
-    }
-}
-
 /// 换算好的条目排布，单位为设计 px。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutSpec {
+    pub show_source: bool,
+    pub show_type: bool,
+    pub time: TimeFormat,
+    pub crop_long_images: bool,
+    pub body_font: f32,
+    pub line_height: f32,
     pub seamless: bool,
     /// 有头部行（来源图标、类型在正文上方，时间靠右）；没有时图标并入正文左侧，时间仍在右上角。
     pub header_row: bool,
@@ -106,32 +50,44 @@ pub const LINE_HEIGHT: f32 = 20.;
 pub const BORDER: f32 = 1.;
 
 impl LayoutSpec {
-    pub fn resolve(
-        style: ListStyle,
-        density: Density,
-        custom: CustomLayout,
-        display: DisplayOptions,
-    ) -> Self {
-        let comfortable = density == Density::Comfortable;
-        let spec = match density {
-            Density::Comfortable => COMFORTABLE,
-            Density::Standard => STANDARD,
-            Density::Compact => COMPACT,
-            Density::Custom => custom,
+    /// 替换信息位置不改变列表密度或用户之前保存的自定义间距。
+    pub fn from_settings(display: &Display) -> Self {
+        let spec = display.spacing();
+        let comfortable = spec.based_on == Some(ListDensity::Comfortable);
+        let seamless = display.list_style == ListStyle::Seamless;
+        let info = display.information_layout();
+        let show_source = info != InformationLayout::Hidden && display.show_source;
+        let show_type = display.shows_type();
+        let time = if info == InformationLayout::Hidden {
+            TimeFormat::Hidden
+        } else {
+            display.time_format
         };
-        let seamless = style == ListStyle::Seamless;
+        let header_row = info == InformationLayout::Separate
+            && (show_source || show_type || time != TimeFormat::Hidden);
+        let (body_font, line_height) = match display.body_size {
+            BodySize::Follow => (14., LINE_HEIGHT),
+            BodySize::Larger => (16., 24.),
+            BodySize::Largest => (18., 26.),
+        };
         let item_gap = f32::from(nearest(&ITEM_GAP_VALUES, spec.item_gap));
         let padding_y = f32::from(nearest(&PADDING_Y_VALUES, spec.padding_y));
 
         Self {
             seamless,
-            header_row: spec.header_row,
+            header_row,
+            show_source,
+            show_type,
+            time,
+            body_font,
+            line_height,
+            crop_long_images: display.crop_long_images,
             item_gap: if seamless { 0. } else { item_gap },
             item_padding_x: if seamless { 0. } else { 12. },
             card_padding_x: if seamless { 12. } else { 8. },
             card_padding_y: padding_y,
             header_height: if comfortable { 24. } else { 20. },
-            body_gap: match (spec.header_row, comfortable) {
+            body_gap: match (header_row, comfortable) {
                 (false, _) => 8.,
                 (true, true) => 4.,
                 (true, false) => 2.,
@@ -142,40 +98,18 @@ impl LayoutSpec {
         }
     }
 
-    /// 设置里的列表排布（`clipboard.display` 的风格、密度、自定义尺寸、文本行数与图片高度）。
-    pub fn from_settings(display: &kwikpaste_core::settings::Display) -> Self {
-        use kwikpaste_core::settings::{ListDensity, ListStyle as SettingStyle};
-
-        let style = match display.list_style {
-            SettingStyle::Card => ListStyle::Card,
-            SettingStyle::Seamless => ListStyle::Seamless,
-        };
-        let density = match display.density {
-            ListDensity::Comfortable => Density::Comfortable,
-            ListDensity::Standard => Density::Standard,
-            ListDensity::Compact => Density::Compact,
-            ListDensity::Custom => Density::Custom,
-        };
-        let custom = CustomLayout {
-            header_row: display.custom_layout.header_row,
-            item_gap: display.custom_layout.item_gap,
-            padding_y: display.custom_layout.padding_y,
-        };
-
-        Self::resolve(
-            style,
-            density,
-            custom,
-            DisplayOptions {
-                text_max_lines: display.text_max_lines,
-                image_max_height: display.image_max_height,
-            },
-        )
+    /// 用于悬停分隔线与卡片拖动指示线。
+    pub fn inline_icon_width(&self) -> f32 {
+        if !self.header_row && self.show_source {
+            16. + self.body_gap
+        } else {
+            0.
+        }
     }
 
     /// 未加载行的骨架高度：照两行文本卡片画，标准档是 1.x 的 84 px。
     pub fn placeholder_height(&self) -> f32 {
-        let body = 2. * LINE_HEIGHT;
+        let body = 2. * self.line_height;
         let content = if self.header_row {
             self.header_height + self.body_gap + body
         } else {
@@ -189,12 +123,7 @@ impl LayoutSpec {
 
 impl Default for LayoutSpec {
     fn default() -> Self {
-        Self::resolve(
-            ListStyle::default(),
-            Density::default(),
-            CustomLayout::default(),
-            DisplayOptions::default(),
-        )
+        Self::from_settings(&Display::default())
     }
 }
 
@@ -258,33 +187,26 @@ mod tests {
 
     #[test]
     fn densities_and_styles() {
-        let display = DisplayOptions::default();
-        let comfortable = LayoutSpec::resolve(
-            ListStyle::Card,
-            Density::Comfortable,
-            CustomLayout::default(),
-            display,
-        );
+        let comfortable = LayoutSpec::from_settings(&Display {
+            density: ListDensity::Comfortable,
+            ..Display::default()
+        });
         assert_eq!(comfortable.header_height, 24.);
         assert_eq!(comfortable.body_gap, 4.);
         assert_eq!(comfortable.item_gap, 12.);
 
-        let compact = LayoutSpec::resolve(
-            ListStyle::Card,
-            Density::Compact,
-            CustomLayout::default(),
-            display,
-        );
+        let compact = LayoutSpec::from_settings(&Display {
+            density: ListDensity::Compact,
+            ..Display::default()
+        });
         assert!(!compact.header_row);
         assert_eq!(compact.body_gap, 8.);
         assert_eq!(compact.placeholder_height(), 4. + 2. + 8. + 40.);
 
-        let seamless = LayoutSpec::resolve(
-            ListStyle::Seamless,
-            Density::Standard,
-            CustomLayout::default(),
-            display,
-        );
+        let seamless = LayoutSpec::from_settings(&Display {
+            list_style: ListStyle::Seamless,
+            ..Display::default()
+        });
         assert_eq!(seamless.item_gap, 0.);
         assert_eq!(seamless.card_padding_x, 12.);
         assert!(seamless.ring_inset);
@@ -306,25 +228,68 @@ mod tests {
 
     #[test]
     fn custom_values_snap_to_the_nearest_step() {
-        let spec = LayoutSpec::resolve(
-            ListStyle::Card,
-            Density::Custom,
-            CustomLayout {
-                header_row: true,
+        let spec = LayoutSpec::from_settings(&Display {
+            density: ListDensity::Custom,
+            custom_layout: kwikpaste_core::settings::CustomListLayout {
                 item_gap: 1,
                 padding_y: 7,
+                ..Default::default()
             },
-            DisplayOptions {
-                text_max_lines: 9,
-                image_max_height: 64,
-            },
-        );
+            text_max_lines: 9,
+            ..Display::default()
+        });
 
         // 1 离 0 和 2 一样近，取靠前的 0（与 1.x reduce 的比较方式一致）。
         assert_eq!(spec.item_gap, 0.);
         assert!(spec.ring_inset);
         assert_eq!(spec.card_padding_y, 6.);
         assert_eq!(spec.text_max_lines, 5);
+    }
+
+    #[test]
+    fn explicit_type_preference_survives_compact_and_hidden_modes() {
+        let mut d = Display {
+            density: ListDensity::Compact,
+            ..Default::default()
+        };
+        assert!(!d.shows_type());
+        d.show_type = Some(true);
+        let compact = LayoutSpec::from_settings(&d);
+        assert!(compact.show_type && !compact.header_row);
+        d.information = InformationLayout::Hidden;
+        assert!(!d.shows_type());
+        d.information = InformationLayout::Auto;
+        assert!(d.shows_type());
+        d.show_type = Some(false);
+        d.density = ListDensity::Standard;
+        assert!(!d.shows_type());
+    }
+
+    #[test]
+    fn custom_seed_keeps_the_entire_layout_and_info_can_override_it() {
+        for density in [
+            ListDensity::Compact,
+            ListDensity::Standard,
+            ListDensity::Comfortable,
+        ] {
+            let mut d = Display {
+                density,
+                ..Display::default()
+            };
+            let old = LayoutSpec::from_settings(&d);
+            d.custom_layout = d.spacing();
+            d.density = ListDensity::Custom;
+            assert_eq!(LayoutSpec::from_settings(&d), old);
+            d.information = InformationLayout::Hidden;
+            let hidden = LayoutSpec::from_settings(&d);
+            assert!(!hidden.show_source && !hidden.header_row && !hidden.show_type);
+            assert_eq!(hidden.time, TimeFormat::Hidden);
+            assert_eq!(hidden.item_gap, old.item_gap);
+            d.body_size = BodySize::Largest;
+            assert!(
+                LayoutSpec::from_settings(&d).placeholder_height() > hidden.placeholder_height()
+            );
+        }
     }
 
     #[test]

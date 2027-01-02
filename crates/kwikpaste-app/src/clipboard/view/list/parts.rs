@@ -10,15 +10,15 @@ use gpui::{
     prelude::FluentBuilder as _, radians,
 };
 use kwikpaste_ui::{
-    Button, Checkbox, Glyph, Icon, IconButtonLook as Look, IconName, KpStyled as _,
-    TooltipExt as _, icon_button,
+    Button, Checkbox, Glyph, Icon, IconButtonLook as Look, IconName, KpStyled as _, MenuItem,
+    MenuTrigger, TooltipExt as _, icon_button,
     theme::{self, TextSize, radius, semantic::SemanticTokens, space},
 };
 
 use super::{ClipboardList, Effects};
 use crate::{
     clipboard::model::{
-        actions::{QuickAction, is_copy},
+        actions::{QuickAction, is_available, is_copy},
         empty_state::{category_key, empty_text},
         item::ListItem,
         shortcut,
@@ -129,13 +129,16 @@ impl ClipboardList {
     pub(super) fn quick_actions(
         &self,
         item: &Arc<ListItem>,
-        actions: Vec<QuickAction>,
+        mut actions: Vec<QuickAction>,
         can_delete: bool,
         effects: Effects,
+        available: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = theme::semantic(cx);
         let disabled_opacity = theme::components(cx).quick_action.disabled_opacity;
+        let limit = crate::clipboard::model::actions::action_limit(available, actions.len());
+        let extra = actions.split_off(limit);
         let buttons = actions.into_iter().enumerate().map(|(index, action)| {
             // 受删除保护：删除按钮留在原位置灰，提示里说明原因。
             let protected = action == QuickAction::Delete && !can_delete;
@@ -219,7 +222,89 @@ impl ClipboardList {
             .items_center()
             .gap(space((2.) / 4.))
             .children(buttons)
+            .when(!extra.is_empty(), |row| {
+                let list = cx.entity().downgrade();
+                let source = item.clone();
+                let owner = source.id.clone();
+                let button = div()
+                    .id("more-actions-button")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(space(5.))
+                    .rounded(radius::SM)
+                    .text_color(tokens.text.secondary)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(tokens.fill.default))
+                    .role(gpui::Role::Button)
+                    .aria_label(t("clipboard:moreActions"))
+                    .child(Icon::new(IconName::Ellipsis).size(TextSize::Sm.font_size()));
+                row.child(
+                    MenuTrigger::new("more-actions")
+                        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                        .child(button)
+                        .dropdown_with_open_change(
+                            move |_, _| {
+                                extra
+                                    .iter()
+                                    .map(|&action| {
+                                        let (icon, label, _) = presentation(
+                                            tokens,
+                                            action,
+                                            &source,
+                                            false,
+                                            effects.favorite,
+                                        );
+                                        let list = list.clone();
+                                        let id = source.id.clone();
+                                        let entry = MenuItem::new(label, move |window, cx| {
+                                            list.update(cx, |list, cx| {
+                                                list.run_overflow_action(&id, action, window, cx);
+                                            })
+                                            .ok();
+                                        })
+                                        .icon(icon);
+                                        if action == QuickAction::Delete {
+                                            entry.disabled(!can_delete).danger().into()
+                                        } else {
+                                            entry.into()
+                                        }
+                                    })
+                                    .collect()
+                            },
+                            cx.listener(move |list, open: &bool, _, cx| {
+                                if *open {
+                                    list.overflow_owner = Some(owner.clone());
+                                } else if list.overflow_owner.as_ref() == Some(&owner) {
+                                    list.overflow_owner = None;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
             .into_any_element()
+    }
+
+    /// 菜单打开期间可能有同步或分组变更。执行前按当前记录检查动作和删除保护。
+    fn run_overflow_action(
+        &mut self,
+        id: &str,
+        action: QuickAction,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self.model.find(id) else {
+            return;
+        };
+        if self.selecting()
+            || !is_available(action, item)
+            || (action == QuickAction::Delete && !self.can_delete(item.is_favorite, item.is_pinned))
+        {
+            return;
+        }
+        self.run_quick_action(item.clone(), action, window, cx);
     }
 
     /// 多选时卡片上的复选框；受删除保护的记录不可选（1.x `disabled={!canDelete}`）。

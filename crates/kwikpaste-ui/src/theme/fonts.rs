@@ -32,7 +32,7 @@ pub const MONO_FAMILY: &str = "Menlo";
 #[cfg(target_os = "macos")]
 pub const MONO_FALLBACKS: &[&str] = &["PingFang SC"];
 
-/// 当前正文字体：偏好设置里选的系统字体，没选时是 [`UI_FAMILY`]。中文、Emoji 缺字照样走回退列表。
+/// 当前正文字体：偏好设置里选的字体，没选时是 [`UI_FAMILY`]。中文、Emoji 缺字照样走回退列表。
 /// 自己量宽的地方都用它，保证和界面实际渲染的一致。
 pub fn ui_font(cx: &App) -> Font {
     ui_font_of(super::ui_family(cx))

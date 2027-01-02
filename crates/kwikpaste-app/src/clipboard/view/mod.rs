@@ -6,7 +6,7 @@
 )]
 
 pub mod bench;
-mod card;
+pub(crate) mod card;
 mod editing;
 mod editor;
 mod effects;

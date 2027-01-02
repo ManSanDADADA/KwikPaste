@@ -511,6 +511,12 @@ impl ClipboardList {
         self.open_preview(id, trigger, cx);
     }
 
+    /// 溢出的快捷信息在纯文本预览里完整展示，不覆盖用户偏好的拆词视图。
+    pub(super) fn show_snippets(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
+        self.previewing.text_view = Some(PreviewTextView::Plain);
+        self.open_preview(id, PreviewTrigger::Keyboard, cx);
+    }
+
     /// 打开（或换成）`id` 的预览：取数据，按卡片位置算几何，再在借用之外显示原生窗口。
     pub fn open_preview(&mut self, id: Arc<str>, trigger: PreviewTrigger, cx: &mut Context<Self>) {
         if !self.ensure_preview_window(cx) {
@@ -887,9 +893,14 @@ impl ClipboardList {
             )
         });
         let snippet_colors = self.settings.clipboard.display.quick_snippet_colors;
+        let dots_only = self.settings.clipboard.display.snippet_dots_only;
+        let snippets_in_words = self.settings.clipboard.display.snippet_rows
+            == kwikpaste_core::settings::SnippetRows::Preview;
+        let words_view = matches!(measured_metrics, Some(PreviewContentMetrics::Words { .. }));
         let snippets_height = match &preview {
             Some(preview)
-                if matches!(measured_metrics, Some(PreviewContentMetrics::Text { .. })) =>
+                if matches!(measured_metrics, Some(PreviewContentMetrics::Text { .. }))
+                    || (words_view && snippets_in_words) =>
             {
                 let content_width = preview::chips_content_width(&place.monitor, text_scale);
                 let chips: Vec<(f64, usize)> = preview
@@ -918,7 +929,6 @@ impl ClipboardList {
         };
         // 译文和正文同宽、同字号，折行用同一个函数；选词视图里译文也拆成词块（太长、只拆得了开头的
         // 仍按纯文本）。高度按面板实际收到的译文区算，两边一致。
-        let words_view = matches!(measured_metrics, Some(PreviewContentMetrics::Words { .. }));
         let zone = (translation.translatable || translation.translation.is_some()).then(|| {
             let text = translation
                 .translation
@@ -984,6 +994,8 @@ impl ClipboardList {
         let links = self.key_hints;
         preview_window.panel.update(cx, |panel, cx| {
             panel.snippet_colors = snippet_colors;
+            panel.snippet_dots_only = dots_only;
+            panel.snippets_in_words = snippets_in_words;
             panel.links = links;
             panel.set(preview, rows, text_view, image_box, image_text, zone, cx)
         });

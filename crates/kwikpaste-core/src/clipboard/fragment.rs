@@ -12,6 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::ingest::SUMMARY_MAX_CHARS;
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind};
+use crate::settings::SnippetPreferences;
 
 /// 列表卡片最多给出的快捷信息数量。
 const MAX_QUICK_SNIPPETS: usize = 8;
@@ -156,6 +157,15 @@ pub fn quick_snippets(
     item: &ClipboardItem,
     rules: &super::rules::CompiledRules,
 ) -> Vec<QuickSnippet> {
+    card_snippets(item, rules, &SnippetPreferences::default())
+}
+
+/// 限额之前先按用户偏好筛选与排序，避免前八个禁用类型挤掉后面的有效片段。
+pub(crate) fn card_snippets(
+    item: &ClipboardItem,
+    rules: &super::rules::CompiledRules,
+    preferences: &SnippetPreferences,
+) -> Vec<QuickSnippet> {
     if item.kind != ClipboardKind::Text {
         return Vec::new();
     }
@@ -165,7 +175,7 @@ pub fn quick_snippets(
     };
     let may_be_cut = summary.chars().count() >= SUMMARY_MAX_CHARS;
 
-    extract_snippets(summary, may_be_cut, MAX_QUICK_SNIPPETS, rules)
+    ordered_snippets(summary, may_be_cut, MAX_QUICK_SNIPPETS, rules, preferences)
         .into_iter()
         .filter(|snippet| can_extract_snippets(item) || snippet.kind == SnippetKind::Custom)
         .map(|snippet| QuickSnippet {
@@ -180,11 +190,20 @@ pub fn preview_quick_snippets(
     item: &ClipboardItem,
     rules: &super::rules::CompiledRules,
 ) -> Vec<PreviewSnippet> {
+    preview_snippets(item, rules, &SnippetPreferences::default())
+}
+
+/// 预览沿用卡片类型偏好，保留完整正文的字节区间供高亮和复制。
+pub(crate) fn preview_snippets(
+    item: &ClipboardItem,
+    rules: &super::rules::CompiledRules,
+    preferences: &SnippetPreferences,
+) -> Vec<PreviewSnippet> {
     if item.kind != ClipboardKind::Text {
         return Vec::new();
     }
     let (text, truncated) = take_chars(fragment_source(item), MAX_SPLIT_CHARS);
-    extract_snippets(text, truncated, MAX_PREVIEW_SNIPPETS, rules)
+    ordered_snippets(text, truncated, MAX_PREVIEW_SNIPPETS, rules, preferences)
         .into_iter()
         .filter(|snippet| can_extract_snippets(item) || snippet.kind == SnippetKind::Custom)
         .collect()
@@ -215,11 +234,12 @@ fn can_extract_snippets(item: &ClipboardItem) -> bool {
 ///
 /// `may_be_cut` 表示文本可能在末尾被截断，贴着末尾的片段可能只是半截，这种片段不给出。
 /// 与整段文本相同的片段也不给出，那样直接粘贴整条记录就行。
-fn extract_snippets(
+fn ordered_snippets(
     text: &str,
     may_be_cut: bool,
     limit: usize,
     rules: &super::rules::CompiledRules,
+    preferences: &SnippetPreferences,
 ) -> Vec<PreviewSnippet> {
     let mut spans: Vec<(Range<usize>, SnippetKind)> = Vec::new();
 
@@ -270,7 +290,15 @@ fn extract_snippets(
         }
     }
 
-    spans.sort_by_key(|(span, _)| span.start);
+    spans.retain(|(_, kind)| preferences.enabled.contains(kind));
+    spans.sort_by_key(|(span, kind)| {
+        let rank = preferences
+            .priority
+            .iter()
+            .position(|k| k == kind)
+            .unwrap_or(usize::MAX);
+        (rank, span.start)
+    });
 
     let whole = text.trim();
     let mut snippets: Vec<PreviewSnippet> = Vec::new();
@@ -573,6 +601,35 @@ fn take_chars(text: &str, max: usize) -> (&str, bool) {
 mod tests {
     use super::*;
     use crate::presenter::tests::text_item;
+
+    fn extract_snippets(
+        text: &str,
+        cut: bool,
+        limit: usize,
+        rules: &super::super::rules::CompiledRules,
+    ) -> Vec<PreviewSnippet> {
+        ordered_snippets(text, cut, limit, rules, &SnippetPreferences::default())
+    }
+
+    #[test]
+    fn type_priority_precedes_limit_and_preserves_offsets() {
+        let rules = super::super::rules::CompiledRules::default();
+        let text = "今天 14:30 邮箱 a@example.com 明天 09:00";
+        let mut prefs = SnippetPreferences {
+            enabled: vec![SnippetKind::Email, SnippetKind::Time],
+            priority: vec![SnippetKind::Email],
+        };
+        let result = ordered_snippets(text, false, 2, &rules, &prefs);
+        assert_eq!(result[0].text, "a@example.com");
+        assert_eq!(&text[result[1].range.clone()], "14:30");
+        prefs.enabled = vec![SnippetKind::Time];
+        assert_eq!(
+            ordered_snippets(text, false, 2, &rules, &prefs)[1].text,
+            "09:00"
+        );
+        prefs.enabled.clear();
+        assert!(ordered_snippets(text, false, 2, &rules, &prefs).is_empty());
+    }
 
     #[test]
     fn custom_snippets_win_over_builtin_overlaps_and_keep_limits() {

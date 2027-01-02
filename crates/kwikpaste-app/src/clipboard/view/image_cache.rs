@@ -39,6 +39,8 @@ pub struct ImageKey {
 pub enum ResizeMode {
     /// 缩放到目标宽高，供剪贴板缩略图使用。
     Exact,
+    /// 只取长截图顶部，缓存键与完整缩略图区分开。
+    Top,
     /// 等比缩放到目标方框内，供图标使用。
     Contain,
 }
@@ -201,6 +203,8 @@ impl KpImageCache {
         let decode = cx.background_executor().spawn(async move {
             match resize {
                 ResizeMode::Exact => decode(&path, width, height),
+                ResizeMode::Top => decode_pixels(&path, width, height, resize)
+                    .map(|pixels| RenderImage::new(vec![image::Frame::new(pixels)])),
                 ResizeMode::Contain => decode_contained(&path, width, height),
             }
         });
@@ -288,15 +292,17 @@ fn decode_pixels(
     let reader = kwikpaste_core::imaging::open(path)?;
 
     #[cfg(target_os = "windows")]
-    if !matches!(
-        reader.format(),
-        Some(image::ImageFormat::WebP | image::ImageFormat::Ico)
-    ) {
+    if resize != ResizeMode::Top
+        && !matches!(
+            reader.format(),
+            Some(image::ImageFormat::WebP | image::ImageFormat::Ico)
+        )
+    {
         let (source_width, source_height) = reader.into_dimensions()?;
         kwikpaste_core::imaging::check_rgba_size(source_width, source_height)?;
         anyhow::ensure!(source_width > 0 && source_height > 0, "empty source image");
         let (width, height) = match resize {
-            ResizeMode::Exact => (width, height),
+            ResizeMode::Exact | ResizeMode::Top => (width, height),
             ResizeMode::Contain => {
                 // 与 image::resize 一样四舍五入，并允许把小图放大。
                 let ratio = (f64::from(width) / f64::from(source_width))
@@ -314,6 +320,19 @@ fn decode_pixels(
 
     let image = reader.decode()?;
     let image = match resize {
+        ResizeMode::Top => {
+            let source = image.width();
+            let height_at_width = (f64::from(source) * f64::from(height) / f64::from(width))
+                .round()
+                .max(1.) as u32;
+            let top = height_at_width.min(image.height());
+            anyhow::ensure!(top > 0 && source > 0, "empty source image");
+            image.crop_imm(0, 0, source, top).resize_exact(
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            )
+        }
         ResizeMode::Exact if image.width() == width && image.height() == height => image,
         ResizeMode::Exact => {
             image.resize_exact(width, height, image::imageops::FilterType::Triangle)

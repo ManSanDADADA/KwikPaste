@@ -1,21 +1,24 @@
 //! 设置中使用固定示例的剪贴板缩略图，避免打开设置时暴露历史记录。
+use crate::platform::material;
 use gpui::{
     AnyElement, App, Background, Context, Div, Hsla, ImageSource, InteractiveElement as _,
     IntoElement, ParentElement as _, PathBuilder, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, canvas, div, img, linear_color_stop,
     linear_gradient, point, prelude::FluentBuilder as _, px,
 };
-use kwikpaste_core::settings::{GroupBarEntry, ListLayout, Material};
+use kwikpaste_core::settings::{
+    ActionKind, Display, GroupBarEntry, ItemAction, ListLayout, Material, SnippetPreferences,
+};
+mod records;
+mod scale;
 use kwikpaste_ui::{
     Icon, IconName, TooltipExt as _,
     theme::{self, px_rems as unit},
 };
+pub(super) use records::{action_example, action_item};
 
 use super::{Preferences, logo};
-use crate::{
-    clipboard::{model::layout::LayoutSpec, view::group_bar_glyph},
-    i18n::t,
-};
+use crate::{clipboard::view::group_bar_glyph, i18n::t};
 
 /// 示例只由本地控制项选择。动态数据全部来自虚构文案和主题色。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -23,12 +26,47 @@ pub(super) enum CardSample {
     #[default]
     Meeting,
     Text,
+    ExpandedText,
     Image,
+    LongImage,
+    TransparentImage,
+    Link,
+    Note,
     Files,
     Actions,
 }
 
-pub(super) const SAMPLE_CONTROLS: [(&str, CardSample); 7] = [
+impl CardSample {
+    /// 切换图片高度档位会让同一设置行重新获得焦点，保留用户选中的图片。
+    pub(super) fn for_control(self, next: Self) -> Self {
+        if next == Self::Image && self.is_image() {
+            return self;
+        }
+        next
+    }
+
+    pub(super) fn is_image(self) -> bool {
+        matches!(self, Self::Image | Self::LongImage | Self::TransparentImage)
+    }
+
+    fn image_choice(self) -> (&'static str, Self) {
+        match self {
+            Self::Image => ("fitFull", Self::LongImage),
+            Self::LongImage => ("fitLong", Self::TransparentImage),
+            _ => ("fitTransparent", Self::Image),
+        }
+    }
+}
+
+pub(super) const SAMPLE_CONTROLS: [(&str, CardSample); 15] = [
+    ("appearance.timeFormat", CardSample::Meeting),
+    ("appearance.showSource", CardSample::Meeting),
+    ("appearance.showType", CardSample::Meeting),
+    ("appearance.noteSummary", CardSample::Note),
+    ("appearance.expandSelected", CardSample::ExpandedText),
+    ("appearance.shortenLinks", CardSample::Link),
+    ("appearance.cropLongImages", CardSample::LongImage),
+    ("appearance.fileParent", CardSample::Files),
     ("appearance.headerRow", CardSample::Meeting),
     ("actions.visible", CardSample::Actions),
     ("paste.quickSnippets", CardSample::Meeting),
@@ -42,11 +80,21 @@ pub(super) const SAMPLE_CONTROLS: [(&str, CardSample); 7] = [
 pub(super) fn sample_for_path(path: &str) -> Option<CardSample> {
     match path {
         "clipboard.display.textMaxLines" => Some(CardSample::Text),
-        "clipboard.display.fileMaxCount" => Some(CardSample::Files),
+        "clipboard.display.expandSelected" => Some(CardSample::ExpandedText),
+        "clipboard.display.fileMaxCount" | "clipboard.display.fileParent" => {
+            Some(CardSample::Files)
+        }
+        "clipboard.display.cropLongImages" => Some(CardSample::LongImage),
+        "clipboard.display.shortenLinks" => Some(CardSample::Link),
+        "clipboard.display.noteSummary" => Some(CardSample::Note),
         "clipboard.content.itemActions" => Some(CardSample::Actions),
         "clipboard.display.quickSnippets"
         | "clipboard.display.quickSnippetColors"
-        | "clipboard.display.customLayout.headerRow"
+        | "clipboard.display.information"
+        | "clipboard.display.showSource"
+        | "clipboard.display.showType"
+        | "clipboard.display.timeFormat"
+        | "clipboard.display.snippetRows"
         | "clipboard.display.density" => Some(CardSample::Meeting),
         _ => None,
     }
@@ -92,76 +140,119 @@ impl Preferences {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let display = &self.settings.clipboard.display;
-        let split = display.layout == ListLayout::Split;
+        let clip = &self.settings.clipboard;
+        let mut display = clip.display;
+        if let Some(state) = self.sliders.get("appearance.splitPercent") {
+            display.split_percent = state.value(cx);
+        }
+        if let Some(state) = self
+            .number_inputs
+            .get("appearance.imageMaxHeight")
+            .filter(|v| v.is_focused(window, cx))
+        {
+            display.image_max_height = state.clamped(cx) as u16;
+        }
         let expanded = self.preview_expanded;
         let compact = self.compact_page(window);
-        let width = match (split, expanded) {
-            (false, false) => 339.,
-            (false, true) => 410.,
-            (true, false) => 542.,
-            (true, true) => 610.,
-        };
-        let colors = theme::components(cx).appearance_preview;
-        let material = match self.settings.appearance.material {
-            Material::Default => colors.panel,
-            Material::Mica => colors.mica,
-            Material::Frosted => colors.frosted,
-        };
         let details = self.appearance_section == 2;
         let region = card_region(window, expanded);
         let strip = details && region == CardRegion::Strip;
         let short = details
             && window.viewport_size().height < unit(630.).to_pixels(window.rem_size())
             && !(region == CardRegion::Scrolling && expanded);
-        let image_height = self
-            .number_inputs
-            .get("appearance.imageMaxHeight")
-            .filter(|state| state.is_focused(window, cx))
-            .map_or(f32::from(display.image_max_height), |state| {
-                state.clamped(cx) as f32
-            });
+        let sidebar = if self.using_icon_sidebar(window) {
+            super::SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            super::SIDEBAR_WIDTH
+        };
+        let usable = window.viewport_size().width.as_f32() / window.rem_size().as_f32() * 16.
+            - sidebar * 16.
+            - if Self::narrow_window(window) {
+                24.
+            } else if compact {
+                40.
+            } else {
+                64.
+            }
+            - if strip { 80. } else { 28. };
+        // 窄窗仍需看得清字号和当前卡片，只有布局页始终展示两栏的相对宽度。
+        let split = display.layout == ListLayout::Split
+            && (self.appearance_section == 1 || (usable >= 560. && !strip));
+        let padding = if short {
+            4.
+        } else if details {
+            6.
+        } else {
+            8.
+        };
+        let (width, left) = sample_width(split, expanded, strip, display.split_percent, padding);
+        let limit = if split && !expanded { 620. } else { width };
+        let mut scale = usable.max(1.).min(limit) / width;
+        if details
+            && region.pin_sample()
+            && self.card_sample == CardSample::ExpandedText
+            && display.expand_selected
+        {
+            let layout = crate::clipboard::model::layout::LayoutSpec::from_settings(&display);
+            let height = layout.placeholder_height() + 6. * layout.line_height + 2. * padding;
+            let room = if strip || short {
+                136.
+            } else if expanded {
+                224.
+            } else {
+                188.
+            };
+            scale = scale.min(room / height);
+        }
+        let tokens = theme::semantic(cx);
+        let components = theme::components(cx);
+        let colors = components.appearance_preview;
+        let material = match material::preview(self.settings.appearance.material, cx) {
+            Material::Default => colors.panel,
+            Material::Mica => colors.mica,
+            Material::Frosted => colors.frosted,
+        };
+        let kind = self.design.action_kind.unwrap_or(ActionKind::Text);
         let sample = Sample {
             sample: self.card_sample,
             short,
-            image_height,
-            file_count: display.file_entry_limit(),
-            content: &self.settings.clipboard.content,
-            layout: LayoutSpec::from_settings(display),
+            display,
+            actions: clip.content.actions_for(kind),
+            action_kind: kind,
             split,
             expanded,
-            compact,
-            groups: &self.settings.clipboard.window.group_bar,
+            groups: &clip.window.group_bar,
             details,
-            snippets: display.quick_snippets,
-            colored: display.quick_snippet_colors,
+            snippets: &clip.snippets,
+            tokens,
+            components,
         };
+        let inner = width - padding * 2. - 2.;
+        let right = inner - left;
         let panel = div()
             .flex()
             .flex_col()
+            .flex_none()
             .w(unit(width))
-            .max_w_full()
             .min_w_0()
-            .p(unit(if short {
-                4.
-            } else if details {
-                8.
-            } else {
-                11.
-            }))
+            .p(unit(padding))
+            .text_color(tokens.text.primary)
             .rounded(unit(10.))
             .border_1()
             .border_color(colors.border)
             .bg(material)
-            .shadow(theme::semantic(cx).shadow.card.to_vec())
-            .when(!short, |panel| panel.child(search(cx)))
+            .shadow(tokens.shadow.card.to_vec())
+            .when(!short && !details, |panel| panel.child(search(tokens)))
             .child(
                 div()
                     .flex()
-                    .gap(unit(9.))
-                    .child(sample.column(false, cx))
-                    .when(split, |row| row.child(sample.column(true, cx))),
+                    .child(sample.column(false, left, window))
+                    .when(split, |row| row.child(sample.column(true, right, window))),
             );
+        let panel = scale::ScaledPanel {
+            child: panel.into_any_element(),
+            rem: window.rem_size() * scale,
+        };
         let (hint, glyph) = if expanded {
             (t("preferences:livePreview.collapse"), IconName::ZoomOut)
         } else {
@@ -203,7 +294,7 @@ impl Preferences {
             .flex_col()
             .flex_shrink_0()
             .w_full()
-            .when(details, |preview| {
+            .when(details && region.pin_sample(), |preview| {
                 preview.h(unit(if strip {
                     146.
                 } else if short {
@@ -242,26 +333,94 @@ impl Preferences {
             .rounded(unit(10.))
             .bg(gradient(103., colors.sky))
             .child(waves(cx))
-            .child(panel)
             .child(
                 div()
-                    .absolute()
-                    .top(unit(14.))
-                    .left(unit(14.))
                     .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .max_h_full()
                     .items_center()
-                    .gap(unit(5.))
-                    .text_size(unit(11.5))
-                    .line_height(unit(16.))
-                    .text_color(colors.caption)
-                    .child(glyph_icon(IconName::Eye, 14., colors.caption))
-                    .when(!strip, |label| {
-                        label.child(t("preferences:livePreview.title"))
-                    }),
+                    .overflow_hidden()
+                    .child(panel),
             )
+            .when(details && self.card_sample.is_image(), |area| {
+                let (name, next) = self.card_sample.image_choice();
+                let title = super::design::label(name);
+                let hint = super::design::label("gallery");
+                area.child(
+                    div()
+                        .id("appearance-example-image")
+                        .absolute()
+                        .top(unit(9.))
+                        .left(unit(if strip { 7. } else { 12. }))
+                        .flex()
+                        .items_center()
+                        .gap(unit(4.))
+                        .h(unit(25.))
+                        .px(unit(5.))
+                        .text_size(unit(12.))
+                        .text_color(colors.caption)
+                        .rounded(unit(6.))
+                        .bg(colors.zoom)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.panel))
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(format!("{hint} · {title}"))
+                        .kp_tooltip(hint)
+                        .child(glyph_icon(IconName::GroupImage, 15., colors.caption))
+                        .when(!strip, |button| {
+                            button.child(title).child(glyph_icon(
+                                IconName::ChevronRight,
+                                12.,
+                                colors.caption,
+                            ))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.card_sample = next;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!(details && self.card_sample.is_image()), |area| {
+                area.child(
+                    div()
+                        .absolute()
+                        .top(unit(14.))
+                        .left(unit(14.))
+                        .flex()
+                        .items_center()
+                        .gap(unit(5.))
+                        .text_size(unit(11.5))
+                        .line_height(unit(16.))
+                        .text_color(colors.caption)
+                        .child(glyph_icon(IconName::Eye, 14., colors.caption))
+                        .when(!strip, |label| {
+                            label.child(t("preferences:livePreview.title"))
+                        }),
+                )
+            })
             .child(zoom)
             .into_any_element()
     }
+}
+
+/// 先保证示例左右栏都满足主面板最小宽度，再让缩略图按可用区域整体缩放。
+fn sample_width(split: bool, expanded: bool, strip: bool, percent: u8, padding: f32) -> (f32, f32) {
+    let margins = padding * 2. + 2.;
+    if !split {
+        let width = if expanded {
+            448.
+        } else if strip {
+            420.
+        } else {
+            360.
+        };
+        return (width, width - margins);
+    }
+    let share = f32::from(percent.clamp(30, 70)) / 100.;
+    let inner = (280. / share.min(1. - share)).max(720.);
+    (inner + margins, inner * share)
 }
 
 fn gradient(angle: f32, [start, end]: [Hsla; 2]) -> Background {
@@ -359,8 +518,7 @@ fn glyph_icon(name: IconName, size: f32, color: Hsla) -> Icon {
 }
 
 /// 搜索框和分组只显示静态图形，不注册输入、快捷键或拖动行为。
-fn search(cx: &App) -> Div {
-    let s = theme::semantic(cx);
+fn search(s: &theme::SemanticTokens) -> Div {
     div()
         .flex()
         .items_center()
@@ -396,17 +554,16 @@ fn search(cx: &App) -> Div {
 struct Sample<'a> {
     sample: CardSample,
     short: bool,
-    image_height: f32,
-    file_count: usize,
-    content: &'a kwikpaste_core::settings::Content,
-    layout: LayoutSpec,
+    display: Display,
+    tokens: &'static theme::SemanticTokens,
+    components: &'static theme::components::ComponentTokens,
+    actions: &'a [ItemAction],
+    action_kind: ActionKind,
     split: bool,
     expanded: bool,
-    compact: bool,
     groups: &'a [GroupBarEntry],
     details: bool,
-    snippets: bool,
-    colored: bool,
+    snippets: &'a SnippetPreferences,
 }
 
 /// 双栏收藏分组固定在右侧，左边沿用用户配置的顺序。
@@ -419,7 +576,9 @@ fn group_icons(groups: &[GroupBarEntry], split: bool, right: bool) -> Vec<IconNa
         ];
     }
 
-    std::iter::once(IconName::GroupAll)
+    (!split)
+        .then_some(IconName::GroupAll)
+        .into_iter()
         .chain(
             groups
                 .iter()
@@ -431,15 +590,10 @@ fn group_icons(groups: &[GroupBarEntry], split: bool, right: bool) -> Vec<IconNa
 }
 
 impl Sample<'_> {
-    /// 预览只突出每栏第一个分组，右端为新增按钮留出空间。
-    fn group_bar(&self, right: bool, cx: &App) -> Div {
-        let s = theme::semantic(cx);
+    /// 与主面板一致，分类和范围按钮之间分隔。双栏左边没有默认选中的分类。
+    fn group_bar(&self, right: bool) -> Div {
+        let s = self.tokens;
         let icons = group_icons(self.groups, self.split, right);
-        let divider = if icons.get(1) == Some(&IconName::GroupFavorite) {
-            2
-        } else {
-            1
-        };
         let mut bar = div()
             .flex()
             .items_center()
@@ -447,27 +601,25 @@ impl Sample<'_> {
             .pb(unit(8.))
             .gap(unit(if self.split { 4. } else { 10. }))
             .overflow_hidden();
-        let max_icons = match (self.compact, self.split) {
-            (true, true) => 3,
-            (true, false) => 5,
-            (false, true) => 7,
-            (false, false) => 8,
-        };
-        for (i, name) in icons.into_iter().take(max_icons).enumerate() {
-            if i == divider {
+        let mut previous_range = true;
+        for (i, name) in icons.into_iter().enumerate() {
+            let selected = i == 0 && (!self.split || right);
+            let range = matches!(name, IconName::GroupAll | IconName::GroupFavorite);
+            if i > 0 && range != previous_range {
                 bar = bar.child(div().w(px(1.)).h(unit(14.)).bg(s.border.divider));
             }
+            previous_range = range;
             bar = bar.child(
                 div()
                     .size(unit(22.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(i == 0, |item| item.bg(s.item.selected).rounded(unit(5.)))
+                    .when(selected, |item| item.bg(s.item.selected).rounded(unit(5.)))
                     .child(glyph_icon(
                         name,
                         if self.expanded { 16. } else { 15. },
-                        if i == 0 {
+                        if selected {
                             s.text.primary
                         } else {
                             s.text.secondary
@@ -475,342 +627,64 @@ impl Sample<'_> {
                     )),
             );
         }
-        bar.child(div().flex_1())
-            .child(glyph_icon(IconName::Plus, 16., s.text.secondary))
-    }
-
-    /// 每栏取独立的固定素材，示例网址为文本，不打开浏览器。
-    fn column(&self, right: bool, cx: &App) -> Div {
-        let first = if right { 3 } else { 0 };
-        let count = match (self.compact, self.expanded) {
-            (true, false) => 1,
-            (false, true) => 3,
-            _ => 2,
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .when(right, |col| {
-                col.pl(unit(9.))
-                    .border_l_1()
-                    .border_color(theme::semantic(cx).border.divider)
-            })
-            .when(
-                !self.short && (!self.details || self.sample == CardSample::Meeting),
-                |view| view.child(self.group_bar(right, cx)),
-            )
-            .when(
-                self.details && !self.short && self.sample != CardSample::Meeting,
-                |view| view.pt(unit(8.)),
-            )
-            .when(self.details, |view| {
-                view.child(if right {
-                    self.row(3, cx)
-                } else {
-                    self.example(cx)
-                })
-            })
-            .when(!self.details, |view| {
-                view.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(unit(self.layout.item_gap))
-                        .children((first..first + count).map(|i| self.row(i, cx))),
-                )
-            })
-    }
-
-    /// 主面板能显示的每一行都保留真实行高。短窗仅精简周围的装饰与空隙。
-    fn example(&self, cx: &App) -> Div {
-        let s = theme::semantic(cx);
-        let compact = self.short;
-        let font = if self.expanded { 14. } else { 13. };
-        let heading = match self.sample {
-            CardSample::Image => (IconName::GroupImage, t("preferences:livePreview.image")),
-            CardSample::Files => (IconName::GroupFiles, t("preferences:livePreview.folder")),
-            _ => (IconName::GroupText, t("preferences:livePreview.notes")),
-        };
-        let card = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .overflow_hidden()
-            .px(unit(8.))
-            .py(unit(if compact {
-                3.
-            } else {
-                self.layout.card_padding_y.min(10.)
-            }))
-            .when(!self.layout.seamless, |card| {
-                card.rounded(unit(6.)).bg(s.item.selected)
-            })
-            .when(self.layout.header_row, |card| {
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(unit(5.))
-                        .mb(unit(3.))
-                        .text_size(unit(11.5))
-                        .line_height(unit(16.))
-                        .text_color(s.text.muted)
-                        .child(glyph_icon(heading.0, 14., s.text.secondary))
-                        .child(div().min_w_0().flex_1().truncate().child(heading.1))
-                        .when(!(self.compact && self.split), |head| {
-                            head.child(div().truncate().child(t("preferences:livePreview.now")))
-                        }),
-                )
-            });
-        let content = match self.sample {
-            CardSample::Text => {
-                let limit = self.layout.text_max_lines;
+        bar.when(self.display.group_label, |bar| {
+            bar.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .text_size(unit(font))
-                    .line_height(unit(19.))
-                    .text_color(s.text.primary)
-                    .children((1..=limit).map(|n| {
-                        let line = t(&format!("preferences:livePreview.lines.line{n}"));
-                        let text = if n == limit && limit < 5 {
-                            format!("{line}…")
-                        } else {
-                            line.to_string()
-                        };
-                        div().min_w_0().truncate().child(text)
-                    }))
-            }
-            CardSample::Image => {
-                let height = self.image_height.clamp(20., 100.);
-                let colors = theme::components(cx).appearance_preview;
-                div().flex().items_center().child(
-                    div()
-                        .relative()
-                        .overflow_hidden()
-                        .rounded(unit(4.))
-                        .max_w_full()
-                        .h(unit(height))
-                        .w(unit(height * 1.6))
-                        .bg(gradient(145., colors.sky))
-                        .child(
-                            div()
-                                .absolute()
-                                .top(unit(height * 0.16))
-                                .left(unit(height * 0.31))
-                                .size(unit(height * 0.26))
-                                .rounded_full()
-                                .bg(s.status.warning.solid),
-                        )
-                        .child(waves(cx)),
-                )
-            }
-            CardSample::Files => div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .text_size(unit(font))
-                .line_height(unit(19.))
-                .children((1..=self.file_count).map(|n| {
-                    let name = t(&format!("preferences:livePreview.files.file{n}"));
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(unit(5.))
-                        .child(glyph_icon(
-                            if n == 2 {
-                                IconName::GroupImage
-                            } else {
-                                IconName::GroupText
-                            },
-                            14.,
-                            if n == 2 {
-                                s.kinds.link
-                            } else {
-                                s.text.secondary
-                            },
-                        ))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                })),
-            CardSample::Actions => {
-                let order = super::normalized_order(
-                    &self.content.item_action_order,
-                    &kwikpaste_core::settings::Content::default().item_action_order,
-                );
-                let actions = order
-                    .into_iter()
-                    .filter(|item| self.content.item_actions.contains(item));
-                let strip = div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap(unit(2.))
-                    .mt(unit(6.))
-                    .children(actions.map(|action| {
-                        let (icon, _) = crate::clipboard::view::quick_action_glyph(action);
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(unit(20.))
-                            .rounded(unit(4.))
-                            .bg(s.fill.subtle)
-                            .child(glyph_icon(icon, 14., s.text.secondary))
-                    }));
-                div()
-                    .flex()
-                    .flex_col()
                     .min_w_0()
-                    .text_size(unit(font))
-                    .line_height(unit(19.))
-                    .child(div().truncate().child(t("preferences:livePreview.meeting")))
-                    .child(strip)
-            }
-            CardSample::Meeting => return self.row(0, cx),
-        };
-        card.child(content)
+                    .truncate()
+                    .text_size(unit(12.))
+                    .text_color(s.text.secondary)
+                    .child(t(if right {
+                        "clipboard:groups.favorite"
+                    } else {
+                        "clipboard:groups.all"
+                    })),
+            )
+        })
+        .child(div().flex_1())
+        .when(!self.split || right, |bar| {
+            bar.child(glyph_icon(IconName::Plus, 16., s.text.secondary))
+        })
     }
 
-    /// 正文行数、头部行、内边距及无间样式均由主面板的 LayoutSpec 决定。
-    fn row(&self, index: usize, cx: &App) -> Div {
-        let s = theme::semantic(cx);
-        let (title, text, time) = record(index, self.details);
-        let font = if self.expanded { 14. } else { 13. };
-        let pinned = matches!(index, 0 | 3);
-        let web = matches!(index, 1 | 4);
-        let narrow = self.compact && self.split;
-        let layout = self.layout;
+    /// 保持与主列表相同的卡片和间距。窄窗口仅减少示例数，不删掉正在调节的字段。
+    fn column(&self, right: bool, width: f32, window: &Window) -> Div {
+        let first = if right { 3 } else { 0 };
+        let count = if self.details {
+            1
+        } else if self.expanded {
+            3
+        } else {
+            2
+        };
         div()
             .flex()
             .flex_col()
             .min_w_0()
             .overflow_hidden()
-            .px(unit(if layout.seamless { 3. } else { 8. }))
-            .py(unit(layout.card_padding_y))
-            .when(!layout.seamless && index == 0, |row| {
-                row.bg(s.item.selected).rounded(unit(6.))
+            .w(unit(width.max(1.)))
+            .when(right, |col| {
+                col.flex_1()
+                    .border_l_1()
+                    .border_color(self.tokens.border.divider)
             })
-            .when(layout.seamless && !pinned, |row| {
-                row.border_t_1().border_color(s.border.divider)
+            .when(!self.short && !self.details, |col| {
+                col.child(self.group_bar(right))
             })
-            .when(layout.header_row, |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(unit(5.))
-                        .mb(unit(layout.body_gap))
-                        .text_size(unit(font * 0.86))
-                        .line_height(unit(17.))
-                        .text_color(s.text.muted)
-                        .child(glyph_icon(
-                            if web {
-                                IconName::Globe
-                            } else {
-                                IconName::GroupText
-                            },
-                            14.,
-                            if web {
-                                s.kinds.link
-                            } else {
-                                s.status.warning.solid
-                            },
-                        ))
-                        .child(div().min_w_0().flex_1().truncate().child(title))
-                        .when(pinned && !narrow, |meta| {
-                            meta.child(glyph_icon(IconName::Star, 13., s.status.warning.solid))
-                                .child(glyph_icon(IconName::PushPin, 13., s.text.muted))
-                        })
-                        .when(!narrow, |meta| meta.child(div().truncate().child(time)))
-                        .when(narrow && pinned, |meta| {
-                            meta.child(glyph_icon(IconName::Star, 13., s.status.warning.solid))
-                        }),
-                )
-            })
-            .child(
-                div()
-                    .text_size(unit(font))
-                    .line_height(unit(font * 1.5))
-                    .text_color(s.text.primary)
-                    .line_clamp(if narrow || web {
-                        1
-                    } else if self.details {
-                        layout.text_max_lines.min(2)
-                    } else {
-                        layout.text_max_lines
-                    })
-                    .text_ellipsis()
-                    .overflow_hidden()
-                    .child(text),
-            )
-            .when(self.details && self.snippets && index == 0, |row| {
-                let dot = if self.colored {
-                    theme::components(cx).snippet.number.foreground
-                } else {
-                    s.text.muted
-                };
-                row.child(
-                    div().flex().mt(unit(4.)).child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(unit(5.))
-                            .px(unit(6.))
-                            .py(unit(2.))
-                            .rounded(unit(4.))
-                            .bg(s.fill.subtle)
-                            .text_size(unit(11.))
-                            .line_height(unit(16.))
-                            .text_color(s.text.secondary)
-                            .child(div().size(unit(5.)).rounded_full().bg(dot))
-                            .child(div().min_w_0().truncate().child("827 615 309")),
-                    ),
-                )
-            })
+            .children((first..first + count).map(|index| self.row(index, width, window)))
     }
 }
 
 /// 卡片内容页的首条记录含可提取的会议号。
-fn record(index: usize, details: bool) -> (SharedString, SharedString, SharedString) {
+fn record(index: usize, details: bool) -> SharedString {
     match index {
-        0 => (
-            t("preferences:livePreview.notes"),
-            t(if details {
-                "preferences:livePreview.details"
-            } else {
-                "preferences:livePreview.meeting"
-            }),
-            t("preferences:livePreview.now"),
-        ),
-        1 => (
-            t("clipboard:types.url"),
-            "https://paste.fastthree.com".into(),
-            t("preferences:livePreview.earlier"),
-        ),
-        2 => (
-            t("clipboard:types.text"),
-            t("preferences:livePreview.release"),
-            "10:42".into(),
-        ),
-        3 => (
-            t("preferences:livePreview.notes"),
-            t("preferences:livePreview.thanks"),
-            "09:40".into(),
-        ),
-        4 => (
-            t("clipboard:types.url"),
-            "https://github.com".into(),
-            "09:21".into(),
-        ),
-        _ => (
-            t("clipboard:types.text"),
-            t("preferences:livePreview.replies"),
-            "09:05".into(),
-        ),
+        0 if details => t("preferences:livePreview.details"),
+        0 => t("preferences:livePreview.meeting"),
+        1 => "https://paste.fastthree.com".into(),
+        2 => t("preferences:livePreview.release"),
+        3 => t("preferences:livePreview.thanks"),
+        4 => "https://github.com".into(),
+        _ => t("preferences:livePreview.replies"),
     }
 }
 
@@ -850,7 +724,7 @@ mod tests {
         );
         assert_eq!(
             group_icons(&groups, true, false),
-            [IconName::GroupAll, IconName::Link, IconName::GroupText]
+            [IconName::Link, IconName::GroupText]
         );
         assert_eq!(
             group_icons(&groups, true, true).first(),
@@ -861,8 +735,36 @@ mod tests {
 
     #[test]
     fn preview_shows_the_meeting_number_on_the_content_page() {
-        assert!(record(0, true).1.contains("827 615 309"));
-        assert!(!record(0, false).1.contains("827 615 309"));
+        assert!(record(0, true).contains("827 615 309"));
+        assert!(!record(0, false).contains("827 615 309"));
+    }
+
+    #[test]
+    fn narrow_previews_keep_a_whole_card_in_each_pane() {
+        for share in [30, 42, 50, 60, 70] {
+            let (width, left) = sample_width(true, false, false, share, 8.);
+            let inner = width - 18.;
+            assert!(left >= 279.99 && inner - left >= 279.99);
+            assert_eq!((left * 100. / inner).round() as u8, share);
+        }
+        assert_eq!(
+            sample_for_path("clipboard.display.textMaxLines"),
+            Some(CardSample::Text)
+        );
+        assert_eq!(
+            sample_for_path("clipboard.display.expandSelected"),
+            Some(CardSample::ExpandedText)
+        );
+    }
+
+    #[test]
+    fn adjusting_image_height_keeps_the_selected_example() {
+        use CardSample::*;
+        assert_eq!(Text.for_control(Image), Image);
+        assert_eq!(LongImage.for_control(Image), LongImage);
+        assert_eq!(TransparentImage.for_control(Image), TransparentImage);
+        assert_eq!(TransparentImage.for_control(LongImage), LongImage);
+        assert_eq!(LongImage.for_control(Files), Files);
     }
 
     #[test]

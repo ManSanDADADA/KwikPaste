@@ -60,6 +60,7 @@ mod auto_group;
 pub(crate) mod choices;
 mod cleanup;
 mod custom_rules;
+mod design;
 mod extensions;
 mod feedback;
 mod font_family;
@@ -104,6 +105,11 @@ pub(crate) fn logo() -> Arc<Image> {
 }
 
 fn window_size(cx: &App) -> gpui::Size<gpui::Pixels> {
+    if crate::selftest::enabled(crate::selftest::PREFERENCES)
+        && std::env::var_os("KP_PREFERENCES_DEMO").is_some_and(|value| value == "minimum")
+    {
+        return WINDOW_MIN_SIZE;
+    }
     let scale = kwikpaste_ui::theme::text_scale(cx);
     size(px(980. * scale), px(700. * scale))
 }
@@ -301,6 +307,7 @@ struct Preferences {
     shortcut_section: usize,
     preview_expanded: bool,
     card_sample: appearance_preview::CardSample,
+    design: design::DesignState,
     row_focus: RefCell<std::collections::HashMap<&'static str, Rc<RowFocus>>>,
     /// 各详情复用独立滚动区，返回时主列表的浏览位置不变。
     settings_detail: Option<&'static str>,
@@ -521,7 +528,7 @@ impl Preferences {
         for (id, sample) in appearance_preview::SAMPLE_CONTROLS {
             let row = RowFocus::new(cx);
             setting_subscriptions.push(cx.on_focus_in(&row.handle, window, move |this, _, cx| {
-                this.card_sample = sample;
+                this.card_sample = this.card_sample.for_control(sample);
                 cx.notify();
             }));
             row_focus.insert(id, row);
@@ -627,7 +634,7 @@ impl Preferences {
                                     window,
                                     cx,
                                     |this, focused, _, cx| {
-                                        if focused {
+                                        if focused && !this.card_sample.is_image() {
                                             this.card_sample =
                                                 appearance_preview::CardSample::Image;
                                         }
@@ -699,11 +706,21 @@ impl Preferences {
             cx.observe_global::<crate::platform::material::WindowMaterial>(|_, cx| cx.notify());
         let hotkey_status_subscription =
             cx.observe_global::<hotkey::RegistrationStatus>(|_, cx| cx.notify());
+        setting_subscriptions.push(cx.observe_global_in::<crate::fonts::State>(
+            window,
+            |this, window, cx| {
+                if !crate::fonts::State::current(cx).busy() {
+                    this.sync_font_options(window, cx);
+                }
+                cx.notify();
+            },
+        ));
         // 截图验收（只在自测里）：`KP_PREFERENCES_DEMO` 为 rule / export / export-readable / apps
         // 时打开对应的弹框。
         // 弹框挂在窗口的 Root 上，要等 `open_window` 装好 Root 之后才能弹。
         if crate::selftest::active()
             && let Ok(demo) = std::env::var("KP_PREFERENCES_DEMO")
+            && demo != "minimum"
         {
             cx.spawn_in(window, async move |this, cx| {
                 let _ = this.update_in(cx, |this, window, cx| match demo.as_str() {
@@ -862,6 +879,7 @@ impl Preferences {
             shortcut_section: 0,
             preview_expanded: false,
             card_sample: Default::default(),
+            design: Default::default(),
             row_focus: RefCell::new(row_focus),
             settings_detail: None,
             detail_scroll: ScrollHandle::new(),
@@ -1882,6 +1900,9 @@ impl Preferences {
                         cx.notify();
                     }
                     "appearance.groupBar" => this.open_group_bar(window, cx),
+                    "paste.quickSnippetColors" => this.open_snippet_options(window, cx),
+                    "appearance.groupViews" => this.open_group_views(window, cx),
+                    "appearance.fontSample" => this.open_font_sample(window, cx),
                     "control.reopenOnboarding" => {
                         if let Err(error) = super::open_onboarding(cx) {
                             log::warn!("could not reopen onboarding: {error:#}");
@@ -1891,6 +1912,7 @@ impl Preferences {
                     "control.trayIconImage" => this.pick_tray_icon(window, cx),
                     "about.website" => cx.open_url(text::WEBSITE_URL),
                     "about.github" => cx.open_url(text::REPOSITORY_URL),
+                    "about.miSans" => crate::fonts::open_license(cx),
                     "diagnostics.reportProblem" => this.report_problem(window, cx),
                     "diagnostics.resetPreferences" => this.reset_preferences(window, cx),
                     #[cfg(target_os = "macos")]
@@ -1956,86 +1978,35 @@ impl Preferences {
         }
     }
 
-    /// 打开快捷动作排序弹框，保存时一次写回顺序和勾选项。
-    fn open_action_visibility(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let content = &self.settings.clipboard.content;
-        self.open_checklist(
-            i18n::t("preferences:schema.settings.actions.visible.title"),
-            normalized_order(
-                &content.item_action_order,
-                &Content::default().item_action_order,
-            ),
-            content.item_actions.clone(),
-            |order, enabled| {
-                values::merge(
-                    values::patch("clipboard.content.itemActionOrder", json!(order)),
-                    values::patch("clipboard.content.itemActions", json!(enabled)),
-                )
+    /// 打开分组栏按钮排序弹框：只存勾选的按钮，没勾的排在后面。
+    fn open_group_bar(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut enabled = self.settings.clipboard.window.group_bar.clone();
+        let split =
+            self.settings.clipboard.display.layout == kwikpaste_core::settings::ListLayout::Split;
+        let star = enabled.iter().position(|e| *e == GroupBarEntry::Favorite);
+        let mut order = normalized_order(&enabled, &GroupBarEntry::ALL);
+        if split {
+            order.retain(|e| *e != GroupBarEntry::Favorite);
+            enabled.retain(|e| *e != GroupBarEntry::Favorite);
+        }
+        let dialog = cx.new(|_| {
+            let mut checklist = ChecklistDialog::new(order, enabled);
+            checklist.hint = split.then(|| design::label("fixedStar"));
+            checklist
+        });
+        self.design_dialog(
+            i18n::t("preferences:schema.settings.appearance.groupBar.title"),
+            dialog,
+            move |list, _, _| {
+                let mut enabled = list.selected();
+                if split && let Some(index) = star {
+                    enabled.insert(index.min(enabled.len()), GroupBarEntry::Favorite);
+                }
+                Some(values::patch("clipboard.window.groupBar", json!(enabled)))
             },
             window,
             cx,
         );
-    }
-
-    /// 打开分组栏按钮排序弹框：只存勾选的按钮，没勾的排在后面。
-    fn open_group_bar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let enabled = self.settings.clipboard.window.group_bar.clone();
-        self.open_checklist(
-            i18n::t("preferences:schema.settings.appearance.groupBar.title"),
-            normalized_order(&enabled, &GroupBarEntry::ALL),
-            enabled,
-            |_, enabled| values::patch("clipboard.window.groupBar", json!(enabled)),
-            window,
-            cx,
-        );
-    }
-
-    /// 可勾选、可拖动排序的弹框；改动先留在弹框实体里，保存时把完整顺序和按顺序排好的勾选项交给
-    /// `save` 生成补丁。
-    fn open_checklist<T: ChecklistItem>(
-        &self,
-        title: SharedString,
-        order: Vec<T>,
-        enabled: Vec<T>,
-        save: impl FnOnce(Vec<T>, Vec<T>) -> serde_json::Value + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let dialog = cx.new(|_| ChecklistDialog { order, enabled });
-        let content = dialog.clone();
-        let answer = form_dialog(
-            DialogSpec::new(title)
-                .ok_text(i18n::t("common:actions.save"))
-                .cancel_text(i18n::t("common:actions.cancel")),
-            move |_, _| content.clone().into_any_element(),
-            window,
-            cx,
-        );
-        let entity = cx.entity().downgrade();
-        window
-            .spawn(cx, async move |cx| {
-                if !answer.await.unwrap_or(false) {
-                    return;
-                }
-                let Some((order, enabled)) = cx
-                    .update(|_, cx| {
-                        let dialog = dialog.read(cx);
-                        let enabled = dialog
-                            .order
-                            .iter()
-                            .copied()
-                            .filter(|item| dialog.enabled.contains(item))
-                            .collect::<Vec<_>>();
-                        (dialog.order.clone(), enabled)
-                    })
-                    .ok()
-                else {
-                    return;
-                };
-                let patch = save(order, enabled);
-                let _ = entity.update(cx, |this, cx| this.apply_patch(patch, cx));
-            })
-            .detach();
     }
 
     fn add_retention_rule(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2784,6 +2755,7 @@ impl Preferences {
         cx: &mut Context<Self>,
     ) {
         let opening = self.tab != tab;
+        self.design.return_offset = None;
         if self.tab == TabId::Data {
             self.changes.data_offset = self.scroll.offset();
         }
@@ -2878,6 +2850,12 @@ impl Preferences {
 
     /// 未安装的扩展不在设置页和搜索结果中占位。
     fn setting_available(&self, setting: &Setting, cx: &App) -> bool {
+        if setting.id == "appearance.transparency"
+            && crate::platform::material::fallback_reason(self.settings.appearance.material, cx)
+                .is_some()
+        {
+            return false;
+        }
         if setting.id == "ocr.status"
             && (!extensions::ocr_installed(cx) || !self.image_text_row_visible())
         {
@@ -2948,6 +2926,15 @@ impl Preferences {
                 .into_any_element();
         }
         let mut description = text::setting_description(setting);
+        if self.tab == TabId::Appearance {
+            description = self.design_description(setting, description, cx);
+        }
+        if matches!(setting.control, Control::FontSelect) {
+            description = font_family::status(crate::fonts::State::current(cx));
+            if description.is_empty() && !self.settings.appearance.font_family.is_empty() {
+                description = self.font_source(cx);
+            }
+        }
         if setting.id == "history.cleanupStatus" {
             description = self.cleanup_description(description, cx);
         }
@@ -2991,13 +2978,19 @@ impl Preferences {
         let value = path.and_then(|path| values::get(&settings_json, path).cloned());
         let choice = path.and_then(|path| values::get_choice(&settings_json, path));
         let disabled = setting.is_disabled(&self.settings)
+            || (matches!(setting.control, Control::FontSelect)
+                && crate::fonts::State::current(cx).busy())
             || (self.changes.busy() && path.is_some_and(|p| p.starts_with("clipboard.history.")));
+        let switch_value = |path| {
+            if setting.id == "appearance.showType" {
+                self.settings.clipboard.display.shows_type()
+            } else {
+                values::get_bool(&settings_json, path)
+            }
+        };
         let control = match setting.control {
             Control::Switch => {
-                let configured = value
-                    .as_ref()
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
+                let configured = path.is_some_and(switch_value);
                 let checked = if setting.id == "control.autoStart" {
                     crate::platform::autostart::autostart_registered().unwrap_or(configured)
                 } else {
@@ -3016,6 +3009,9 @@ impl Preferences {
                         }
                     })
                     .into_any_element()
+            }
+            Control::Segmented(_) if setting.id == "appearance.accent" => {
+                self.accent_choices(setting, cx)
             }
             Control::Segmented(options) => choices::segmented(
                 setting.id,
@@ -3052,7 +3048,11 @@ impl Preferences {
                             select.placeholder(startup_group_label("missingGroup"))
                         })
                         .when(matches!(setting.control, Control::FontSelect), |select| {
-                            select.placeholder(font_family::default_label())
+                            select
+                                .placeholder(font_family::default_label())
+                                .search_placeholder(i18n::t(
+                                    "preferences:schema.settings.appearance.fontFamily.search",
+                                ))
                         })
                         .width(CONTROL_WIDTH)
                         .disabled(disabled)
@@ -3078,9 +3078,21 @@ impl Preferences {
                         .child(
                             div()
                                 .flex_none()
-                                .w(rems(3.))
+                                .w(if setting.id == "appearance.splitPercent" {
+                                    rems(5.5)
+                                } else {
+                                    rems(3.)
+                                })
                                 .text_right()
-                                .child(format!("{}%", state.value(cx))),
+                                .child(if setting.id == "appearance.splitPercent" {
+                                    format!(
+                                        "{} / {}",
+                                        state.value(cx),
+                                        100_u8.saturating_sub(state.value(cx))
+                                    )
+                                } else {
+                                    format!("{}%", state.value(cx))
+                                }),
                         )
                         .into_any_element()
                 } else {
@@ -3089,14 +3101,19 @@ impl Preferences {
             }
             Control::Number { suffix, .. } => {
                 if let Some(state) = self.number_inputs.get(setting.id) {
-                    NumberInput::new(state)
-                        .width(CONTROL_WIDTH)
+                    let image = setting.id == "appearance.imageMaxHeight";
+                    let input = NumberInput::new(state)
+                        .width(if image { rems(7.5) } else { CONTROL_WIDTH })
                         .when_some(suffix, |input, suffix| {
                             input.suffix(text::number_suffix(suffix))
                         })
                         .disabled(disabled)
-                        .accessibility_label(title.clone())
-                        .into_any_element()
+                        .accessibility_label(title.clone());
+                    if image {
+                        self.image_height(input, state, disabled, cx)
+                    } else {
+                        input.into_any_element()
+                    }
                 } else {
                     div().into_any_element()
                 }
@@ -3168,6 +3185,9 @@ impl Preferences {
         let tokens = theme::semantic(cx);
         let full_width = match setting.control {
             Control::Tiles(schema::TilesKind::WindowPosition) => true,
+            Control::Number { .. } if setting.id == "appearance.imageMaxHeight" => {
+                self.compact_page(window)
+            }
             Control::Tiles(_)
             | Control::Segmented(_)
             | Control::Slider { .. }
@@ -3185,11 +3205,14 @@ impl Preferences {
                     | Control::ShortcutRecorder
             );
         let label = row_label(title, description, tokens)
+            .when(setting.id == "appearance.listDensity", |label| {
+                label.children(self.density_seed_button(cx))
+            })
             .when(full_width, |label| label.w_full())
             .when(can_wrap, |label| label.flex_basis(rems(10.)));
         let label = if let Some(path) = path.filter(|_| switch_label_enabled(setting) && !disabled)
         {
-            let current = values::get_bool(&settings_json, path);
+            let current = switch_value(path);
             label
                 .id(SharedString::from(format!("setting-label-{}", setting.id)))
                 .cursor_pointer()
@@ -3204,14 +3227,11 @@ impl Preferences {
             .when(full_width, |row| {
                 row.flex_col().items_start().gap(space(3.))
             })
-            .when(
-                setting.parent.is_some() && setting.id != "appearance.headerRow",
-                |row| {
-                    row.when(!Self::narrow_window(window), |row| row.ml(space(5.)))
-                        .min_h(space(12.))
-                        .py(space(2.))
-                },
-            )
+            .when(setting.parent.is_some() && !setting.advanced, |row| {
+                row.when(!Self::narrow_window(window), |row| row.ml(space(5.)))
+                    .min_h(space(12.))
+                    .py(space(2.))
+            })
             .child(label)
             .child(
                 div()
@@ -3233,9 +3253,16 @@ fn switch_label_enabled(setting: &Setting) -> bool {
     matches!(setting.control, Control::Switch)
         && matches!(
             setting.id,
-            "appearance.headerRow"
+            "appearance.foldEmptyGroup"
+                | "appearance.groupLabel"
+                | "appearance.showSource"
+                | "appearance.showType"
+                | "appearance.noteSummary"
+                | "appearance.expandSelected"
+                | "appearance.shortenLinks"
+                | "appearance.cropLongImages"
+                | "appearance.fileParent"
                 | "paste.quickSnippets"
-                | "paste.quickSnippetColors"
                 | "window.scrollToTopOnOpen"
                 | "search.defaultFocus"
                 | "search.clearOnHide"
@@ -4337,12 +4364,34 @@ impl Render for ChecklistPreview {
 }
 
 struct ChecklistDialog<T> {
+    hint: Option<SharedString>,
+    edited: bool,
+    moved: bool,
     order: Vec<T>,
     enabled: Vec<T>,
 }
 
 impl<T: ChecklistItem> ChecklistDialog<T> {
+    fn new(order: Vec<T>, enabled: Vec<T>) -> Self {
+        Self {
+            order,
+            enabled,
+            hint: None,
+            edited: false,
+            moved: false,
+        }
+    }
+
+    fn selected(&self) -> Vec<T> {
+        self.order
+            .iter()
+            .copied()
+            .filter(|item| self.enabled.contains(item))
+            .collect()
+    }
+
     fn toggle(&mut self, action: T, checked: bool, cx: &mut Context<Self>) {
+        self.edited = true;
         if checked {
             if !self.enabled.contains(&action) {
                 self.enabled.push(action);
@@ -4363,6 +4412,8 @@ impl<T: ChecklistItem> ChecklistDialog<T> {
         if index == target {
             return;
         }
+        self.moved = true;
+        self.edited = true;
         let action = self.order.remove(index);
         self.order.insert(target, action);
         cx.notify();
@@ -4429,8 +4480,18 @@ impl<T: ChecklistItem> Render for ChecklistDialog<T> {
         });
         div()
             .id("checklist")
+            .min_h_0()
             .max_h(rems(28.))
             .overflow_y_scroll()
+            .when_some(self.hint.clone(), |list, hint| {
+                list.child(
+                    div()
+                        .pb(space(2.))
+                        .kp_text(TextSize::Sm)
+                        .text_color(tokens.text.secondary)
+                        .child(hint),
+                )
+            })
             .child(list_tile(tokens).children(rows))
     }
 }
@@ -5328,6 +5389,7 @@ impl Render for Preferences {
                     } else if this.shortcut_detail.is_some()
                         || this.settings_detail.is_some()
                         || this.extension_page.is_some()
+                        || this.design.return_offset.is_some()
                     {
                         this.close_settings_detail(window, cx);
                     } else {

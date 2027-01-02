@@ -103,6 +103,12 @@ impl ClipboardList {
         }
 
         self.close_preview(cx);
+        self.layout = LayoutSpec::from_settings(
+            &self
+                .settings
+                .clipboard
+                .display_for(filter.group_id.as_deref()),
+        );
         self.controller.set_filter(filter);
         self.selection.reset();
         self.hovered = None;
@@ -125,17 +131,40 @@ impl ClipboardList {
         let resort = old.content.sort != new.content.sort
             || old.content.hide_favorites_in_all != new.content.hide_favorites_in_all;
         let rules_changed = old.custom_rules != new.custom_rules;
-        let refresh = old.display != new.display || old.sensitive != new.sensitive || rules_changed;
-        let preview_changed = old.preview != new.preview || rules_changed;
-        // 风格、密度、行数、图片高度变了：行高全变，像换排序一样整体重排。
-        let layout = LayoutSpec::from_settings(&new.display);
+        let group = self.filter().group_id.as_deref();
+        let before = old.display_for(group);
+        let display = new.display_for(group);
+        let snippets_changed = old.snippets != new.snippets
+            || before.quick_snippets != display.quick_snippets
+            || before.snippet_rows != display.snippet_rows;
+        let refresh = before.file_max_count != display.file_max_count
+            || before.image_max_height != display.image_max_height
+            || old.sensitive != new.sensitive
+            || rules_changed
+            || snippets_changed;
+        let preview_changed = old.preview != new.preview
+            || rules_changed
+            || snippets_changed
+            || before.quick_snippet_colors != display.quick_snippet_colors
+            || before.snippet_dots_only != display.snippet_dots_only;
+        let layout = LayoutSpec::from_settings(&display);
         let relayout = layout != self.layout;
         self.delete_policy = DeletePolicy::from_settings(&settings.clipboard.content);
         // 卡片上的译文开关改变带译文卡片的高度：视口外缓存的行高也要作废。
-        if self.settings.extensions.translate.show_on_cards
-            != settings.extensions.translate.show_on_cards
+        if relayout
+            || refresh
+            || before.note_summary != display.note_summary
+            || before.file_parent != display.file_parent
+            || before.shorten_links != display.shorten_links
+            || before.expand_selected != display.expand_selected
+            || before.quick_snippet_colors != display.quick_snippet_colors
+            || self.settings.appearance.font_family != settings.appearance.font_family
+            || self.settings.extensions.translate.show_on_cards
+                != settings.extensions.translate.show_on_cards
         {
             self.state.remeasure();
+            self.heights = Default::default();
+            self.hints.dirty = true;
         }
         self.settings = settings;
         self.layout = layout;
@@ -143,7 +172,7 @@ impl ClipboardList {
             self.preview_settings_changed(cx);
         }
 
-        if resort || relayout {
+        if resort {
             self.reload_from_scratch(cx);
         } else if refresh && let Some(request) = self.model.reload_current_range() {
             self.fetch(request, cx);

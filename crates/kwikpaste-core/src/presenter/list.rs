@@ -9,12 +9,12 @@ use super::files::{is_image_path, resolve_file_icon_path};
 use super::image_display_size;
 use super::view::{ClipboardAction, ClipboardItemView, FileEntry, FilesPreviewKind};
 use crate::clipboard::{
-    detect_text_sub_kind, image_file_dimensions, quick_snippets, sanitize_css_color,
+    card_snippets, detect_text_sub_kind, image_file_dimensions, sanitize_css_color,
     validate_image_file_name, AppIconStore, FileIconStore, ImageStore, SUMMARY_MAX_CHARS,
 };
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind};
 use crate::error::Result;
-use crate::settings::Clipboard;
+use crate::settings::{Clipboard, SnippetPreferences, SnippetRows};
 use crate::sync::PeerStore;
 
 /// 一次列表加工用到的存储与设置。`now` 决定显示时间按哪天算「今天」。
@@ -28,6 +28,7 @@ pub(crate) struct ListContext<'a, Tz: TimeZone> {
     pub image_max_height: u16,
     pub redact_sensitive: bool,
     pub quick_snippets: bool,
+    pub snippets: SnippetPreferences,
     pub rules: crate::clipboard::rules::CompiledRules,
     /// 已配对（含已移除）设备，同步收到的记录据此显示「来自 xxx」。
     pub devices: Option<&'a PeerStore>,
@@ -55,7 +56,9 @@ impl<'a, Tz: TimeZone> ListContext<'a, Tz> {
             file_entry_limit: clipboard.display.file_entry_limit(),
             image_max_height: clipboard.display.image_max_height,
             redact_sensitive: clipboard.sensitive.redact_secrets,
-            quick_snippets: clipboard.display.quick_snippets,
+            quick_snippets: clipboard.display.quick_snippets
+                && clipboard.display.snippet_rows != SnippetRows::Preview,
+            snippets: clipboard.snippets.clone(),
             rules: clipboard.compiled_rules().clone(),
             devices: None,
             wetype_devices: None,
@@ -101,6 +104,7 @@ where
         ctx.quick_snippets,
         ctx.redact_sensitive,
         &ctx.rules,
+        &ctx.snippets,
     );
     let mut span_masked = false;
     if ctx.redact_sensitive && view.item.is_sensitive && view.item.kind == ClipboardKind::Text {
@@ -227,12 +231,13 @@ fn attach_quick_snippets(
     enabled: bool,
     redact_sensitive: bool,
     rules: &crate::clipboard::rules::CompiledRules,
+    preferences: &SnippetPreferences,
 ) {
     if !enabled || redact_sensitive && view.item.is_sensitive {
         return;
     }
 
-    view.quick_snippets = quick_snippets(&view.item, rules);
+    view.quick_snippets = card_snippets(&view.item, rules, preferences);
 }
 
 /// 按当前设置对敏感文本列表项返回脱敏摘要，避免列表暴露完整凭据。
@@ -333,24 +338,6 @@ pub(crate) fn compute_available_actions(
     item: &ClipboardItem,
     redact_sensitive: bool,
 ) -> Vec<ClipboardAction> {
-    let mut actions = Vec::with_capacity(12);
-
-    actions.push(ClipboardAction::Paste);
-
-    match item.kind {
-        ClipboardKind::Text => actions.push(ClipboardAction::PasteAsPlainText),
-        ClipboardKind::Files => actions.push(ClipboardAction::PasteAsPath),
-        ClipboardKind::Image => {}
-    }
-
-    actions.push(ClipboardAction::Copy);
-    if item.kind == ClipboardKind::Image {
-        actions.push(ClipboardAction::SaveImage);
-    }
-    if item.kind == ClipboardKind::Text && !(redact_sensitive && item.is_sensitive) {
-        actions.push(ClipboardAction::SplitWords);
-    }
-
     let sub_kind = if item.kind == ClipboardKind::Text
         && matches!(
             item.sub_kind,
@@ -364,9 +351,41 @@ pub(crate) fn compute_available_actions(
                     && summary.chars().count() < SUMMARY_MAX_CHARS
             })
             .and_then(detect_text_sub_kind)
+            // 富文本仅从摘要推断链接和邮箱。即便内容是路径，也没有原生文件定位能力。
+            .filter(|kind| matches!(kind, ClipboardSubKind::Url | ClipboardSubKind::Email))
     } else {
         item.sub_kind
     };
+    available_actions(
+        item.kind,
+        sub_kind,
+        redact_sensitive && item.is_sensitive,
+        item.has_original,
+    )
+}
+
+/// 列表和只读外观示例共用动作能力表。已脱敏记录不能提供拆词。
+pub fn available_actions(
+    kind: ClipboardKind,
+    sub_kind: Option<ClipboardSubKind>,
+    redacted: bool,
+    has_original: bool,
+) -> Vec<ClipboardAction> {
+    let mut actions = Vec::with_capacity(12);
+    actions.push(ClipboardAction::Paste);
+    match kind {
+        ClipboardKind::Text => actions.push(ClipboardAction::PasteAsPlainText),
+        ClipboardKind::Files => actions.push(ClipboardAction::PasteAsPath),
+        ClipboardKind::Image => {}
+    }
+    actions.push(ClipboardAction::Copy);
+    if kind == ClipboardKind::Image {
+        actions.push(ClipboardAction::SaveImage);
+    }
+    if kind == ClipboardKind::Text && !redacted {
+        actions.push(ClipboardAction::SplitWords);
+    }
+
     match sub_kind {
         Some(ClipboardSubKind::Url) => actions.push(ClipboardAction::OpenLink),
         Some(ClipboardSubKind::Email) => actions.push(ClipboardAction::SendEmail),
@@ -374,8 +393,8 @@ pub(crate) fn compute_available_actions(
     }
 
     // 图片记录显示落盘的原图。
-    let can_reveal = matches!(item.kind, ClipboardKind::Files | ClipboardKind::Image)
-        || item.sub_kind == Some(ClipboardSubKind::Path);
+    let can_reveal = matches!(kind, ClipboardKind::Files | ClipboardKind::Image)
+        || sub_kind == Some(ClipboardSubKind::Path);
     if can_reveal {
         #[cfg(target_os = "macos")]
         actions.push(ClipboardAction::RevealInFinder);
@@ -386,7 +405,7 @@ pub(crate) fn compute_available_actions(
     actions.push(ClipboardAction::ToggleFavorite);
     actions.push(ClipboardAction::TogglePinned);
     actions.push(ClipboardAction::EditNote);
-    if item.kind == ClipboardKind::Text && item.has_original {
+    if kind == ClipboardKind::Text && has_original {
         actions.push(ClipboardAction::RestoreOriginal);
     }
     actions.push(ClipboardAction::Select);
@@ -634,6 +653,7 @@ mod tests {
             true,
             true,
             &crate::clipboard::rules::CompiledRules::default(),
+            &SnippetPreferences::default(),
         );
         assert!(item.quick_snippets.is_empty());
 
@@ -642,6 +662,7 @@ mod tests {
             false,
             false,
             &crate::clipboard::rules::CompiledRules::default(),
+            &SnippetPreferences::default(),
         );
         assert!(item.quick_snippets.is_empty());
 
@@ -650,6 +671,7 @@ mod tests {
             true,
             false,
             &crate::clipboard::rules::CompiledRules::default(),
+            &SnippetPreferences::default(),
         );
         assert_eq!(item.quick_snippets.len(), 1);
         assert_eq!(item.quick_snippets[0].text, "20260924");

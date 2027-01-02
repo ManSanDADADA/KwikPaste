@@ -19,6 +19,8 @@ use gpui::{
     Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, point, px,
 };
+#[cfg(debug_assertions)]
+use kwikpaste_core::settings::ListLayout;
 use kwikpaste_ui::{MenuEntry, close_dialog, has_dialog, menu_open};
 
 use super::{
@@ -515,7 +517,150 @@ impl Driver {
         self.reorder_drag(cx, reorder_fixtures).await;
         self.show_then_enter(cx).await;
         self.escape_layers(cx).await;
+        // 新增的窄栏和拖动脚本只在调试构建随交互自测运行，避免占用安装包体积。
+        #[cfg(debug_assertions)]
+        {
+            self.action_overflow(cx).await;
+            self.split_layout(cx).await;
+        }
         self.header_actions(cx).await;
+    }
+
+    /// 收窄夹具视口，点击右上角更多，移出原卡片后菜单应仍在，且不产生粘贴意图。
+    #[cfg(debug_assertions)]
+    async fn action_overflow(&mut self, cx: &mut AsyncApp) {
+        self.focus_list(cx);
+        let before = self.read(cx, |list, _| list.settings().clone());
+        let mut settings = before.clone();
+        let content = &mut settings.clipboard.content;
+        content.item_actions = content.item_action_order.clone();
+        let unit = self
+            .window
+            .update(cx, |_, window, _| window.rem_size() / 16.)
+            .unwrap_or(px(1.));
+        self.list.update(cx, |list, cx| {
+            list.extra_right = (list.state.viewport_bounds().size.width - unit * 246.)
+                .as_f32()
+                .max(0.);
+            list.apply_settings(settings, cx);
+        });
+        self.pause(cx, 160).await;
+        let position = self.read(cx, |list, _| {
+            let bounds = list.state.bounds_for_item(0)?;
+            Some(point(
+                bounds.right() - unit * 31.,
+                bounds.top() + unit * 25.,
+            ))
+        });
+        if let Some(position) = position {
+            self.intents.borrow_mut().clear();
+            self.mouse_move_without_button(cx, position);
+            self.pause(cx, 160).await;
+            self.mouse_press(cx, position);
+            self.mouse_release(cx, position);
+            let opened = self.settle_menu(cx, true).await;
+            self.mouse_move_without_button(cx, position + point(-unit * 40., unit * 80.));
+            self.pause(cx, 260).await;
+            let kept = self.menu_open(cx);
+            let no_paste = self.intents.borrow().is_empty();
+            self.check(
+                "overflow menu stays open without pasting the card",
+                opened && kept && no_paste,
+                || format!("at {position:?}, opened {opened}, kept {kept}, no paste {no_paste}"),
+            );
+            if kept {
+                self.key(cx, "escape");
+                self.settle_menu(cx, false).await;
+            }
+        } else {
+            self.check("first card has layout for overflow", false, String::new);
+        }
+        self.list.update(cx, |list, cx| {
+            list.extra_right = 0.;
+            list.apply_settings(before, cx);
+        });
+        self.pause(cx, 120).await;
+    }
+
+    /// 在夹具窗口中切换实际原生尺寸，验证列表宽度、分隔线和焦点，不写用户的显示偏好。
+    #[cfg(debug_assertions)]
+    async fn split_layout(&mut self, cx: &mut AsyncApp) {
+        self.focus_list(cx);
+        let settings = self.read(cx, |list, _| list.settings().clone());
+        let list = self.list.clone();
+        let panel = self.panel.clone();
+        let set_layout = |layout, cx: &mut AsyncApp| {
+            let mut settings = settings.clone();
+            settings.clipboard.display.layout = layout;
+            cx.update(|cx| {
+                cx.global::<Panel>()
+                    .request(PanelCommand::SetLayout(layout));
+                list.update(cx, |list, cx| list.apply_settings(settings, cx));
+                panel.update(cx, |_, cx| cx.notify());
+            });
+        };
+        let single = self.read(cx, |list, _| list.state.viewport_bounds().size.width);
+        set_layout(ListLayout::Split, cx);
+        self.pause(cx, 250).await;
+        let Ok((width, unit)) = self.window.update(cx, |_, window, _| {
+            (window.viewport_size().width, window.rem_size() / 16.)
+        }) else {
+            self.check("split panel is accessible", false, String::new);
+            return;
+        };
+        let half = width * 0.5;
+        self.check_column(cx, "split starts at equal widths", half)
+            .await;
+        let selected = self.active_index(cx);
+        let bounds = self.read(cx, |list, _| list.state.viewport_bounds());
+        let grip = point(half, bounds.center().y);
+        let left = width * 0.56;
+        if width > unit * 640. {
+            let dest = point(left, grip.y);
+            self.press_move_points(cx, grip, dest, true);
+            self.check_column(cx, "dragging the divider resizes both columns", left)
+                .await;
+            self.mouse_down_count(cx, dest, 2);
+            self.mouse_release(cx, dest);
+            self.check_column(cx, "double click restores equal widths", half)
+                .await;
+        }
+        let toggle = point(half, bounds.top() - unit * 22.);
+        self.mouse_press(cx, toggle);
+        self.mouse_release(cx, toggle);
+        self.check_column(cx, "collapse leaves an accessible rail", width - unit * 32.)
+            .await;
+        self.key(cx, "secondary-q");
+        self.check_column(cx, "switch pane expands the collapsed list", half)
+            .await;
+        let on_right = !self.list_focused(cx);
+        self.key(cx, "secondary-q");
+        let focused = self.list_focused(cx);
+        let current = self.active_index(cx);
+        let returned = focused && current == selected;
+        self.check(
+            "switching panes preserves selection and focus",
+            on_right && returned,
+            || format!("focused right {on_right}, returned left {focused}, selection {selected} -> {current}"),
+        );
+        set_layout(ListLayout::Single, cx);
+        self.check_column(cx, "single column restores the original size", single)
+            .await;
+    }
+
+    /// 以列表排版后的真实视口为准，容忍系统缩放产生的像素取整。
+    #[cfg(debug_assertions)]
+    async fn check_column(&mut self, cx: &mut AsyncApp, name: &str, want: gpui::Pixels) {
+        let ok = self
+            .settle(cx, |list, _| {
+                (list.state.viewport_bounds().size.width - want)
+                    .as_f32()
+                    .abs()
+                    <= 2.
+            })
+            .await;
+        let got = self.read(cx, |list, _| list.state.viewport_bounds().size.width);
+        self.check(name, ok, || format!("want {want:?}, got {got:?}"));
     }
 
     /// 置顶行属于同一虚拟列表：滚出视口后，当前项和数字提示都跟随模型下标。
@@ -1227,6 +1372,15 @@ impl Driver {
     }
 
     fn mouse_press(&self, cx: &mut AsyncApp, position: gpui::Point<gpui::Pixels>) {
+        self.mouse_down_count(cx, position, 1);
+    }
+
+    fn mouse_down_count(
+        &self,
+        cx: &mut AsyncApp,
+        position: gpui::Point<gpui::Pixels>,
+        click_count: usize,
+    ) {
         self.window
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -1234,7 +1388,7 @@ impl Driver {
                         button: MouseButton::Left,
                         position,
                         modifiers: Modifiers::default(),
-                        click_count: 1,
+                        click_count,
                         first_mouse: false,
                     }),
                     cx,

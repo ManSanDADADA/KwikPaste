@@ -104,6 +104,10 @@ pub fn options(setting: &Setting) -> Vec<(SharedString, SharedString)> {
         _ => return Vec::new(),
     };
     let label = |value: &str| {
+        #[cfg(target_os = "macos")]
+        if setting.id == "appearance.material" && value == "mica" {
+            return t("preferences:design.macMica");
+        }
         let field = if setting.id == "shortcuts.doubleTap" {
             let platform = if cfg!(target_os = "macos") {
                 "macos"

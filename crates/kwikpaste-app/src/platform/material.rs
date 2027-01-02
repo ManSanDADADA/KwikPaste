@@ -36,7 +36,7 @@
 //! 回退 default。
 
 use gpui::{AnyWindowHandle, App, Global, Hsla, Window, WindowBackgroundAppearance};
-use kwikpaste_core::settings::{Material, Theme};
+use kwikpaste_core::settings::{Accent, Material, Theme, Transparency};
 use kwikpaste_ui::theme;
 
 use super::panel::Panel;
@@ -171,7 +171,8 @@ pub fn apply(cx: &mut App) {
     };
     let changed = cx.try_global::<WindowMaterial>() != Some(&material);
     cx.set_global(material);
-    theme::set_frosted(effective == Material::Frosted, cx);
+    let (accent, depth) = style(appearance.accent, appearance.transparency, effective);
+    theme::set_style(accent, depth, effective == Material::Frosted, cx);
     if changed {
         log::info!("window material: {material:?}");
         super::probe::material(&material);
@@ -205,6 +206,58 @@ fn apply_one(handle: AnyWindowHandle, cx: &mut App, material: &WindowMaterial) -
             false
         }
     }
+}
+
+fn style(
+    accent: Accent,
+    transparency: Transparency,
+    effective: Material,
+) -> (theme::AccentColor, theme::Backdrop) {
+    let accent = match accent {
+        Accent::Blue => theme::AccentColor::Blue,
+        Accent::Jade => theme::AccentColor::Jade,
+        Accent::Violet => theme::AccentColor::Violet,
+        Accent::Amber => theme::AccentColor::Amber,
+    };
+    let depth = if can_tune(effective) {
+        match transparency {
+            Transparency::Standard => theme::Backdrop::Standard,
+            Transparency::Opaque => theme::Backdrop::Opaque,
+            Transparency::Clear => theme::Backdrop::Clear,
+        }
+    } else {
+        theme::Backdrop::Standard
+    };
+    (accent, depth)
+}
+
+/// Windows 的云母不透底。macOS 的两个原生材质都可以调节内容底色。
+pub fn can_tune(effective: Material) -> bool {
+    effective == Material::Frosted || (cfg!(target_os = "macos") && effective == Material::Mica)
+}
+
+/// 缩略样例使用系统当前能提供的效果。
+pub fn preview(requested: Material, cx: &App) -> Material {
+    resolve(requested, cx.try_global::<SystemSignals>())
+}
+
+/// 用本地化键解释系统回退，保留原有选择以便能力恢复时自动生效。
+pub fn fallback_reason(requested: Material, cx: &App) -> Option<&'static str> {
+    if preview(requested, cx) == requested {
+        return None;
+    }
+    let signals = cx.try_global::<SystemSignals>();
+    Some(if signals.is_some_and(|s| s.high_contrast) {
+        "preferences:design.highContrast"
+    } else if signals.is_some_and(|s| !s.transparency) {
+        "preferences:design.noTransparency"
+    } else if crate::health::degraded()
+        || std::env::var_os("GPUI_DISABLE_DIRECT_COMPOSITION").is_some()
+    {
+        "preferences:design.reducedGraphics"
+    } else {
+        "preferences:schema.settings.appearance.material.unsupported"
+    })
 }
 
 /// 设置值收敛成这台机器上能生效的材质。

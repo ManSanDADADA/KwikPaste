@@ -3,6 +3,13 @@
     "groupBar": "Clipboard groups",
     "list": "Clipboard history"
   },
+  "age": {
+    "days_one": "{{count}} day ago",
+    "days_other": "{{count}} days ago",
+    "hours": "{{count}} h ago",
+    "minutes": "{{count}} min ago",
+    "now": "Just now"
+  },
   "content": {
     "empty": "Content cannot be empty",
     "richWarning": "Saving turns it into plain text and drops its HTML/RTF formatting.",
@@ -100,6 +107,7 @@
     "updateAvailable": "Update available: v{{version}}, click to update",
     "updateBadge": "NEW"
   },
+  "longImage": "Long",
   "menu": {
     "addNote": "Add note",
     "copy": "Copy",
@@ -130,6 +138,9 @@
     "unpinItem": "Unpin from top",
     "viewImage": "View full size"
   },
+  "moreActions": "More actions",
+  "moreSnippets_one": "View {{count}} more snippet",
+  "moreSnippets_other": "View {{count}} more snippets",
   "note": {
     "placeholder": "Add a note…",
     "title": "Edit note"
@@ -199,6 +210,12 @@
     "toggleRange": "Toggle all / favorites",
     "translateSelected": "Translate selected item",
     "viewItem": "View image / edit text"
+  },
+  "split": {
+    "collapse": "Collapse right column",
+    "drag": "Drag to adjust the split. Double-click to center.",
+    "expand": "Expand right column",
+    "saveFailed": "Couldn’t save the split ratio"
   },
   "translation": {
     "pending": "Translating…",

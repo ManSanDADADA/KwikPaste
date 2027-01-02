@@ -509,6 +509,20 @@ impl MenuTrigger {
         .into_any_element()
     }
 
+    /// 悬停工具栏把菜单的开合纳入可见性判断，指针移进菜单时保留锚点。
+    pub fn dropdown_with_open_change(
+        self,
+        build: impl Fn(&mut Window, &mut App) -> Vec<MenuEntry> + 'static,
+        change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        self.dropdown_menu(move |menu, window, cx| {
+            let entries = build(window, cx);
+            build_menu(menu, entries, None, window, cx)
+        })
+        .on_open_change(change)
+        .into_any_element()
+    }
+
     /// 右键打开 `build` 给出的菜单，菜单左下角对齐触发元素左上角：开在它上方，不压住被右键的元素，
     /// 放不下时贴着窗口边缘。触发元素在父元素里最多占满一行。
     ///

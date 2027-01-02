@@ -15,8 +15,8 @@ use super::text::{
 };
 use super::{parse_preview_html, PreviewDocument};
 use crate::clipboard::{
-    preview_quick_snippets, split_words, validate_image_file_name, word_spans, FileIconStore,
-    ImageStore, PreviewSnippet, WordSpan,
+    preview_snippets, split_words, validate_image_file_name, word_spans, FileIconStore, ImageStore,
+    PreviewSnippet, WordSpan,
 };
 use crate::db::models::{ClipboardItem, ClipboardKind, ClipboardSubKind};
 use crate::error::Result;
@@ -295,7 +295,11 @@ pub(crate) async fn build_preview_payload(
                 if !armored {
                     (words, words_truncated) = word_spans(preview_text_source(&item));
                     if clipboard.display.quick_snippets {
-                        snippets = preview_quick_snippets(&item, clipboard.compiled_rules());
+                        snippets = preview_snippets(
+                            &item,
+                            clipboard.compiled_rules(),
+                            &clipboard.snippets,
+                        );
                     }
                 }
             }

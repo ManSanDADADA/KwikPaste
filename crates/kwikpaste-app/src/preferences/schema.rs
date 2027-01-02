@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 use super::icons::PrefIcon;
 use kwikpaste_core::settings::paths::OFFLINE_MODE;
 use kwikpaste_core::settings::{
-    ListDensity, ListStyle, PAUSE_IN_FULLSCREEN, Settings, TrayIconStyle,
+    InformationLayout, ListDensity, ListLayout, ListStyle, PAUSE_IN_FULLSCREEN, Settings,
+    TrayIconStyle,
 };
 
 /// 侧栏分类。
@@ -768,6 +769,12 @@ fn appearance_sections() -> Vec<Section> {
                 Setting::new("appearance.theme", Control::Tiles(TilesKind::Theme))
                     .path("appearance.theme")
                     .keywords(&["theme", "dark", "light", "夜间", "暗色", "亮色"]),
+                Setting::new(
+                    "appearance.accent",
+                    Control::Segmented(Options::Values(&["blue", "jade", "violet", "amber"])),
+                )
+                .path("appearance.accent")
+                .keywords(&["accent", "强调色", "主题色"]),
                 Setting::new("appearance.material", Control::Tiles(TilesKind::Material))
                     .path("appearance.material")
                     .keywords(&[
@@ -779,6 +786,15 @@ fn appearance_sections() -> Vec<Section> {
                         "透明",
                         "模糊",
                     ]),
+                Setting::new(
+                    "appearance.transparency",
+                    Control::Segmented(Options::Values(&["opaque", "standard", "clear"])),
+                )
+                .path("appearance.transparency")
+                .keywords(&["opacity", "transparency", "透明度"])
+                .child_of("appearance.material", |s| {
+                    !crate::platform::material::can_tune(s.appearance.material)
+                }),
                 Setting::new(
                     "appearance.textSize",
                     Control::Segmented(Options::Values(TEXT_SIZES)),
@@ -794,11 +810,20 @@ fn appearance_sections() -> Vec<Section> {
                     "字体",
                     "文字大小",
                 ]),
+                Setting::new(
+                    "appearance.bodySize",
+                    Control::Segmented(Options::Values(&["follow", "larger", "largest"])),
+                )
+                .path("clipboard.display.bodySize")
+                .keywords(&["font", "size", "字号", "放大", "正文"]),
                 Setting::new("appearance.fontFamily", Control::FontSelect)
                     .path("appearance.fontFamily")
                     .keywords(&[
                         "font", "typeface", "family", "misans", "字型", "小米", "黑体", "楷体",
                     ]),
+                Setting::new("appearance.fontSample", Control::Action { danger: false })
+                    .keywords(&["字体样张", "移除字体", "MiSans", "preview", "remove"])
+                    .advanced(),
             ],
         },
         Section {
@@ -812,6 +837,15 @@ fn appearance_sections() -> Vec<Section> {
                 .keywords(&[
                     "layout", "split", "column", "favorite", "group", "sidebar", "两栏", "分栏",
                 ]),
+                Setting::new(
+                    "appearance.splitPercent",
+                    Control::Slider { min: 30, max: 70 },
+                )
+                .path("clipboard.display.splitPercent")
+                .keywords(&["split", "ratio", "分栏", "栏宽"])
+                .child_of("appearance.panelLayout", |s| {
+                    s.clipboard.display.layout != ListLayout::Split
+                }),
                 Setting::new("appearance.listStyle", Control::Tiles(TilesKind::ListStyle))
                     .path("clipboard.display.listStyle")
                     .keywords(&["list", "card", "seamless", "divider", "style"]),
@@ -853,35 +887,82 @@ fn appearance_sections() -> Vec<Section> {
                         "分组栏",
                         "快捷入口",
                     ]),
+                Setting::new("appearance.foldEmptyGroup", Control::Switch)
+                    .path("clipboard.display.foldEmptyGroup")
+                    .keywords(&["空栏", "收起", "empty", "hide"])
+                    .advanced()
+                    .child_of("appearance.panelLayout", |s| {
+                        s.clipboard.display.layout != ListLayout::Split
+                    }),
+                Setting::new("appearance.groupLabel", Control::Switch)
+                    .path("clipboard.display.groupLabel")
+                    .keywords(&["组名", "group", "label"])
+                    .advanced(),
+                Setting::new(
+                    "appearance.corners",
+                    Control::Segmented(Options::Values(&["small", "standard", "large"])),
+                )
+                .path("clipboard.display.corners")
+                .keywords(&["圆角", "radius"])
+                .advanced()
+                .child_of("appearance.listStyle", |s| {
+                    s.clipboard.display.list_style == ListStyle::Seamless
+                }),
+                Setting::new(
+                    "appearance.divider",
+                    Control::Segmented(Options::Values(&["none", "standard", "strong"])),
+                )
+                .path("clipboard.display.divider")
+                .keywords(&["分隔线", "divider"])
+                .advanced(),
+                Setting::new("appearance.groupViews", Control::Action { danger: false })
+                    .path("clipboard.groupViews")
+                    .keywords(&["独立布局", "分组视图", "group", "layout"])
+                    .advanced(),
             ],
         },
         Section {
             id: "cards",
             settings: vec![
-                Setting::new("appearance.headerRow", Control::Switch)
-                    .path("clipboard.display.customLayout.headerRow")
-                    .keywords(&[
-                        "density",
-                        "header",
-                        "time",
-                        "type",
-                        "icon",
-                        "记录信息",
-                        "头部行",
-                    ])
-                    .child_of("appearance.listDensity", not_custom_density),
+                Setting::new(
+                    "appearance.headerRow",
+                    Control::Segmented(Options::Values(&["auto", "separate", "inline", "hidden"])),
+                )
+                .path("clipboard.display.information")
+                .keywords(&[
+                    "density",
+                    "header",
+                    "time",
+                    "type",
+                    "icon",
+                    "记录信息",
+                    "头部行",
+                ]),
                 Setting::new("actions.visible", Control::ActionVisibility)
                     .path("clipboard.content.itemActions")
                     .keywords(&["action", "hover", "buttons", "快捷动作", "悬停按钮"]),
                 Setting::new("paste.quickSnippets", Control::Switch)
                     .path("clipboard.display.quickSnippets")
                     .keywords(&["quick", "snippet", "extract", "number", "code"]),
-                Setting::new("paste.quickSnippetColors", Control::Switch)
-                    .path("clipboard.display.quickSnippetColors")
-                    .keywords(&["quick", "snippet", "color", "highlight"])
-                    .child_of("paste.quickSnippets", |settings| {
-                        !settings.clipboard.display.quick_snippets
-                    }),
+                Setting::new(
+                    "paste.quickSnippetColors",
+                    Control::Action { danger: false },
+                )
+                .path("clipboard.display.quickSnippetColors")
+                .keywords(&[
+                    "quick",
+                    "snippet",
+                    "color",
+                    "highlight",
+                    "优先级",
+                    "快捷信息颜色",
+                    "仅预览",
+                    "两行",
+                    "类型",
+                ])
+                .child_of("paste.quickSnippets", |settings| {
+                    !settings.clipboard.display.quick_snippets
+                }),
                 Setting::new(
                     "appearance.textMaxLines",
                     Control::Segmented(Options::Numbers(DISPLAY_COUNTS)),
@@ -904,6 +985,50 @@ fn appearance_sections() -> Vec<Section> {
                 )
                 .path("clipboard.display.fileMaxCount")
                 .keywords(&["density", "file", "count", "array"]),
+                Setting::new(
+                    "appearance.timeFormat",
+                    Control::Segmented(Options::Values(&["exact", "relative", "hidden"])),
+                )
+                .path("clipboard.display.timeFormat")
+                .keywords(&["时间", "相对时间", "time"])
+                .advanced()
+                .child_of("appearance.headerRow", |s| {
+                    s.clipboard.display.information == InformationLayout::Hidden
+                }),
+                Setting::new("appearance.showSource", Control::Switch)
+                    .path("clipboard.display.showSource")
+                    .keywords(&["来源", "应用图标", "source"])
+                    .advanced()
+                    .child_of("appearance.headerRow", |s| {
+                        s.clipboard.display.information == InformationLayout::Hidden
+                    }),
+                Setting::new("appearance.showType", Control::Switch)
+                    .path("clipboard.display.showType")
+                    .keywords(&["类型", "type"])
+                    .advanced()
+                    .child_of("appearance.headerRow", |s| {
+                        s.clipboard.display.information == InformationLayout::Hidden
+                    }),
+                Setting::new("appearance.noteSummary", Control::Switch)
+                    .path("clipboard.display.noteSummary")
+                    .keywords(&["备注", "摘要", "note", "summary"])
+                    .advanced(),
+                Setting::new("appearance.expandSelected", Control::Switch)
+                    .path("clipboard.display.expandSelected")
+                    .keywords(&["展开", "当前项", "expand"])
+                    .advanced(),
+                Setting::new("appearance.shortenLinks", Control::Switch)
+                    .path("clipboard.display.shortenLinks")
+                    .keywords(&["网址", "域名", "link", "URL"])
+                    .advanced(),
+                Setting::new("appearance.cropLongImages", Control::Switch)
+                    .path("clipboard.display.cropLongImages")
+                    .keywords(&["长图", "长截图", "顶部", "crop"])
+                    .advanced(),
+                Setting::new("appearance.fileParent", Control::Switch)
+                    .path("clipboard.display.fileParent")
+                    .keywords(&["文件名", "目录", "parent", "folder"])
+                    .advanced(),
             ],
         },
     ]
@@ -1360,6 +1485,12 @@ fn about_sections() -> Vec<Section> {
                     "repository",
                     "open source",
                 ]),
+                Setting::new("about.miSans", Control::Action { danger: false }).keywords(&[
+                    "misans",
+                    "xiaomi",
+                    "小米",
+                    "字体来源",
+                ]),
                 Setting::new(
                     "control.reopenOnboarding",
                     Control::Action { danger: false },
@@ -1439,7 +1570,10 @@ mod tests {
                 .flat_map(|section| &section.settings)
                 .map(|setting| setting.id)
                 .collect::<Vec<_>>();
-            assert!(ids.ends_with(&expected), "{section_id}: {ids:?}");
+            assert!(
+                ids.windows(expected.len()).any(|group| group == expected),
+                "{section_id}: {ids:?}"
+            );
         }
     }
 
@@ -1558,6 +1692,7 @@ mod tests {
             find("localData.storageLimit"),
             (TabId::Data, "cleanup", false)
         );
+        assert_eq!(find("about.miSans"), (TabId::About, "about", false));
         assert_eq!(
             find("control.reopenOnboarding"),
             (TabId::About, "about", false)
@@ -1576,7 +1711,7 @@ mod tests {
     }
 
     #[test]
-    fn appearance_and_shortcuts_have_three_sections_without_advanced_rows() {
+    fn appearance_and_shortcuts_keep_three_sections_and_short_first_pages() {
         for (sections, names) in [
             (appearance_sections(), ["appearance", "layout", "cards"]),
             (
@@ -1591,12 +1726,22 @@ mod tests {
                     .collect::<Vec<_>>(),
                 names
             );
-            assert!(
-                sections
-                    .iter()
-                    .flat_map(|section| &section.settings)
-                    .all(|row| !row.advanced)
-            );
+            for section in &sections {
+                if matches!(section.id, "layout" | "cards" | "appearance") {
+                    let settings = Settings::default();
+                    assert!(
+                        section
+                            .settings
+                            .iter()
+                            .filter(|row| !row.advanced && !row.is_collapsed(&settings))
+                            .count()
+                            <= 7
+                    );
+                    assert!(section.settings.iter().any(|row| row.advanced));
+                } else {
+                    assert!(section.settings.iter().all(|row| !row.advanced));
+                }
+            }
         }
     }
 
@@ -1617,7 +1762,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_density_keeps_header_and_spacing_dependencies_across_sections() {
+    fn record_information_is_independent_from_custom_spacing() {
         let mut settings = Settings::default();
         let sections = appearance_sections();
         let collapsed = |id: &str, current: &Settings| {
@@ -1629,7 +1774,7 @@ mod tests {
                 .is_collapsed(current)
         };
         settings.clipboard.display.density = ListDensity::Standard;
-        assert!(collapsed("appearance.headerRow", &settings));
+        assert!(!collapsed("appearance.headerRow", &settings));
         assert!(collapsed("appearance.itemPadding", &settings));
         settings.clipboard.display.density = ListDensity::Custom;
         settings.clipboard.display.list_style = ListStyle::Card;
@@ -1695,14 +1840,12 @@ mod tests {
                 );
                 for setting in &section.settings {
                     if let Some(parent) = setting.parent {
-                        let (parent_section, advanced) = seen
+                        let (parent_section, advanced): (&str, bool) = seen
                             .get(parent)
                             .copied()
                             .unwrap_or_else(|| panic!("{} must come after {parent}", setting.id));
-                        assert_eq!(setting.advanced, advanced);
-                        if setting.id != "appearance.headerRow" {
-                            assert_eq!(parent_section, section.id);
-                        }
+                        assert!(setting.advanced || !advanced);
+                        assert_eq!(parent_section, section.id);
                     }
                     seen.insert(setting.id, (section.id, setting.advanced));
                 }

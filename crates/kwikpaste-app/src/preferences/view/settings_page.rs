@@ -52,6 +52,12 @@ impl Preferences {
             window.focus(&self.focus, cx);
             return;
         }
+        if let Some(offset) = self.design.return_offset.take() {
+            self.navigate_to(TabId::Appearance, None, window, cx);
+            self.scroll.set_offset(offset);
+            window.focus(&self.focus, cx);
+            return;
+        }
         self.settings_detail = None;
         if self.extension_page.take().is_some() {
             self.reveal_sidebar_tab = true;
@@ -83,7 +89,7 @@ impl Preferences {
         let mut pinned_header = None;
         let mut strip = false;
         let mut title = text::tab_title(self.tab);
-        let mut back = false;
+        let mut back = self.design.return_offset.is_some() && !searching;
         let mut result_count = None;
         let mut scroll = &self.scroll;
         let section_index = match self.tab {
@@ -151,7 +157,9 @@ impl Preferences {
                     .into_any_element(),
                 );
             } else if matches!(self.tab, TabId::Appearance | TabId::Shortcuts) {
-                let cards = self.tab == TabId::Appearance && self.appearance_section == 2;
+                let cards = self.tab == TabId::Appearance
+                    && self.appearance_section == 2
+                    && !self.design.preview_hidden;
                 let region = appearance_preview::card_region(window, self.preview_expanded);
                 let pin_tabs = cards && region.pin_tabs();
                 strip = cards && region == appearance_preview::CardRegion::Strip;
@@ -171,7 +179,7 @@ impl Preferences {
                                 area.child(self.section_tabs(tab, self.appearance_section, cx))
                             }),
                     );
-                } else if self.tab == TabId::Appearance {
+                } else if self.tab == TabId::Appearance && !self.design.preview_hidden {
                     blocks.push(self.appearance_preview(window, cx));
                 }
                 let mut group = div()
@@ -248,7 +256,13 @@ impl Preferences {
                     .shortcut_detail
                     .and_then(|_| self.open_extension(cx))
                     .map(|status| extensions::name(&status.id))
-                    .unwrap_or_else(|| text::tab_title(self.tab));
+                    .unwrap_or_else(|| {
+                        text::tab_title(if self.design.return_offset.is_some() {
+                            TabId::Appearance
+                        } else {
+                            self.tab
+                        })
+                    });
                 let label = i18n::t_args("preferences:navigation.back", &[("page", &parent)]);
                 header.child(
                     kwikpaste_ui::icon_button(
@@ -326,14 +340,28 @@ impl Preferences {
     }
 
     /// 同步、外观和快捷键的子页面都使用同一种导航。
-    fn section_tabs(&self, tab: &schema::Tab, current: usize, cx: &mut Context<Self>) -> gpui::Div {
-        self.page_tabs(
+    fn section_tabs(
+        &self,
+        tab: &schema::Tab,
+        current: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tabs = self.page_tabs(
             tab.sections
                 .iter()
                 .map(|section| (section.id, text::section_title(section))),
             current,
             cx,
-        )
+        );
+        if tab.id != TabId::Appearance {
+            return tabs.into_any_element();
+        }
+        let owner = cx.entity().downgrade();
+        kwikpaste_ui::context_menu(tabs.id("appearance-tabs"), move |_, cx| {
+            owner.upgrade().map_or_else(Vec::new, |entity| {
+                entity.read(cx).appearance_tab_menu(entity.downgrade())
+            })
+        })
     }
 
     pub(super) fn page_tabs(
@@ -436,7 +464,7 @@ impl Preferences {
             if !self.setting_available(setting, cx) {
                 continue;
             }
-            if setting.id != "appearance.headerRow" && setting.is_collapsed(&self.settings) {
+            if setting.is_collapsed(&self.settings) {
                 continue;
             }
             if setting.advanced {
@@ -501,12 +529,6 @@ impl Preferences {
                 advanced = false;
             }
             let row = match setting.control {
-                Control::Switch
-                    if setting.id == "appearance.headerRow"
-                        && setting.is_collapsed(&self.settings) =>
-                {
-                    self.density_hint(setting, cx)
-                }
                 Control::StorageOverview => self.render_storage_summary(cx),
                 Control::CaptureOrder
                 | Control::CustomRules
@@ -532,6 +554,9 @@ impl Preferences {
         if advanced {
             rows.push(self.more_options(section, expanded, expansion, cx));
         }
+        if expanded && self.tab == TabId::Appearance && section.id == "cards" {
+            rows.push(self.related_cards(cx));
+        }
         let section = section_block(title, None, rows, tokens);
         Some(if let Some(first_group) = first_group {
             div()
@@ -544,35 +569,6 @@ impl Preferences {
         } else {
             section
         })
-    }
-
-    /// 密度由预设控制时在原位置解锁，显式切换后继续使用已有自定义尺寸。
-    fn density_hint(&self, setting: &Setting, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = theme::semantic(cx);
-        let density = match self.settings.clipboard.display.density {
-            kwikpaste_core::settings::ListDensity::Comfortable => "comfortable",
-            kwikpaste_core::settings::ListDensity::Compact => "compact",
-            _ => "standard",
-        };
-        let name = i18n::t(&format!(
-            "preferences:schema.settings.appearance.listDensity.options.{density}"
-        ));
-        let description = i18n::t_args("preferences:navigation.headerHint", &[("density", &name)]);
-        let button = Button::new(
-            "appearance-density-hint",
-            i18n::t("preferences:navigation.customDensity"),
-        )
-        .link()
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.update("clipboard.display.density", json!("custom"), cx)
-        }));
-        setting_row(
-            true,
-            text::setting_title(setting),
-            description,
-            Some(button.into_any_element()),
-            tokens,
-        )
     }
 
     /// 把较长的编辑列表放到二级页，在入口处显示已有规则数量。

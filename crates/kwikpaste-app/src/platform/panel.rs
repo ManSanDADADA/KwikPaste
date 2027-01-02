@@ -398,9 +398,20 @@ async fn run(parts: Parts, commands: Receiver<PanelCommand>, cx: &mut AsyncApp) 
                 continue;
             }
             PanelCommand::SetLayout(layout) => {
-                let saved = cx.update(|cx| window_state::layout(cx).saved);
-                if let Some(geometry) = parts.native.set_layout(layout, saved) {
-                    cx.update(|cx| window_state::save(cx, geometry));
+                let old = parts.native.layout();
+                let (saved, target) = cx.update(|cx| {
+                    (
+                        window_state::initial(cx, old),
+                        window_state::saved(cx, layout),
+                    )
+                });
+                if let Some((previous, geometry)) = parts.native.set_layout(layout, saved, target) {
+                    cx.update(|cx| {
+                        if let Some(previous) = previous {
+                            window_state::save(cx, old, previous);
+                        }
+                        window_state::save(cx, layout, geometry);
+                    });
                 }
                 continue;
             }
@@ -525,7 +536,7 @@ fn hide(parts: &Parts, trigger: Trigger, cx: &mut AsyncApp) {
 
     cx.update(|cx| {
         if let Some(geometry) = geometry {
-            window_state::save(cx, geometry);
+            window_state::save(cx, native.layout(), geometry);
         }
         // 钩子停了，之后真实的 Ctrl 松开收不到，先把修饰键状态复位，免得快捷键提示残留。
         let _ = parts.window.update(cx, |_, window, cx| {

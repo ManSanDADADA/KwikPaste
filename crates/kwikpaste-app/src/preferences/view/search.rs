@@ -32,9 +32,6 @@ fn search_target(
     setting: &Setting,
     settings: &Settings,
 ) -> (&'static str, Option<SharedString>) {
-    if setting.id == "appearance.headerRow" {
-        return (setting.id, None);
-    }
     let Some(parent) = setting.parent.filter(|_| setting.is_collapsed(settings)) else {
         return (setting.id, None);
     };

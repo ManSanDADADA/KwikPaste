@@ -6,6 +6,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::appearance::{
+    Accent, ActionOverride, AppearancePreset, BodySize, CardCorners, DividerStyle, GroupView,
+    InformationLayout, SnippetPreferences, SnippetRows, TimeFormat, Transparency,
+};
 use crate::db::models::ClipboardItemSort;
 use crate::db::overview::ContentCategory;
 
@@ -113,11 +117,15 @@ pub struct Onboarding {
 pub struct Appearance {
     pub theme: Theme,
     pub material: Material,
+    pub accent: Accent,
+    pub transparency: Transparency,
+    /// 兼容已有的本机方案。常规外观设置只修改当前生效的字段。
+    pub presets: Vec<AppearancePreset>,
     pub language: Language,
     /// 偏好设置窗口的侧栏收起成只有图标；旧配置没有这个字段，按展开读取。
     pub preferences_sidebar_collapsed: bool,
     pub text_size: TextSizeLevel,
-    /// 界面正文用的系统字体名；空串是默认字体。
+    /// 界面正文的字体家族名；空串是默认字体。
     pub font_family: String,
 }
 
@@ -126,6 +134,9 @@ impl Default for Appearance {
         Self {
             theme: Theme::Auto,
             material: Material::Default,
+            accent: Accent::default(),
+            transparency: Transparency::default(),
+            presets: Vec::new(),
             language: Language::ZhCN,
             preferences_sidebar_collapsed: false,
             text_size: TextSizeLevel::Standard,
@@ -394,6 +405,9 @@ impl QuickPasteModifiers {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Clipboard {
+    /// 按分组 id 记录与通用视图不同的项目，不改变该分组的收录条件。
+    pub group_views: Vec<GroupView>,
+    pub snippets: SnippetPreferences,
     pub auto_group_rules: Vec<AutoGroupRule>,
     pub custom_rules: Vec<crate::clipboard::rules::CustomRule>,
     #[serde(skip)]
@@ -656,6 +670,8 @@ pub struct Content {
     pub item_actions: Vec<ItemAction>,
     /// 列表项悬停操作按钮的完整排序，包含未启用项，供偏好弹框下次打开时恢复位置。
     pub item_action_order: Vec<ItemAction>,
+    /// 未单独设置的记录类型继续沿用原来的通用动作。
+    pub action_overrides: Vec<ActionOverride>,
 }
 
 impl Default for Content {
@@ -678,6 +694,7 @@ impl Default for Content {
             hide_favorites_in_all: false,
             update_on_reuse: false,
             sort: ClipboardItemSort::UpdatedAt,
+            action_overrides: Vec::new(),
             item_actions: vec![
                 ItemAction::Copy,
                 ItemAction::OpenLink,
@@ -711,6 +728,24 @@ impl Default for Content {
 pub struct Display {
     /// 面板使用单栏，或历史与收藏分组并排的双栏。
     pub layout: ListLayout,
+    /// 双栏中历史记录的宽度百分比，窗口变窄时只限制实际宽度。
+    pub split_percent: u8,
+    pub fold_empty_group: bool,
+    pub group_label: bool,
+    pub corners: CardCorners,
+    pub divider: DividerStyle,
+    pub body_size: BodySize,
+    /// 跟随密度时仍解释旧配置的 customLayout.headerRow。
+    pub information: InformationLayout,
+    pub show_source: bool,
+    /// 未单独调整时沿用旧布局的显示习惯，明确选择后不受密度切换影响。
+    pub show_type: Option<bool>,
+    pub time_format: TimeFormat,
+    pub note_summary: bool,
+    pub expand_selected: bool,
+    pub shorten_links: bool,
+    pub crop_long_images: bool,
+    pub file_parent: bool,
     /// 文本摘要最多显示行数。
     pub text_max_lines: u8,
     /// 图片缩略图显示高度，单位 px。
@@ -722,6 +757,8 @@ pub struct Display {
     pub quick_snippets: bool,
     /// 按类型给快捷信息和预览中的对应文字着色；旧配置缺失时默认开启。
     pub quick_snippet_colors: bool,
+    pub snippet_rows: SnippetRows,
+    pub snippet_dots_only: bool,
     /// 列表条目画成独立卡片，还是贴边排列、用分隔线隔开。
     pub list_style: ListStyle,
     /// 列表疏密。旧配置没有这个字段，存量用户升级后同样按「标准」读取，比旧版的「舒适」紧一档。
@@ -734,11 +771,28 @@ impl Default for Display {
     fn default() -> Self {
         Self {
             layout: ListLayout::Single,
+            split_percent: 50,
+            fold_empty_group: false,
+            group_label: false,
+            corners: CardCorners::default(),
+            divider: DividerStyle::default(),
+            body_size: BodySize::default(),
+            information: InformationLayout::default(),
+            show_source: true,
+            show_type: None,
+            time_format: TimeFormat::default(),
+            note_summary: false,
+            expand_selected: false,
+            shorten_links: false,
+            crop_long_images: false,
+            file_parent: false,
             text_max_lines: 3,
             image_max_height: 64,
             file_max_count: 3,
             quick_snippets: true,
             quick_snippet_colors: true,
+            snippet_rows: SnippetRows::default(),
+            snippet_dots_only: false,
             list_style: ListStyle::Card,
             density: ListDensity::Standard,
             custom_layout: CustomListLayout::default(),
@@ -780,7 +834,9 @@ pub enum ListDensity {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CustomListLayout {
-    /// 来源图标、类型和时间单独占一行；关闭时来源图标并入正文左侧，类型和时间不再显示。
+    /// 记住从哪一档开始微调。原有配置没有该字段，继续使用原来的标准行高。
+    pub based_on: Option<ListDensity>,
+    /// 跟随密度时是否单独占一行，关闭时图标与时间并入正文。
     pub header_row: bool,
     /// 卡片之间的间距，无间风格下不生效。
     pub item_gap: u8,
@@ -791,6 +847,7 @@ pub struct CustomListLayout {
 impl Default for CustomListLayout {
     fn default() -> Self {
         Self {
+            based_on: None,
             header_row: true,
             item_gap: 8,
             padding_y: 6,

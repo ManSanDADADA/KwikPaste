@@ -156,6 +156,7 @@ pub struct Select {
     small: bool,
     width: Option<Rems>,
     placeholder: Option<SharedString>,
+    search_placeholder: Option<SharedString>,
     disabled: bool,
     accessibility_label: Option<SharedString>,
 }
@@ -167,6 +168,7 @@ impl Select {
             small: false,
             width: None,
             placeholder: None,
+            search_placeholder: None,
             disabled: false,
             accessibility_label: None,
         }
@@ -185,6 +187,12 @@ impl Select {
     /// 占位文字；不给时用注入的默认文案（`UiStrings::select_placeholder`）。
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// 可搜索下拉框的输入提示，随当前界面语言刷新。
+    pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.search_placeholder = Some(placeholder.into());
         self
     }
 
@@ -211,6 +219,9 @@ impl RenderOnce for Select {
             .when_some(self.width, |select, width| select.w(width).max_w_full())
             .when(!placeholder.is_empty(), |select| {
                 select.placeholder(placeholder)
+            })
+            .when_some(self.search_placeholder, |select, text| {
+                select.search_placeholder(text)
             })
             .disabled(self.disabled)
             .when_some(self.accessibility_label, |select, label| {

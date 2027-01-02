@@ -646,7 +646,7 @@ fn keep_editing_off(
 }
 
 /// 标签文字（`text-xs`、继承的界面字体）排出来的宽度。
-fn chip_text_width(text: &str, window: &Window) -> Pixels {
+pub(super) fn chip_text_width(text: &str, window: &Window) -> Pixels {
     let run = TextRun {
         len: text.len(),
         font: window.text_style().font(),

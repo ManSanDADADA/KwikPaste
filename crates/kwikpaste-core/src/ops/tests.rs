@@ -654,7 +654,7 @@ fn stale_auto_group_rule_keeps_new_and_recopied_content_ungrouped() {
 }
 
 #[test]
-fn delete_group_removes_targeting_rules_and_persists_settings_event() {
+fn delete_group_removes_targeting_rules_and_its_display_overrides() {
     let fixture = Fixture::new();
     let core = fixture.start();
     let group = block_on(core.create_group(ClipboardGroupInput {
@@ -668,6 +668,9 @@ fn delete_group_removes_targeting_rules_and_persists_settings_event() {
             {"id": "remove-enabled", "groupId": group.id, "appIds": ["editor.app"]},
             {"id": "keep", "groupId": "another-group", "appIds": ["terminal.app"]},
             {"id": "remove-disabled", "enabled": false, "groupId": group.id, "appIds": []}
+        ], "groupViews": [
+            {"groupId": group.id, "imageMaxHeight": 88},
+            {"groupId": "another-group", "textMaxLines": 1}
         ]}})),
     )
     .unwrap();
@@ -685,6 +688,11 @@ fn delete_group_removes_targeting_rules_and_persists_settings_event() {
     );
     let saved = crate::settings::SettingsStore::new(&fixture.paths, None).unwrap();
     assert_eq!(saved.snapshot().clipboard.auto_group_rules, rules);
+    let views = core.settings().clipboard.group_views;
+    assert_eq!(saved.snapshot().clipboard.group_views, views);
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].group_id, "another-group");
+    assert_eq!(views[0].text_max_lines, Some(1));
     let events = fixture.take_events();
     assert!(events
         .iter()
@@ -694,6 +702,7 @@ fn delete_group_removes_targeting_rules_and_persists_settings_event() {
         CoreEvent::SettingsUpdated { settings, delta }
             if settings.clipboard.auto_group_rules == rules
                 && delta.touches("clipboard.autoGroupRules")
+                && delta.touches("clipboard.groupViews")
     )));
 }
 

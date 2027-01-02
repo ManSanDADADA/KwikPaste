@@ -22,6 +22,7 @@ pub struct Placement;
 pub struct NativePanel {
     panel: mac_panel::Panel,
     last: Cell<Option<WindowGeometry>>,
+    other_layout: Cell<Option<WindowGeometry>>,
     layout: Cell<ListLayout>,
     editing: Cell<bool>,
     commands: RefCell<Option<Sender<PanelCommand>>>,
@@ -39,6 +40,7 @@ impl NativePanel {
             // GPUI 在主线程创建窗口，面板永久不销毁。
             panel: unsafe { mac_panel::Panel::from_raw(handle.ns_view) },
             last: Cell::new(None),
+            other_layout: Cell::new(None),
             layout: Cell::new(layout),
             editing: Cell::new(false),
             commands: RefCell::new(None),
@@ -77,27 +79,31 @@ impl NativePanel {
 
     pub fn set_text_scale(&self, _text_scale: f64) {}
 
-    /// 切换布局：立即更新内容区最小尺寸与记住的宽度，可见时通过 AppKit 就地调整外框。
+    pub fn layout(&self) -> ListLayout {
+        self.layout.get()
+    }
+
+    /// 先记下当前几何，再调整原生窗口下限，避免较宽的新下限改变原布局的尺寸。
     pub fn set_layout(
         &self,
         layout: ListLayout,
         saved: Option<WindowGeometry>,
-    ) -> Option<WindowGeometry> {
+        target: Option<WindowGeometry>,
+    ) -> Option<(Option<WindowGeometry>, WindowGeometry)> {
         let old = self.layout.replace(layout);
         if old == layout {
             return None;
         }
+        let visible = self.is_visible();
+        let current = if visible { self.panel.geometry() } else { None }
+            .or(self.last.get())
+            .or(saved);
+        let remembered = self.other_layout.replace(current).or(target);
         let min = panel_min_size(layout);
         if let Err(err) = self.panel.set_min_content_size((min.0, min.1)) {
             log::warn!("macOS panel minimum size could not be updated: {err}");
         }
-        let visible = self.is_visible();
-        let geometry = if visible {
-            self.panel.geometry()
-        } else {
-            self.last.get().or(saved)
-        }?;
-        let mut geometry = shift_layout_width(geometry, old, layout, 1.);
+        let mut geometry = shift_layout_width(current.or(remembered)?, old, layout, 1., remembered);
         self.last.set(Some(geometry));
         if visible {
             match self.panel.resize_content((geometry.width, geometry.height)) {
@@ -108,7 +114,7 @@ impl NativePanel {
                 Err(err) => log::warn!("macOS panel layout size could not be applied: {err}"),
             }
         }
-        Some(geometry)
+        Some((current, geometry))
     }
 
     /// 按设置的 FollowCursor、Center 或 Remember 规则定位面板。

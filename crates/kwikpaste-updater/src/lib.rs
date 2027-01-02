@@ -21,6 +21,7 @@ pub mod feedback;
 mod handoff;
 mod http;
 mod manifest;
+pub mod misans;
 mod os;
 mod overrides;
 mod scheduler;

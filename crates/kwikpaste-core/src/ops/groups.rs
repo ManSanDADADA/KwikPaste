@@ -172,11 +172,22 @@ impl Core {
         self.hop(async move {
             groups::delete_group(&core.0.db.pool().await, &id).await?;
             core.0.events.emit(CoreEvent::GroupsUpdated);
-            let mut rules = core.settings().clipboard.auto_group_rules;
+            let clipboard = core.settings().clipboard;
+            let mut rules = clipboard.auto_group_rules;
+            let mut views = clipboard.group_views;
+            let previous_views = views.len();
+            views.retain(|view| view.group_id != id);
             let previous_len = rules.len();
             rules.retain(|rule| rule.group_id != id);
-            if rules.len() != previous_len {
-                core.update_settings(serde_json::json!({"clipboard": {"autoGroupRules": rules}}))
+            if rules.len() != previous_len || views.len() != previous_views {
+                let mut changes = serde_json::json!({});
+                if rules.len() != previous_len {
+                    changes["autoGroupRules"] = serde_json::json!(rules);
+                }
+                if views.len() != previous_views {
+                    changes["groupViews"] = serde_json::json!(views);
+                }
+                core.update_settings(serde_json::json!({"clipboard": changes}))
                     .await?;
             }
             Ok(())

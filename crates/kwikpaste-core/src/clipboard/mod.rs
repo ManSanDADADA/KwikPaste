@@ -37,7 +37,7 @@ pub use cleanup::{CleanupPreview, CleanupReport, CleanupStatus, RulePreview, Sto
 pub use detect::{detect_text_sub_kind, sanitize_css_color};
 pub use file_icon_store::FileIconStore;
 pub use formats::PrivateFormat;
-pub(crate) use fragment::select_words;
+pub(crate) use fragment::{card_snippets, preview_snippets, select_words};
 pub use fragment::{
     fragment_source, preview_quick_snippets, quick_snippets, resolve_fragment, split_words,
     word_spans, ClipboardFragment, PreviewSnippet, QuickSnippet, SnippetKind, WordSpan, WordSplit,

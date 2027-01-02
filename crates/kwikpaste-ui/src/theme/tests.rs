@@ -84,6 +84,58 @@ fn preference_surfaces_keep_text_readable_over_light_and_dark_desktops() {
 }
 
 #[test]
+fn accents_change_controls_without_changing_selection_or_danger() {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let base = intern(appearance, false);
+        for color in [AccentColor::Jade, AccentColor::Violet, AccentColor::Amber] {
+            let styled = variant(appearance, false, color, Backdrop::Clear);
+            assert_ne!(styled.semantic.accent.solid, base.semantic.accent.solid);
+            assert_eq!(
+                styled.semantic.status.danger.solid,
+                base.semantic.status.danger.solid
+            );
+            assert_eq!(
+                styled.components.card_row.active,
+                base.components.card_row.active
+            );
+            assert_eq!(
+                styled.components.card_row.checked,
+                base.components.card_row.checked
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_accents_and_material_steps_keep_their_labels_readable() {
+    for mode in [Appearance::Light, Appearance::Dark] {
+        for color in [AccentColor::Jade, AccentColor::Violet, AccentColor::Amber] {
+            for depth in [Backdrop::Opaque, Backdrop::Standard, Backdrop::Clear] {
+                let theme = variant(mode, true, color, depth);
+                let text = theme.semantic.text;
+                let accent = theme.semantic.accent;
+                for fill in [accent.solid, accent.hover, accent.active] {
+                    assert!(contrast(text.on_accent, fill) >= 4.5, "{mode:?} {color:?}");
+                }
+                let p = &theme.components.preferences;
+                for backdrop in [gpui::white(), gpui::black()] {
+                    for layer in [p.sidebar_backdrop, p.content_backdrop] {
+                        let surface = backdrop.blend(layer);
+                        let readable = contrast(text.secondary, surface);
+                        assert!(readable >= 4.5, "{mode:?} {depth:?} secondary {readable}");
+                        let readable = contrast(accent.text, surface);
+                        assert!(
+                            readable >= 4.5,
+                            "{mode:?} {depth:?} {color:?} link {readable}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn palettes_define_roles_and_vary_by_appearance() {
     assert_ne!(
         palette::LIGHT.surfaces.window,

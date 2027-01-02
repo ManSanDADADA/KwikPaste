@@ -65,6 +65,8 @@ pub struct ListModel {
     token: u64,
     loading: Vec<Range<usize>>,
     loaded_initial: bool,
+    /// 首次失败也结束加载态，但不能据此判断分组真的为空。
+    load_failed: bool,
     /// 视图当前可见的模型下标范围（半开）。
     view: Range<usize>,
 }
@@ -86,10 +88,10 @@ impl ListModel {
         self.loaded_initial
     }
 
-    #[allow(
-        dead_code,
-        reason = "1.x 的同名逻辑，加载态与预览接进来之前只有单测在用"
-    )]
+    pub fn confirmed_empty(&self) -> bool {
+        self.loaded_initial && self.total == 0 && !self.load_failed && !self.is_loading()
+    }
+
     pub fn is_loading(&self) -> bool {
         !self.loading.is_empty()
     }
@@ -228,6 +230,7 @@ impl ListModel {
 
         self.total = total_after;
         self.loaded_initial = true;
+        self.load_failed = false;
         self.trim();
 
         Some(Applied {
@@ -244,6 +247,7 @@ impl ListModel {
             return false;
         }
         self.finish(request);
+        self.load_failed = true;
         if self.loaded_initial {
             return false;
         }
@@ -844,11 +848,28 @@ mod tests {
     }
 
     #[test]
+    fn folding_requires_a_successful_empty_response_for_the_current_request() {
+        let mut model = ListModel::new();
+        let first = model.reset_and_reload();
+        assert!(!model.confirmed_empty());
+        load(&mut model, &[], 0, &first);
+        assert!(model.confirmed_empty());
+        let retry = model.reload();
+        assert!(!model.confirmed_empty());
+        model.fail(&retry);
+        assert!(!model.confirmed_empty());
+        let next = model.reload();
+        load(&mut model, &backend(1), 0, &next);
+        assert!(!model.confirmed_empty());
+    }
+
+    #[test]
     fn initial_failure_becomes_an_empty_list() {
         let mut model = ListModel::new();
         let first = model.reset_and_reload();
 
         assert!(model.fail(&first));
+        assert!(!model.confirmed_empty());
         assert!(model.loaded_initial());
         assert_eq!(model.total(), 0);
         assert!(!model.is_loading());

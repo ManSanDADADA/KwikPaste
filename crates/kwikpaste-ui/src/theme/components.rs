@@ -311,6 +311,7 @@ fn appearance_preview(light: bool) -> AppearancePreviewTokens {
 /// 反复出现的组件状态集合，由语义层一次构建并驻留。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComponentTokens {
+    pub accent_swatches: [Hsla; 4],
     pub entrance: EntranceTokens,
     pub icon_button: IconButtonTokens,
     pub quick_action: QuickActionTokens,
@@ -349,6 +350,13 @@ impl ComponentTokens {
 
         Self {
             appearance_preview: appearance_preview(light),
+            accent_swatches: [
+                super::palette::AccentColor::Blue,
+                super::palette::AccentColor::Jade,
+                super::palette::AccentColor::Violet,
+                super::palette::AccentColor::Amber,
+            ]
+            .map(|color| super::palette::accent(color, !light).solid.hsla()),
             entrance: EntranceTokens {
                 list: Fade(0.48),
                 footer: Fade(0.38),
@@ -403,7 +411,9 @@ impl ComponentTokens {
                 background: s.surface.panel,
                 hover: s.fill.faint,
                 active: s.item.selected,
-                checked: s.accent.subtle,
+                checked: super::palette::accent(super::palette::AccentColor::Blue, !light)
+                    .subtle
+                    .hsla(),
                 border: s.border.subtle,
             },
             tag: TagTokens {

@@ -231,6 +231,34 @@ fn customized_settings_round_trip_exactly() {
     expected["clipboard"]["feedback"]["copySoundTone"] = Value::from("classic");
     expected["clipboard"]["display"]["layout"] = Value::from("single");
     expected["clipboard"]["display"]["quickSnippetColors"] = Value::Bool(true);
+    // 新选项用继承值进入。旧版显式设置的间距、信息行、动作顺序等仍逐字段比较。
+    expected["appearance"]["accent"] = Value::from("blue");
+    expected["appearance"]["transparency"] = Value::from("standard");
+    expected["appearance"]["presets"] = serde_json::json!([]);
+    expected["clipboard"]["groupViews"] = serde_json::json!([]);
+    expected["clipboard"]["content"]["actionOverrides"] = serde_json::json!([]);
+    expected["clipboard"]["snippets"] = serde_json::json!({
+        "enabled":["custom","link","email","phone","time","number"],"priority":[]
+    });
+    let display = &mut expected["clipboard"]["display"];
+    display["customLayout"]["basedOn"] = Value::Null;
+    display["splitPercent"] = Value::from(50);
+    display["foldEmptyGroup"] = Value::Bool(false);
+    display["groupLabel"] = Value::Bool(false);
+    display["corners"] = Value::from("standard");
+    display["divider"] = Value::from("standard");
+    display["bodySize"] = Value::from("follow");
+    display["information"] = Value::from("auto");
+    display["showSource"] = Value::Bool(true);
+    display["showType"] = Value::Null;
+    display["timeFormat"] = Value::from("exact");
+    display["noteSummary"] = Value::Bool(false);
+    display["expandSelected"] = Value::Bool(false);
+    display["shortenLinks"] = Value::Bool(false);
+    display["cropLongImages"] = Value::Bool(false);
+    display["fileParent"] = Value::Bool(false);
+    display["snippetRows"] = Value::from("one");
+    display["snippetDotsOnly"] = Value::Bool(false);
     expected["clipboard"]["customRules"] = Value::Array(Vec::new());
     expected["clipboard"]["autoGroupRules"] = Value::Array(Vec::new());
     expected["clipboard"]["capture"]["mergeLinesAppIds"] = Value::Array(Vec::new());

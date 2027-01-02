@@ -122,6 +122,83 @@
     },
     "test": "Test text"
   },
+  "design": {
+    "actionHint": "Choose and reorder actions available for this type.",
+    "allActions": "General actions are filtered for each item.",
+    "color": "Color",
+    "colorDots": "Dots",
+    "colorFull": "Dots & highlights",
+    "colorOff": "Off",
+    "common": "General",
+    "densitySummary": "About {{count}} two-line items per 420 px",
+    "enabledActions_one": "{{count}} general action",
+    "enabledActions_other": "{{count}} general actions",
+    "exactTime": "Date & time",
+    "fineTune": "Fine-tune current",
+    "fitFull": "Landscape",
+    "fitLong": "Tall screenshot",
+    "fitTransparent": "Transparent image",
+    "fixedStar": "Choose and reorder categories for the left pane. The Favorites tab stays on the right. Your single-pane preference is preserved.",
+    "folder": "Designs",
+    "follow": "Inherit",
+    "fontAvailable": "Available to download",
+    "fontDownloaded": "Downloaded by KwikPaste",
+    "fontFailure": "Couldn’t remove the font. Try again.",
+    "fontInstalled": "System font",
+    "fontLicense": "View font license",
+    "fontRemove": "Remove MiSans VF",
+    "fontRemoved": "In-app MiSans VF removed.",
+    "fontRemoveHint": "Only the in-app copy is removed. If active, the default font is restored first.",
+    "fontSample": "KwikPaste · 快贴  0123  O0  Il1",
+    "gallery": "Switch image sample",
+    "group": "Group",
+    "groupEmpty": "Create a group to customize its density and content limits.",
+    "groupViewCount_one": "{{count}} group with a custom layout",
+    "groupViewCount_other": "{{count}} groups with custom layouts",
+    "groupViewHint": "Applies while viewing this group. Other options follow the global layout.",
+    "hidePreview": "Collapse preview",
+    "highContrast": "High contrast is on. Using a solid background.",
+    "imageQuick": "Image height presets",
+    "inherit": "Use general actions",
+    "kind": "Type",
+    "largeImage": "L",
+    "longText": "At Friday’s design review we’ll compare two layouts and check how long links wrap with larger text. Bring screenshots from both light and dark mode, and mark anything that needs a closer look. After the meeting, add your notes to the shared document. Check the saved replies and file lists in a narrow window so we can still tell similar file names apart.",
+    "macMica": "Vibrant",
+    "marksOnly": "Pin, favorite, and sensitive markers stay visible",
+    "matchRules": "Text rules",
+    "mediumImage": "M",
+    "noTransparency": "Transparency is off in system settings. Using a solid background.",
+    "off": "Off",
+    "on": "On",
+    "one": "One row",
+    "original": "Original on hover",
+    "originalOrder": "Text order",
+    "overrideActions_one": "{{count}} custom type",
+    "overrideActions_other": "{{count}} custom types",
+    "preview": "Preview only",
+    "priorityOrder": "Type priority",
+    "reducedGraphics": "The current graphics mode uses a solid background.",
+    "relativeTime": "Relative time",
+    "resetGroup": "Reset this group",
+    "resetTab": "Reset current tab",
+    "restoreCustom": "Start from this spacing. Choose Custom to restore your previous values.",
+    "ruleCount": "{{count}} enabled",
+    "sample": "Sample",
+    "sampleNote": "This week’s release plan",
+    "showPreview": "Show preview",
+    "smallImage": "S",
+    "snippetKinds_one": "{{count}} type",
+    "snippetKinds_other": "{{count}} types",
+    "snippetOrder": "Order",
+    "snippetRows": "On cards",
+    "snippetsHint": "Choose types and drag to set their priority.",
+    "source": "Source",
+    "spacing": "Gap {{gap}} px · Padding {{padding}} px",
+    "splitBar": "Categories appear on the left. The Favorites tab stays on the right.",
+    "translations": "Translations on cards",
+    "two": "Two rows",
+    "undo": "Undo changes"
+  },
   "extensions": {
     "catalog": {
       "checked": "Checked for available versions",
@@ -451,7 +528,7 @@
   },
   "livePreview": {
     "collapse": "Shrink preview",
-    "details": "Design review · 3:00 PM, room 302, meeting ID 827 615 309",
+    "details": "Design review at 15:30, meeting ID 827 615 309",
     "earlier": "5 min",
     "expand": "Expand preview",
     "files": {
@@ -1059,6 +1136,11 @@
           "controlLabel": "Open",
           "title": "Source Code"
         },
+        "miSans": {
+          "controlLabel": "License",
+          "description": "MiSans VF by Xiaomi is available on demand for use in KwikPaste only.",
+          "title": "Optional Font"
+        },
         "website": {
           "controlLabel": "Open",
           "title": "Website"
@@ -1093,6 +1175,47 @@
         }
       },
       "appearance": {
+        "accent": {
+          "options": {
+            "amber": "Amber",
+            "blue": "Blue",
+            "jade": "Jade",
+            "violet": "Violet"
+          },
+          "title": "Accent color"
+        },
+        "bodySize": {
+          "options": {
+            "follow": "Follow UI",
+            "larger": "Larger",
+            "largest": "Largest"
+          },
+          "title": "Item text size"
+        },
+        "corners": {
+          "options": {
+            "large": "Large",
+            "small": "Small",
+            "standard": "Standard"
+          },
+          "title": "Card corners"
+        },
+        "cropLongImages": {
+          "description": "Only thumbnails are cropped. Preview and copy keep the original.",
+          "title": "Show top of long screenshots"
+        },
+        "divider": {
+          "options": {
+            "none": "Off",
+            "standard": "Standard",
+            "strong": "Strong"
+          },
+          "title": "Dividers"
+        },
+        "expandSelected": {
+          "description": "Show up to 8 lines for the current item. Other items keep the usual limit.",
+          "title": "Expand selected text"
+        },
         "fileMaxCount": {
           "options": {
             "1": "1",
@@ -1103,19 +1226,46 @@
           },
           "title": "Maximum Files Shown"
         },
+        "fileParent": {
+          "title": "Show parent folder"
+        },
+        "foldEmptyGroup": {
+          "title": "Collapse empty right column"
+        },
         "fontFamily": {
           "default": "Default",
-          "getMiSans": "Get MiSans…",
+          "download": "Download MiSans VF",
+          "downloading": "Downloading MiSans VF…",
+          "failed": "Couldn’t install MiSans VF. Select Download MiSans VF to retry.",
+          "installing": "Installing MiSans VF…",
+          "saveFailed": "MiSans VF is installed. Select it again to apply it.",
+          "search": "Search fonts…",
           "title": "Font"
+        },
+        "fontSample": {
+          "controlLabel": "View",
+          "title": "Font preview & management"
         },
         "groupBar": {
           "controlLabel": "Manage",
           "description": "Choose which buttons appear after All, and drag to reorder them.",
           "title": "Group Bar Buttons"
         },
+        "groupLabel": {
+          "title": "Show current group name"
+        },
+        "groupViews": {
+          "controlLabel": "Manage",
+          "title": "Per-group layouts"
+        },
         "headerRow": {
-          "description": "Show source, type, and time above the content. Turn off for shorter records.",
-          "title": "Show record info"
+          "options": {
+            "auto": "Auto",
+            "hidden": "Hide",
+            "inline": "Inline",
+            "separate": "Separate"
+          },
+          "title": "Item details"
         },
         "imageMaxHeight": {
           "description": "Range: 20–100 px.",
@@ -1176,6 +1326,10 @@
           "title": "Window Material",
           "unsupported": "Not supported on this system; a solid background is used."
         },
+        "noteSummary": {
+          "description": "Show one line of the original, except for sensitive items.",
+          "title": "Show summary below note"
+        },
         "panelLayout": {
           "description": "Show history and favorite groups side by side.",
           "options": {
@@ -1184,9 +1338,23 @@
           },
           "title": "Window Layout"
         },
+        "shortenLinks": {
+          "description": "Show the host and final segment. Copy keeps the full address.",
+          "title": "Shorten long URLs"
+        },
         "showOriginalPreview": {
           "description": "Records with notes show the note by default, then temporarily reveal original content when hovering over the card.",
           "title": "Show Original on Hover"
+        },
+        "showSource": {
+          "title": "Show source icon"
+        },
+        "showType": {
+          "title": "Show content type"
+        },
+        "splitPercent": {
+          "description": "Drag the panel divider or use the arrow keys. Narrow windows keep both columns usable.",
+          "title": "Column widths"
         },
         "textMaxLines": {
           "options": {
@@ -1199,13 +1367,13 @@
           "title": "Maximum Text Lines"
         },
         "textSize": {
-          "description": "Adjusts text, spacing and icons together.",
+          "description": "Scales text, spacing, and icons together.",
           "options": {
             "large": "Large",
             "small": "Small",
             "standard": "Default"
           },
-          "title": "Text Size"
+          "title": "Interface scale"
         },
         "theme": {
           "options": {
@@ -1214,6 +1382,22 @@
             "light": "Light"
           },
           "title": "Theme"
+        },
+        "timeFormat": {
+          "options": {
+            "exact": "Date & time",
+            "hidden": "Hidden",
+            "relative": "Relative"
+          },
+          "title": "Item time"
+        },
+        "transparency": {
+          "options": {
+            "clear": "More transparent",
+            "opaque": "Clearer",
+            "standard": "Standard"
+          },
+          "title": "Background transparency"
         }
       },
       "autoGroupRules": {
@@ -1511,8 +1695,9 @@
           "title": "Paste as Plain Text by Default"
         },
         "quickSnippetColors": {
-          "description": "Color quick info and the matching text in the preview by type.",
-          "title": "Quick Info Colors"
+          "controlLabel": "Manage",
+          "description": "Choose types, priority, rows, and colors.",
+          "title": "Snippet display"
         },
         "quickSnippets": {
           "description": "List codes, numbers, and links found in text records below each item. Click one to paste or copy just that part.",

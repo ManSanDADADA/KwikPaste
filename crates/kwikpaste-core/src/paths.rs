@@ -35,6 +35,7 @@ const STATE_DIR: &str = "state";
 /// 局域网同步身份目录名，挂在 [`CorePaths::bootstrap_dir`] 下。
 const SYNC_DIR: &str = "sync";
 pub(crate) const EXTENSIONS_DIR: &str = "extensions";
+pub(crate) const FONTS_DIR: &str = "fonts";
 /// 安装版的日志目录名，挂在 `<app_local_data>` 下（Windows）。
 #[cfg(not(target_os = "macos"))]
 const LOGS_DIR: &str = "logs";
@@ -490,6 +491,11 @@ impl CorePaths {
         self.bootstrap_dir().join(EXTENSIONS_DIR)
     }
 
+    /// `<bootstrap>/fonts`：仅供本机快贴使用的下载字体，不随数据目录迁移，也不进入备份。
+    pub fn fonts_dir(&self) -> PathBuf {
+        self.bootstrap_dir().join(FONTS_DIR)
+    }
+
     fn storage_manifest(&self, data_dir: PathBuf) -> StorageManifest {
         StorageManifest {
             version: STORAGE_MANIFEST_VERSION,
@@ -817,8 +823,9 @@ mod tests {
         assert_eq!(paths.resources_dir().unwrap(), custom.join("resources"));
         assert_eq!(paths.state_dir().unwrap(), custom.join("state"));
         assert!(paths.storage_location().unwrap().is_custom);
-        // 同步身份留在启动锚点，不跟着数据根走。
+        // 同步身份和下载字体留在启动锚点，不跟着数据根走。
         assert_eq!(paths.sync_dir(), paths.bootstrap_dir().join("sync"));
+        assert_eq!(paths.fonts_dir(), paths.bootstrap_dir().join("fonts"));
     }
 
     #[test]
@@ -895,6 +902,7 @@ mod tests {
 
         assert!(paths.is_portable());
         assert_eq!(paths.bootstrap_dir(), portable_root.join("prod"));
+        assert_eq!(paths.fonts_dir(), portable_root.join("prod/fonts"));
         assert_eq!(paths.log_dir(), portable_root.join("logs"));
         assert_eq!(paths.app_data_dir().unwrap(), portable_root.join("prod"));
         assert!(!portable_root.join("prod").join("storage.json").exists());

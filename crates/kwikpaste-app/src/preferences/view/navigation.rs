@@ -81,7 +81,7 @@ impl Preferences {
         window.viewport_size().width < rems(SIDEBAR_WIDTH + 20.).to_pixels(window.rem_size())
     }
 
-    fn using_icon_sidebar(&self, window: &Window) -> bool {
+    pub(super) fn using_icon_sidebar(&self, window: &Window) -> bool {
         if Self::narrow_window(window) {
             !self.narrow_sidebar_open
         } else {

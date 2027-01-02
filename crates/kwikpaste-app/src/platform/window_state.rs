@@ -1,4 +1,4 @@
-//! 面板几何存档：`Core::window_state()` 里的 `clipboard` 项（与 1.x 剪贴板窗口同一个 label）。
+//! 面板几何存档。单双栏分别保存，缺少独立存档时从旧版 clipboard 项起步。
 //!
 //! - 隐藏时保存：外框左上角（逻辑像素，与 1.x 的 `outer_position` 同义）、内容区尺寸（逻辑像素）和
 //!   所在显示器的缩放。
@@ -15,7 +15,32 @@ use kwikpaste_core::window_state::{LegacyMonitor, WindowGeometry, legacy_to_logi
 use crate::core_host;
 
 /// 面板在窗口存档里的 label。
-pub const PANEL_LABEL: &str = "clipboard";
+const PANEL_LABEL: &str = "clipboard";
+
+fn layout_label(layout: ListLayout) -> &'static str {
+    match layout {
+        ListLayout::Single => "clipboard-single",
+        ListLayout::Split => "clipboard-split",
+    }
+}
+
+pub fn saved(cx: &App, layout: ListLayout) -> Option<WindowGeometry> {
+    core_host::core(cx)?
+        .window_state()
+        .get(layout_label(layout))
+}
+
+/// 在任一布局拥有独立存档前，原有几何属于升级时正在使用的布局。
+pub fn initial(cx: &App, layout: ListLayout) -> Option<WindowGeometry> {
+    let store = core_host::core(cx)?.window_state();
+    saved(cx, layout).or_else(|| {
+        if saved(cx, ListLayout::Single).is_none() && saved(cx, ListLayout::Split).is_none() {
+            store.get(PANEL_LABEL)
+        } else {
+            None
+        }
+    })
+}
 
 /// 一次显示要用的摆放方式与存档几何。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,31 +66,37 @@ pub fn layout(cx: &App) -> PanelLayout {
 
     PanelLayout {
         position: core.settings().clipboard.window.position,
-        saved: core.window_state().get(PANEL_LABEL),
+        saved: initial(cx, core.settings().clipboard.display.layout),
     }
 }
 
-/// 切换布局时增减一栏的宽度（乘文本缩放），保留位置与高度，并夹到新布局的最小宽度。
+/// 首次切换增减一栏宽度，其后恢复目标布局的独立尺寸。当前位置不随布局跳变。
 pub fn shift_layout_width(
     mut geometry: WindowGeometry,
     old: ListLayout,
     new: ListLayout,
     text_scale: f64,
+    target: Option<WindowGeometry>,
 ) -> WindowGeometry {
     let column = super::panel::panel_default_size(new).0 - super::panel::panel_default_size(old).0;
-    let min = super::panel::panel_min_size(new).0;
-    geometry.width = (geometry.width + column * text_scale).max(min * text_scale);
+    let min = super::panel::panel_min_size(new);
+    geometry.width = target
+        .map_or(geometry.width + column * text_scale, |saved| saved.width)
+        .max(min.0 * text_scale);
+    geometry.height = target
+        .map_or(geometry.height, |saved| saved.height)
+        .max(min.1 * text_scale);
     geometry
 }
 
 /// 在后台保存面板的几何，失败只记日志。
-pub fn save(cx: &App, geometry: WindowGeometry) {
+pub fn save(cx: &App, layout: ListLayout, geometry: WindowGeometry) {
     let Some(core) = core_host::core(cx).cloned() else {
         return;
     };
     cx.background_executor()
         .spawn(async move {
-            if let Err(err) = core.window_state().save(PANEL_LABEL, geometry) {
+            if let Err(err) = core.window_state().save(layout_label(layout), geometry) {
                 log::warn!("the panel geometry could not be saved: {err}");
             }
         })
@@ -116,5 +147,46 @@ fn legacy_monitors() -> Vec<LegacyMonitor> {
                 scale: screen.scale,
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_each_layout_size_without_moving_the_panel() {
+        use ListLayout::{Single, Split};
+        let single = WindowGeometry {
+            x: -80.,
+            y: 20.,
+            width: 400.,
+            height: 525.,
+            scale: 1.25,
+        };
+        let initial = shift_layout_width(single, Single, Split, 1.25, None);
+        assert_eq!(initial.width, 850.);
+        assert_eq!(initial.height, single.height);
+        let split = WindowGeometry {
+            x: 600.,
+            y: -100.,
+            width: 950.,
+            height: 630.,
+            scale: 2.0,
+        };
+        let restored = shift_layout_width(split, Split, Single, 1., Some(single));
+        assert_eq!(
+            restored,
+            WindowGeometry {
+                width: 400.,
+                height: 525.,
+                ..split
+            }
+        );
+        let larger = shift_layout_width(single, Single, Split, 1.5, Some(initial));
+        assert_eq!(larger.width, 850.);
+        assert_eq!(larger.height, 600.);
+        assert_ne!(layout_label(Single), layout_label(Split));
+        assert_ne!(layout_label(Single), PANEL_LABEL);
     }
 }

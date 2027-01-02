@@ -33,6 +33,78 @@ const fn rgba(rgb: u32, alpha: f32) -> Color {
     Color::translucent(rgb, alpha)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccentColor {
+    #[default]
+    Blue,
+    Jade,
+    Violet,
+    Amber,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backdrop {
+    #[default]
+    Standard,
+    Opaque,
+    Clear,
+}
+
+/// 主操作和链接共用强调色。类型、警告、删除与列表当前项始终使用自己的语义色。
+pub(super) fn accent(color: AccentColor, dark: bool) -> AccentPalette {
+    use AccentColor::*;
+    let (solid, hover, active, text) = match (color, dark) {
+        (Blue, false) => return LIGHT.accent,
+        (Blue, true) => return DARK.accent,
+        (Jade, false) => (0x08786b, 0x108376, 0x046359, 0x045f57),
+        (Jade, true) => (0x137d72, 0x128576, 0x087267, 0x63dac5),
+        (Violet, false) => (0x7146c8, 0x8056d4, 0x5f36b8, 0x6639ba),
+        (Violet, true) => (0x7b54ce, 0x855ed6, 0x7248ca, 0xcab0ff),
+        (Amber, false) => (0xb15311, 0xba5a12, 0x963e08, 0x903b04),
+        (Amber, true) => (0xb15311, 0xba5b18, 0xa54d0b, 0xffb974),
+    };
+    let tint = if dark { text } else { solid };
+    AccentPalette {
+        solid: hex(solid),
+        hover: hex(hover),
+        active: hex(active),
+        subtle: rgba(tint, if dark { 0.14 } else { 0.085 }),
+        subtle_hover: rgba(tint, if dark { 0.2 } else { 0.16 }),
+        border: rgba(tint, if dark { 0.45 } else { 0.38 }),
+        text: hex(text),
+        text_hover: hex(if dark { text } else { solid }),
+        text_active: hex(if dark { text } else { active }),
+    }
+}
+
+impl Backdrop {
+    pub(super) fn alpha_delta(self) -> f32 {
+        match self {
+            Self::Standard => 0.,
+            Self::Opaque => 0.18,
+            Self::Clear => -0.12,
+        }
+    }
+}
+
+/// Windows 的磨砂用一层表面色，macOS 的系统材质只调整底色，避免半透明层叠加。
+pub(super) fn materials(depth: Backdrop) -> Materials {
+    let mut m = MATERIALS;
+    let change = depth.alpha_delta();
+    #[cfg(target_os = "windows")]
+    {
+        m.frosted_surface_alpha += change;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        m.panel_mica_alpha += change;
+        m.panel_frosted_alpha += change;
+        m.chrome_mica_alpha += change;
+        m.chrome_frosted_alpha += change;
+    }
+    m
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePalette {
     pub window: Color,

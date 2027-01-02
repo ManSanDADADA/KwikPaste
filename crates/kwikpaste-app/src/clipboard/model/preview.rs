@@ -259,7 +259,7 @@ pub fn words_metrics(text: &str, words: &[WordSpan]) -> PreviewContentMetrics {
     PreviewContentMetrics::Words { chips }
 }
 
-/// 按内容度量算面板尺寸，规则与面板的渲染一一对应。`snippets` 是纯文本下方快捷信息区的高度，
+/// 按内容度量算面板尺寸，规则与面板的渲染一一对应。`snippets` 是原文或拆词下方快捷信息区的高度，
 /// `translation` 是正文下方译文区的高度。
 fn panel_size(
     metrics: Option<&PreviewContentMetrics>,
@@ -293,7 +293,9 @@ fn panel_size(
             let content = max_width / scale - WORDS_PADDING * 2. - WORDS_EDGE;
             (
                 max_width,
-                header + (words_height(&widths, content) + WORDS_BAR_HEIGHT + translation) * scale,
+                header
+                    + (words_height(&widths, content) + WORDS_BAR_HEIGHT + snippets + translation)
+                        * scale,
             )
         }
         Some(PreviewContentMetrics::Files { shown, total }) => {
@@ -970,6 +972,31 @@ mod tests {
         )
         .1;
         assert_eq!(height, 48. + 3. * 24. + 2. * 4. + 32. + 41.);
+    }
+
+    #[test]
+    fn preview_only_snippets_leave_room_for_the_word_picker() {
+        let metrics = PreviewContentMetrics::Words {
+            chips: vec![
+                PreviewWordChip {
+                    width: 80.,
+                    line_break: false
+                };
+                12
+            ],
+        };
+        let height = |snippets| {
+            panel_size(
+                Some(&metrics),
+                snippets,
+                0.,
+                &MONITOR.inset(MARGIN),
+                1.25,
+                1.,
+            )
+            .1
+        };
+        assert_eq!(height(60.) - height(0.), 75.);
     }
 
     #[test]

@@ -244,6 +244,10 @@ impl Preferences {
 
     /// 普通设置直接写入；历史设置的所有来源共用一条预演路径，包括规则排序、开关及删除。
     pub(super) fn apply_patch(&mut self, patch: Value, cx: &mut Context<Self>) {
+        if self.tab == TabId::Appearance {
+            self.design
+                .remember(&self.settings, self.appearance_section, &patch);
+        }
         let Some(core) = core_host::core(cx).cloned() else {
             let merged = values::merge(values::to_json(&self.settings), patch);
             if let Ok(settings) = serde_json::from_value(merged) {
